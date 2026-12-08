@@ -1,0 +1,1599 @@
+package com.piks.android.ui.screens
+
+import android.app.Activity
+import android.os.Build
+import android.provider.MediaStore
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Colorize
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+import com.piks.android.BuildConfig
+import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.api.UserProfile
+import com.piks.android.data.prefs.AppLockSettings
+import com.piks.android.data.prefs.BackupSettings
+import com.piks.android.data.prefs.GridAspect
+import com.piks.android.data.prefs.GridSpacing
+import com.piks.android.data.prefs.SettingsStore
+import com.piks.android.data.prefs.ThemeMode
+import com.piks.android.data.prefs.UploadQuality
+import com.piks.android.data.upload.LocalCleanupProgress
+import com.piks.android.data.upload.LocalCleanupScanResult
+import com.piks.android.data.upload.LocalCleanupSummary
+import com.piks.android.data.upload.ReclaimableLocalItem
+import com.piks.android.media.MediaCacheStats
+import com.piks.android.ui.components.FormatUtils
+import com.piks.android.ui.components.PiksConfirmDialog
+import com.piks.android.ui.components.PiksIconDriveStorage
+import com.piks.android.ui.components.PiksIconVaultLocked
+import com.piks.android.ui.components.PiksIconVaultShield
+import com.piks.android.ui.components.PiksPrimaryButton
+import com.piks.android.ui.components.PiksSecondaryButton
+import com.piks.android.ui.components.PiksSegmentedBar
+import com.piks.android.ui.components.PiksSurfaceCard
+import com.piks.android.ui.components.PiksTextField
+import com.piks.android.ui.theme.PIKS_ACCENT_PRESETS
+import com.piks.android.ui.theme.PiksThemeColors
+import com.piks.android.ui.theme.parseAccentColor
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    user: UserProfile,
+    avatarUrl: String?,
+    uploadingAvatar: Boolean,
+    imageLoader: ImageLoader,
+    serverUrl: String,
+    themeMode: ThemeMode,
+    accentColorHex: String,
+    roundedGridCorners: Boolean,
+    gridAspect: GridAspect,
+    gridSpacing: GridSpacing,
+    vaultStatus: VaultStatus,
+    backgroundKeyPersisted: Boolean,
+    backupSettings: BackupSettings,
+    backedUpCount: Int,
+    maxCacheSizeMb: Int,
+    cacheStats: MediaCacheStats,
+    localCleanupScan: LocalCleanupScanResult,
+    scanningLocalCleanup: Boolean,
+    localCleanupProgress: LocalCleanupProgress?,
+    localCleanupSummary: LocalCleanupSummary?,
+    appLockSettings: AppLockSettings,
+    canUseBiometrics: Boolean,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onSetAccentColorHex: (String) -> Unit,
+    onResetAccentColor: () -> Unit,
+    onSetRoundedGridCorners: (Boolean) -> Unit,
+    onSetGridAspect: (GridAspect) -> Unit,
+    onSetGridSpacing: (GridSpacing) -> Unit,
+    onSetMaxCacheSizeMb: (Int) -> Unit,
+    onClearCache: () -> Unit,
+    onRefreshCacheStats: () -> Unit,
+    onScanLocalCleanup: (clearSummary: Boolean) -> Unit,
+    onClearLocalCleanupSummary: () -> Unit,
+    onStartSystemLocalCleanup: (Int) -> Unit,
+    onSystemLocalCleanupResult: (List<ReclaimableLocalItem>, Boolean) -> Unit,
+    onDeleteLegacyLocalCleanup: () -> Unit,
+    onSuppressNextAppLock: () -> Unit,
+    onPickAvatar: () -> Unit,
+    onDeleteAvatar: () -> Unit,
+    onVerifyAppLockPin: (String) -> Boolean,
+    onEnableAppLockWithPin: (String) -> Unit,
+    onChangeAppLockPin: (String) -> Unit,
+    onDisableAppLock: () -> Unit,
+    onSetBiometricUnlock: (Boolean) -> Unit,
+    onSetLinkVaultUnlock: (Boolean) -> Unit,
+    onSetAppLockTimeout: (Int) -> Unit,
+    onLockAppNow: () -> Unit,
+    onUpdateProfile: (displayName: String?, encryptByDefault: Boolean?, autoLockMinutes: Int?) -> Unit,
+    onChangePassword: (current: String, newPw: String, onSuccess: () -> Unit) -> Unit,
+    onOpenVaultSetup: () -> Unit,
+    onOpenVaultUnlock: () -> Unit,
+    onLockVault: () -> Unit,
+    onOpenRotatePassphrase: () -> Unit,
+    onToggleBgKeyPersistence: (Boolean) -> Unit,
+    onOpenBackupSettings: () -> Unit,
+    onLogout: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    val context = LocalContext.current
+    var pinDialogMode by remember { mutableStateOf<PinDialogMode?>(null) }
+    var showEditProfileDialog by remember { mutableStateOf(false) }
+    var showChangePasswordDialog by remember { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showCustomAccentDialog by remember { mutableStateOf(false) }
+    var showFolderDialog by remember { mutableStateOf(false) }
+    var showCacheSheet by remember { mutableStateOf(false) }
+    var showVaultSheet by remember { mutableStateOf(false) }
+    var showAppLockSheet by remember { mutableStateOf(false) }
+    var showFreeUpSpaceSheet by remember { mutableStateOf(false) }
+    var showLegacyFreeUpConfirm by remember { mutableStateOf(false) }
+    var pendingDeleteBatch by remember { mutableStateOf<List<ReclaimableLocalItem>>(emptyList()) }
+
+    val deleteRequestLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val batch = pendingDeleteBatch
+        pendingDeleteBatch = emptyList()
+        onSystemLocalCleanupResult(batch, result.resultCode == Activity.RESULT_OK)
+    }
+
+    LaunchedEffect(Unit) {
+        onRefreshCacheStats()
+        onScanLocalCleanup(false)
+    }
+
+    val isCustomAccent = PIKS_ACCENT_PRESETS.none { it.hex.equals(accentColorHex, ignoreCase = true) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        Text(
+            text = "Settings",
+            style = MaterialTheme.typography.headlineSmall,
+            color = c.ink,
+        )
+
+        // 1. Account Card
+        PiksSurfaceCard(modifier = Modifier.fillMaxWidth(), padding = 16.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showEditProfileDialog = true },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clickable(enabled = !uploadingAvatar, onClick = onPickAvatar),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(c.accent),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (uploadingAvatar) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White,
+                                )
+                            } else if (avatarUrl != null) {
+                                AsyncImage(
+                                    model = avatarUrl,
+                                    contentDescription = user.displayName,
+                                    imageLoader = imageLoader,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Text(
+                                    text = FormatUtils.initials(user.displayName),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(c.surfaceRaised)
+                                .border(1.dp, c.borderStrong, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoCamera,
+                                contentDescription = "Change avatar",
+                                tint = c.ink,
+                                modifier = Modifier.size(11.dp),
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = user.displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (user.isAdmin) {
+                                SettingsStatusBadge("ADMIN", c.accentInk, c.accentSoft)
+                            }
+                        }
+                        Text(
+                            text = "@${user.username}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.muted,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = "Edit profile",
+                        tint = c.subtle,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
+                // Subtle cloud storage summary
+                val quotaFraction = if (user.quotaBytes > 0L) {
+                    (user.usedBytes.toDouble() / user.quotaBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+                } else {
+                    null
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            PiksIconDriveStorage(modifier = Modifier.size(15.dp))
+                            Text("Cloud storage", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                        }
+                        Text(
+                            text = if (user.quotaBytes > 0L) {
+                                "${FormatUtils.formatBytes(user.usedBytes)} / ${FormatUtils.formatBytes(user.quotaBytes)}"
+                            } else {
+                                "${FormatUtils.formatBytes(user.usedBytes)} used"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.ink,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (quotaFraction != null) {
+                        LinearProgressIndicator(
+                            progress = { maxOf(0.02f, quotaFraction) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = if (quotaFraction > 0.9f) c.danger else c.accent,
+                            trackColor = c.border,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. APPEARANCE (Theme + Single-Line Accent Swatches)
+        SettingsSectionGroup(title = "APPEARANCE") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                PiksSegmentedBar(
+                    options = listOf(
+                        ThemeMode.SYSTEM to "System",
+                        ThemeMode.LIGHT to "Daylight",
+                        ThemeMode.DARK to "One Dark",
+                    ),
+                    selected = themeMode,
+                    onSelect = onSetThemeMode,
+                    equalWidth = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                // Accent colors — all 8 presets + custom picker on ONE single clean line
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Accent", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                        if (!accentColorHex.equals(SettingsStore.DEFAULT_ACCENT_COLOR_HEX, ignoreCase = true)) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable(onClick = onResetAccentColor)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(Icons.Outlined.RestartAlt, contentDescription = "Reset accent", tint = c.muted, modifier = Modifier.size(13.dp))
+                                Text("Reset", style = MaterialTheme.typography.labelSmall, color = c.muted)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PIKS_ACCENT_PRESETS.forEach { preset ->
+                            val selected = accentColorHex.equals(preset.hex, ignoreCase = true)
+                            val swatchColor = parseAccentColor(preset.hex)
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                                    .then(
+                                        if (selected) {
+                                            Modifier.border(2.dp, c.ink, CircleShape)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .clickable { onSetAccentColorHex(preset.hex) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = preset.name,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        // Custom hex swatch button (9th dot on the same single line)
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(if (isCustomAccent) c.accent else c.surfaceSubtle)
+                                .border(
+                                    width = if (isCustomAccent) 2.dp else 1.dp,
+                                    color = if (isCustomAccent) c.ink else c.borderStrong,
+                                    shape = CircleShape,
+                                )
+                                .clickable { showCustomAccentDialog = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Colorize,
+                                contentDescription = "Custom hex color",
+                                tint = if (isCustomAccent) Color.White else c.muted,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = c.border)
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Grid layout", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                    PiksSegmentedBar(
+                        options = listOf(
+                            GridAspect.SQUARE to "Square",
+                            GridAspect.PORTRAIT to "Portrait",
+                        ),
+                        selected = gridAspect,
+                        onSelect = onSetGridAspect,
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Grid spacing", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                    PiksSegmentedBar(
+                        options = listOf(
+                            GridSpacing.NONE to "None",
+                            GridSpacing.TIGHT to "Tight",
+                            GridSpacing.NORMAL to "Normal",
+                            GridSpacing.WIDE to "Wide",
+                        ),
+                        selected = gridSpacing,
+                        onSelect = onSetGridSpacing,
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Rounded grid corners", style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                        Text(
+                            text = if (roundedGridCorners) "Soft rounded photo tiles" else "Sharp square photo tiles",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.subtle,
+                        )
+                    }
+                    Switch(
+                        checked = roundedGridCorners,
+                        onCheckedChange = onSetRoundedGridCorners,
+                    )
+                }
+            }
+        }
+
+        // 3. BACKUP & STORAGE
+        SettingsSectionGroup(title = "BACKUP & STORAGE") {
+            SettingsNavRow(
+                title = "Background Auto-Backup",
+                subtitle = if (backupSettings.autoBackupEnabled) {
+                    buildString {
+                        append("$backedUpCount backed up")
+                        if (backupSettings.uploadQuality == UploadQuality.STORAGE_SAVER) append(" · Storage Saver")
+                        if (backupSettings.wifiOnly) append(" · Wi-Fi")
+                    }
+                } else {
+                    "Folders, Storage Saver & upload rules"
+                },
+                badge = if (backupSettings.autoBackupEnabled) Triple("ON", c.success, c.successSoft) else Triple("OFF", c.subtle, c.surfaceSubtle),
+                leading = {
+                    SettingsIconBadge(
+                        icon = Icons.Outlined.CloudUpload,
+                        tint = c.accent,
+                        containerColor = c.accentSoft,
+                    )
+                },
+                onClick = onOpenBackupSettings,
+            )
+
+            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+            SettingsNavRow(
+                title = "Free Up Device Space",
+                subtitle = when {
+                    scanningLocalCleanup -> "Scanning backed-up device media…"
+                    localCleanupScan.items.isNotEmpty() ->
+                        "${localCleanupScan.items.size} backed-up items · ${FormatUtils.formatBytes(localCleanupScan.totalBytes)} reclaimable"
+                    else -> "Remove local copies of already backed-up media"
+                },
+                leading = {
+                    SettingsIconBadge(icon = Icons.Outlined.CleaningServices, tint = c.accent, containerColor = c.accentSoft)
+                },
+                onClick = {
+                    onScanLocalCleanup(true)
+                    showFreeUpSpaceSheet = true
+                },
+            )
+
+            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+            val maxBytes = maxCacheSizeMb.toLong() * 1024L * 1024L
+            SettingsNavRow(
+                title = "App Media Cache",
+                subtitle = if (maxCacheSizeMb == 0) {
+                    "Off"
+                } else {
+                    "${FormatUtils.formatBytes(cacheStats.usedBytes)} used · ${FormatUtils.formatBytes(maxBytes)} max"
+                },
+                leading = {
+                    SettingsIconBadge(icon = Icons.Outlined.Storage, tint = c.accent, containerColor = c.accentSoft)
+                },
+                onClick = {
+                    onRefreshCacheStats()
+                    showCacheSheet = true
+                },
+            )
+
+            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+            val userFolder = user.username.lowercase().replace(Regex("[^a-z0-9._-]"), "_")
+            SettingsNavRow(
+                title = "Storage Folder Structure",
+                subtitle = "$userFolder/YYYY/MM/ & vault/",
+                leading = {
+                    SettingsIconBadge(icon = Icons.Outlined.Folder, tint = c.accent, containerColor = c.accentSoft)
+                },
+                onClick = { showFolderDialog = true },
+            )
+        }
+
+        // 4. SECURITY & PRIVACY
+        SettingsSectionGroup(title = "SECURITY & PRIVACY") {
+            val vaultBadge = when (vaultStatus) {
+                VaultStatus.UNLOCKED -> Triple("UNLOCKED", c.success, c.successSoft)
+                VaultStatus.LOCKED -> Triple("LOCKED", c.warning, c.warningSoft)
+                VaultStatus.NOT_SETUP -> Triple("OFF", c.subtle, c.surfaceSubtle)
+                VaultStatus.LOADING -> null
+            }
+            SettingsNavRow(
+                title = "Encryption Vault",
+                subtitle = when (vaultStatus) {
+                    VaultStatus.UNLOCKED -> "Zero-knowledge AES-256-GCM active"
+                    VaultStatus.LOCKED -> "Tap to unlock or manage vault settings"
+                    VaultStatus.NOT_SETUP -> "Set up zero-knowledge encryption"
+                    VaultStatus.LOADING -> "Checking vault…"
+                },
+                badge = vaultBadge,
+                leading = {
+                    SettingsIconBadge(
+                        icon = if (vaultStatus == VaultStatus.LOCKED) Icons.Outlined.Lock else Icons.Outlined.Shield,
+                        tint = c.accent,
+                        containerColor = c.accentSoft,
+                    )
+                },
+                onClick = {
+                    if (vaultStatus == VaultStatus.NOT_SETUP) {
+                        onOpenVaultSetup()
+                    } else {
+                        showVaultSheet = true
+                    }
+                },
+            )
+
+            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+            SettingsNavRow(
+                title = "App Lock",
+                subtitle = if (appLockSettings.enabled) {
+                    buildString {
+                        append("PIN")
+                        if (appLockSettings.biometricEnabled && canUseBiometrics) append(" & Biometrics")
+                        if (appLockSettings.linkVaultUnlock && vaultStatus != VaultStatus.NOT_SETUP) append(" · Vault")
+                        append(
+                            when (appLockSettings.timeoutSeconds) {
+                                0 -> " · Immediate"
+                                30 -> " · After 30s"
+                                60 -> " · After 1m"
+                                else -> " · After 5m"
+                            },
+                        )
+                    }
+                } else {
+                    "PIN & biometric unlock"
+                },
+                badge = if (appLockSettings.enabled) Triple("ON", c.accentInk, c.accentSoft) else Triple("OFF", c.subtle, c.surfaceSubtle),
+                leading = {
+                    SettingsIconBadge(
+                        icon = Icons.Outlined.PhoneAndroid,
+                        tint = c.accent,
+                        containerColor = c.accentSoft,
+                    )
+                },
+                onClick = {
+                    if (!appLockSettings.enabled) {
+                        pinDialogMode = PinDialogMode.SETUP
+                    } else {
+                        showAppLockSheet = true
+                    }
+                },
+            )
+
+            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+            SettingsNavRow(
+                title = "Account Password",
+                subtitle = "Change your sign-in password",
+                leading = {
+                    SettingsIconBadge(icon = Icons.Outlined.Key, tint = c.accent, containerColor = c.accentSoft)
+                },
+                onClick = { showChangePasswordDialog = true },
+            )
+        }
+
+        // 5. SESSION
+        SettingsSectionGroup(title = "SESSION") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SettingsIconBadge(icon = Icons.Outlined.Dns, tint = c.accent, containerColor = c.accentSoft)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Server", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                    Text(
+                        text = serverUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showSignOutConfirm = true }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SettingsIconBadge(
+                    icon = Icons.AutoMirrored.Outlined.Logout,
+                    tint = c.danger,
+                    containerColor = c.dangerSoft,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Sign Out", style = MaterialTheme.typography.titleSmall, color = c.danger)
+                    Text("Clear session & local Vault keys", style = MaterialTheme.typography.bodySmall, color = c.muted)
+                }
+            }
+        }
+
+        // Subtle version footer
+        Text(
+            text = "Piks v${BuildConfig.VERSION_NAME}",
+            style = MaterialTheme.typography.labelSmall,
+            color = c.subtle,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+        )
+    }
+
+    // --- Focused Sub-Sheets & Dialogs ---
+
+    if (showCacheSheet) {
+        val maxBytes = maxCacheSizeMb.toLong() * 1024L * 1024L
+        val usageFraction = if (maxBytes > 0L) {
+            (cacheStats.usedBytes.toDouble() / maxBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showCacheSheet = false },
+            containerColor = c.surface,
+            contentColor = c.ink,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("App Media Cache", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                Text(
+                    text = "Viewed photos & video chunks are cached locally so replays don't re-download or re-decrypt.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Used: ${FormatUtils.formatBytes(cacheStats.usedBytes)}", style = MaterialTheme.typography.labelMedium, color = c.ink)
+                        Text(
+                            if (maxCacheSizeMb == 0) "Cache Off" else "Limit: ${FormatUtils.formatBytes(maxBytes)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.subtle,
+                        )
+                    }
+                    if (maxCacheSizeMb > 0) {
+                        LinearProgressIndicator(
+                            progress = { usageFraction },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                            color = c.accent,
+                            trackColor = c.border,
+                        )
+                    }
+                    if (cacheStats.vaultBytes > 0L) {
+                        Text(
+                            text = "Includes ${FormatUtils.formatBytes(cacheStats.vaultBytes)} decrypted Vault cache (wiped automatically when Vault locks).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.subtle,
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Maximum cache size", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                    PiksSegmentedBar(
+                        options = listOf(0 to "Off", 256 to "256M", 512 to "512M", 1024 to "1G", 2048 to "2G", 5120 to "5G"),
+                        selected = maxCacheSizeMb,
+                        onSelect = onSetMaxCacheSizeMb,
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                PiksSecondaryButton(
+                    text = "Clear Cache (${FormatUtils.formatBytes(cacheStats.usedBytes)})",
+                    enabled = cacheStats.usedBytes > 0L,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onClearCache,
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
+    if (showVaultSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showVaultSheet = false },
+            containerColor = c.surface,
+            contentColor = c.ink,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("Zero-Knowledge Vault", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (vaultStatus == VaultStatus.LOCKED) {
+                        PiksPrimaryButton(
+                            text = "Unlock Vault",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                showVaultSheet = false
+                                onOpenVaultUnlock()
+                            },
+                        )
+                    } else if (vaultStatus == VaultStatus.UNLOCKED) {
+                        PiksSecondaryButton(
+                            text = "Lock Now",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                onLockVault()
+                                showVaultSheet = false
+                            },
+                        )
+                        PiksSecondaryButton(
+                            text = "Change Passphrase",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                showVaultSheet = false
+                                onOpenRotatePassphrase()
+                            },
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = c.border)
+                SettingsSwitchRow(
+                    title = "Encrypt uploads by default",
+                    subtitle = "Use PIKS1 encryption for manual uploads",
+                    checked = user.encryptByDefault,
+                    onCheckedChange = { onUpdateProfile(null, it, null) },
+                )
+                HorizontalDivider(color = c.border)
+                SettingsSwitchRow(
+                    title = "Background encrypted backup key",
+                    subtitle = "Persist wrapped key in Android Keystore for background uploads",
+                    checked = backgroundKeyPersisted,
+                    onCheckedChange = onToggleBgKeyPersistence,
+                )
+                HorizontalDivider(color = c.border)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Auto-lock vault timeout", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                    PiksSegmentedBar(
+                        options = listOf(15 to "15m", 30 to "30m", 60 to "1h", 0 to "Never"),
+                        selected = user.autoLockMinutes,
+                        onSelect = { onUpdateProfile(null, null, it) },
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
+    if (showAppLockSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAppLockSheet = false },
+            containerColor = c.surface,
+            contentColor = c.ink,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("App Lock", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = c.muted, modifier = Modifier.size(20.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Unlock with Biometrics", style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                        Text(
+                            text = if (canUseBiometrics) "Fingerprint or face unlock" else "No biometrics enrolled on device",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.subtle,
+                        )
+                    }
+                    Switch(
+                        checked = appLockSettings.biometricEnabled && canUseBiometrics,
+                        enabled = canUseBiometrics,
+                        onCheckedChange = onSetBiometricUnlock,
+                    )
+                }
+                if (vaultStatus != VaultStatus.NOT_SETUP) {
+                    HorizontalDivider(color = c.border)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Outlined.Shield, contentDescription = null, tint = c.muted, modifier = Modifier.size(20.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Unlock Vault with App Lock", style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                            Text(
+                                text = "Also unlock encrypted media when unlocking Piks with PIN or Biometrics",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.subtle,
+                            )
+                        }
+                        Switch(
+                            checked = appLockSettings.linkVaultUnlock,
+                            onCheckedChange = onSetLinkVaultUnlock,
+                        )
+                    }
+                }
+                HorizontalDivider(color = c.border)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Lock after leaving app", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                    PiksSegmentedBar(
+                        options = listOf(0 to "Now", 30 to "30s", 60 to "1m", 300 to "5m"),
+                        selected = appLockSettings.timeoutSeconds,
+                        onSelect = onSetAppLockTimeout,
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PiksSecondaryButton(
+                        text = "Change PIN",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            showAppLockSheet = false
+                            pinDialogMode = PinDialogMode.CHANGE
+                        },
+                    )
+                    PiksSecondaryButton(
+                        text = "Lock Now",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            showAppLockSheet = false
+                            onLockAppNow()
+                        },
+                    )
+                }
+                PiksPrimaryButton(
+                    text = "Disable App Lock",
+                    danger = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        showAppLockSheet = false
+                        pinDialogMode = PinDialogMode.DISABLE_VERIFY
+                    },
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
+    if (showCustomAccentDialog) {
+        var hexDraft by remember(accentColorHex) { mutableStateOf(accentColorHex) }
+        val previewColor = parseAccentColor(hexDraft)
+        val validHex = SettingsStore.normalizeAccentHex(hexDraft)
+        AlertDialog(
+            onDismissRequest = { showCustomAccentDialog = false },
+            containerColor = c.surfaceRaised,
+            shape = RoundedCornerShape(10.dp),
+            title = { Text("Custom Accent Color", style = MaterialTheme.typography.titleLarge, color = c.ink) },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(bottom = 4.dp)
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(previewColor)
+                            .border(1.dp, c.borderStrong, CircleShape),
+                    )
+                    PiksTextField(
+                        value = hexDraft,
+                        onValueChange = { hexDraft = it.uppercase().take(7) },
+                        label = "Hex color",
+                        placeholder = "#448AFF",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            },
+            confirmButton = {
+                PiksPrimaryButton(
+                    text = "Apply",
+                    enabled = validHex != null,
+                    onClick = {
+                        validHex?.let { onSetAccentColorHex(it) }
+                        showCustomAccentDialog = false
+                    },
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomAccentDialog = false }) { Text("Cancel", color = c.muted) }
+            },
+        )
+    }
+
+    if (showFolderDialog) {
+        val userFolder = user.username.lowercase().replace(Regex("[^a-z0-9._-]"), "_")
+        AlertDialog(
+            onDismissRequest = { showFolderDialog = false },
+            containerColor = c.surfaceRaised,
+            shape = RoundedCornerShape(10.dp),
+            title = { Text("Storage Folder Structure", style = MaterialTheme.typography.titleLarge, color = c.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Your uploads are organized under your username folder in the configured storage directory:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(c.surfaceSubtle)
+                            .border(1.dp, c.border, RoundedCornerShape(6.dp))
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            text = buildString {
+                                appendLine("$userFolder/")
+                                appendLine("├── 2026/12/")
+                                appendLine("│   └── a1b2c3d4_photo.jpg")
+                                appendLine("└── vault/2026/12/")
+                                appendLine("    ├── <uuid>.piks.enc")
+                                append("    └── <uuid>.thumb.piks.enc")
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                            ),
+                            color = c.ink,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFolderDialog = false }) { Text("Close", color = c.accent) }
+            },
+        )
+    }
+
+    if (showFreeUpSpaceSheet) {
+        ModalBottomSheet(
+            onDismissRequest = {
+                if (localCleanupProgress == null) {
+                    onClearLocalCleanupSummary()
+                    showFreeUpSpaceSheet = false
+                }
+            },
+            containerColor = c.surface,
+            contentColor = c.ink,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("Free Up Device Space", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                Text(
+                    text = "Removes local copies from your phone for photos and videos already safely backed up to Piks. Your cloud copies remain untouched.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                )
+
+                // Live progress bar while removing or verifying
+                localCleanupProgress?.let { prog ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.surfaceSubtle)
+                            .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = prog.stage,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.ink,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (prog.total > 0 && prog.processed > 0 && prog.processed < prog.total) {
+                            LinearProgressIndicator(
+                                progress = { (prog.processed.toFloat() / prog.total.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = c.accent,
+                                trackColor = c.border,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = c.accent,
+                                trackColor = c.border,
+                            )
+                        }
+                    }
+                }
+
+                // Post-cleanup confirmation summary card with exact photo & video counts
+                localCleanupSummary?.let { summary ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.successSoft)
+                            .border(1.dp, c.success.copy(alpha = 0.30f), RoundedCornerShape(8.dp))
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = "Cleanup complete",
+                            tint = c.success,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = "Freed ${FormatUtils.formatBytes(summary.bytesFreed)}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = c.ink,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "${summary.photosDeleted} ${if (summary.photosDeleted == 1) "photo" else "photos"} and " +
+                                    "${summary.videosDeleted} ${if (summary.videosDeleted == 1) "video" else "videos"} deleted from this device.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.ink,
+                            )
+                            Text(
+                                text = "Your cloud copies remain safely stored on Piks.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.muted,
+                            )
+                        }
+                    }
+                }
+
+                if (localCleanupProgress == null) {
+                    if (scanningLocalCleanup) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = c.accent)
+                        }
+                    } else if (localCleanupScan.items.isEmpty()) {
+                        if (localCleanupSummary == null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.surfaceSubtle)
+                                    .padding(16.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("All clean!", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                                    Text(
+                                        text = "There are no backed-up local files remaining on this device to remove.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = c.muted,
+                                    )
+                                }
+                            }
+                        }
+                        PiksPrimaryButton(
+                            text = "Done",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                onClearLocalCleanupSummary()
+                                showFreeUpSpaceSheet = false
+                            },
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.surfaceSubtle)
+                                .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = FormatUtils.formatBytes(localCleanupScan.totalBytes),
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = c.ink,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "${localCleanupScan.photoCount} ${if (localCleanupScan.photoCount == 1) "photo" else "photos"} · " +
+                                    "${localCleanupScan.videoCount} ${if (localCleanupScan.videoCount == 1) "video" else "videos"} ready to remove",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.muted,
+                            )
+                        }
+
+                        val batch = localCleanupScan.items.take(100)
+                        val batchBytes = batch.sumOf { it.sizeBytes }
+                        PiksPrimaryButton(
+                            text = if (localCleanupScan.items.size > 100) {
+                                "Free Up Next 100 (${FormatUtils.formatBytes(batchBytes)})"
+                            } else {
+                                "Free Up ${FormatUtils.formatBytes(batchBytes)}"
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    try {
+                                        pendingDeleteBatch = batch
+                                        onStartSystemLocalCleanup(batch.size)
+                                        onSuppressNextAppLock()
+                                        val pi = MediaStore.createDeleteRequest(
+                                            context.contentResolver,
+                                            batch.map { it.uri },
+                                        )
+                                        deleteRequestLauncher.launch(
+                                            IntentSenderRequest.Builder(pi.intentSender).build(),
+                                        )
+                                    } catch (_: Exception) {
+                                        pendingDeleteBatch = emptyList()
+                                        onSystemLocalCleanupResult(emptyList(), false)
+                                    }
+                                } else {
+                                    showLegacyFreeUpConfirm = true
+                                }
+                            },
+                        )
+
+                        PiksSecondaryButton(
+                            text = "Rescan Device",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onScanLocalCleanup(true) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
+    if (showLegacyFreeUpConfirm) {
+        PiksConfirmDialog(
+            title = "Free up ${FormatUtils.formatBytes(localCleanupScan.totalBytes)}?",
+            description = "Delete ${localCleanupScan.items.size} backed-up items from this device? Cloud copies on Piks remain untouched.",
+            confirmLabel = "Delete Local Copies",
+            danger = true,
+            onConfirm = {
+                showLegacyFreeUpConfirm = false
+                onDeleteLegacyLocalCleanup()
+            },
+            onDismiss = { showLegacyFreeUpConfirm = false },
+        )
+    }
+
+    if (showEditProfileDialog) {
+        EditProfileDialog(
+            initialDisplayName = user.displayName,
+            hasAvatar = user.hasAvatar,
+            onPickAvatar = {
+                showEditProfileDialog = false
+                onPickAvatar()
+            },
+            onRemoveAvatar = {
+                onDeleteAvatar()
+                showEditProfileDialog = false
+            },
+            onSave = { newName ->
+                onUpdateProfile(newName, null, null)
+                showEditProfileDialog = false
+            },
+            onDismiss = { showEditProfileDialog = false },
+        )
+    }
+
+    if (showChangePasswordDialog) {
+        ChangePasswordDialog(
+            onSubmit = { current, next, onDone ->
+                onChangePassword(current, next) {
+                    onDone()
+                    showChangePasswordDialog = false
+                }
+            },
+            onDismiss = { showChangePasswordDialog = false },
+        )
+    }
+
+    if (showSignOutConfirm) {
+        PiksConfirmDialog(
+            title = "Sign out of Piks?",
+            description = "Your session cookie and local Vault keys will be cleared from this device. Background auto-backup will pause until you sign back in.",
+            confirmLabel = "Sign Out",
+            danger = true,
+            onConfirm = {
+                showSignOutConfirm = false
+                onLogout()
+            },
+            onDismiss = { showSignOutConfirm = false },
+        )
+    }
+
+    pinDialogMode?.let { mode ->
+        AppLockPinDialog(
+            mode = mode,
+            onVerifyCurrentPin = onVerifyAppLockPin,
+            onSetNewPin = { newPin ->
+                if (mode == PinDialogMode.SETUP) {
+                    onEnableAppLockWithPin(newPin)
+                } else {
+                    onChangeAppLockPin(newPin)
+                }
+                pinDialogMode = null
+            },
+            onDisableConfirmed = {
+                onDisableAppLock()
+                pinDialogMode = null
+            },
+            onDismiss = { pinDialogMode = null },
+        )
+    }
+}
+
+@Composable
+private fun SettingsSectionGroup(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = c.subtle,
+            letterSpacing = 1.sp,
+            modifier = Modifier.padding(start = 4.dp),
+        )
+        PiksSurfaceCard(modifier = Modifier.fillMaxWidth(), padding = 0.dp) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsNavRow(
+    title: String,
+    subtitle: String,
+    badge: Triple<String, Color, Color>? = null,
+    leading: @Composable () -> Unit,
+    onClick: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        leading()
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink)
+                badge?.let { (label, fg, bg) -> SettingsStatusBadge(label, fg, bg) }
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            contentDescription = null,
+            tint = c.subtle,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingsIconBadge(
+    icon: ImageVector,
+    tint: Color,
+    containerColor: Color,
+) {
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(containerColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(19.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingsStatusBadge(label: String, fg: Color, bg: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(bg)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = fg,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val c = PiksThemeColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.subtle)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun EditProfileDialog(
+    initialDisplayName: String,
+    hasAvatar: Boolean,
+    onPickAvatar: () -> Unit,
+    onRemoveAvatar: () -> Unit,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    var name by remember { mutableStateOf(initialDisplayName) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surfaceRaised,
+        shape = RoundedCornerShape(10.dp),
+        title = { Text("Edit Profile", style = MaterialTheme.typography.titleLarge, color = c.ink) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                PiksTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = "Display name",
+                    placeholder = "Your name",
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PiksSecondaryButton(
+                        text = if (hasAvatar) "Change Photo" else "Add Photo",
+                        modifier = Modifier.weight(1f),
+                        onClick = onPickAvatar,
+                    )
+                    if (hasAvatar) {
+                        TextButton(onClick = onRemoveAvatar) {
+                            Text("Remove", color = c.danger)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            PiksPrimaryButton(
+                text = "Save",
+                enabled = name.trim().isNotEmpty() && name.trim() != initialDisplayName,
+                onClick = { onSave(name.trim()) },
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = c.muted) }
+        },
+    )
+}
+
+@Composable
+private fun ChangePasswordDialog(
+    onSubmit: (current: String, newPw: String, onDone: () -> Unit) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    var currentPw by remember { mutableStateOf("") }
+    var newPw by remember { mutableStateOf("") }
+    var confirmPw by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surfaceRaised,
+        shape = RoundedCornerShape(10.dp),
+        title = { Text("Change Account Password", style = MaterialTheme.typography.titleLarge, color = c.ink) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                PiksTextField(
+                    value = currentPw,
+                    onValueChange = { currentPw = it; error = null },
+                    label = "Current password",
+                    isPassword = true,
+                )
+                PiksTextField(
+                    value = newPw,
+                    onValueChange = { newPw = it; error = null },
+                    label = "New password",
+                    placeholder = "At least 8 characters",
+                    isPassword = true,
+                )
+                PiksTextField(
+                    value = confirmPw,
+                    onValueChange = { confirmPw = it; error = null },
+                    label = "Confirm new password",
+                    isPassword = true,
+                )
+                if (!error.isNullOrBlank()) {
+                    Text(error!!, style = MaterialTheme.typography.bodySmall, color = c.danger)
+                }
+            }
+        },
+        confirmButton = {
+            PiksPrimaryButton(
+                text = "Update Password",
+                enabled = currentPw.isNotEmpty() && newPw.length >= 8 && confirmPw.isNotEmpty(),
+                onClick = {
+                    if (newPw != confirmPw) {
+                        error = "Passwords do not match"
+                        return@PiksPrimaryButton
+                    }
+                    error = null
+                    onSubmit(currentPw, newPw) {
+                        currentPw = ""
+                        newPw = ""
+                        confirmPw = ""
+                    }
+                },
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = c.muted) }
+        },
+    )
+}

@@ -1,0 +1,1959 @@
+package com.piks.android.viewmodel
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.piks.android.AppContainer
+import com.piks.android.crypto.PiksCryptoEngine
+import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.api.AdminUserSummary
+import com.piks.android.data.api.AlbumSummary
+import com.piks.android.data.api.ApiException
+import com.piks.android.data.api.EncryptedMediaMetadata
+import com.piks.android.data.api.MediaItem
+import com.piks.android.data.api.MemoryYearGroup
+import com.piks.android.data.api.SetupStatusResponse
+import com.piks.android.data.api.StorageHealthInfo
+import com.piks.android.data.api.SystemSettings
+import com.piks.android.data.api.UserProfile
+import com.piks.android.data.db.BackupFolderEntity
+import com.piks.android.data.db.UploadOrigin
+import com.piks.android.data.prefs.AppLockSettings
+import com.piks.android.data.prefs.BackupSettings
+import com.piks.android.data.prefs.GridAspect
+import com.piks.android.data.prefs.GridDensity
+import com.piks.android.data.prefs.GridSpacing
+import com.piks.android.data.prefs.SettingsStore
+import com.piks.android.data.prefs.StorageSaverTarget
+import com.piks.android.data.prefs.ThemeMode
+import com.piks.android.data.prefs.UploadQuality
+import com.piks.android.data.upload.DeviceMediaFolder
+import com.piks.android.data.upload.LocalCleanupProgress
+import com.piks.android.data.upload.LocalCleanupScanResult
+import com.piks.android.data.upload.LocalCleanupSummary
+import com.piks.android.data.upload.ReclaimableLocalItem
+import com.piks.android.media.MediaCacheStats
+import com.piks.android.media.MemoriesHelper
+import com.piks.android.ui.components.NavSection
+import java.io.File
+import java.time.LocalDate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class DownloadProgressState(
+    val mediaId: String,
+    val stage: String,
+    val percent: Int?, // null = indeterminate (e.g. decrypting)
+)
+
+data class PasswordPromptRequest(
+    val title: String,
+    val description: String,
+    val confirmLabel: String,
+    val onVerify: suspend (password: String) -> Unit,
+)
+
+data class MainUiState(
+    val booting: Boolean = true,
+    val serverUrl: String = "",
+    val serverConnected: Boolean = false,
+    val serverConnecting: Boolean = false,
+    val serverError: String? = null,
+    val setupStatus: SetupStatusResponse? = null,
+    val authSubmitting: Boolean = false,
+    val authError: String? = null,
+    val user: UserProfile? = null,
+
+    val section: NavSection = NavSection.PHOTOS,
+    val selectedAlbumId: String? = null,
+    val searchQuery: String = "",
+    val typeFilter: String = "all", // all | photo | video
+    val encFilter: String = "all", // all | true | false
+    val dateFrom: String = "",
+    val dateTo: String = "",
+
+    val items: List<MediaItem> = emptyList(),
+    val nextCursor: String? = null,
+    val totalCount: Int = 0,
+    val loadingMedia: Boolean = false,
+    val refreshing: Boolean = false,
+    val albums: List<AlbumSummary> = emptyList(),
+    val selectedIds: Set<String> = emptySet(),
+
+    val lightboxIndex: Int? = null,
+    val customLightboxItems: List<MediaItem>? = null,
+    val editingMedia: MediaItem? = null,
+    val activeDownload: DownloadProgressState? = null,
+    val showUploadSheet: Boolean = false,
+    val showVaultSetup: Boolean = false,
+    val showVaultUnlock: Boolean = false,
+    val showRotatePassphrase: Boolean = false,
+    val albumPickerTargetIds: List<String>? = null,
+
+    // Memories ("On This Day") & Places (Interactive Map)
+    val memories: List<MemoryYearGroup> = emptyList(),
+    val placesItems: List<MediaItem> = emptyList(),
+    val placesLoading: Boolean = false,
+
+    val passwordPrompt: PasswordPromptRequest? = null,
+    val passwordPromptError: String? = null,
+    val passwordPromptSubmitting: Boolean = false,
+
+    // Device folders & local space cleanup
+    val deviceFolders: List<DeviceMediaFolder> = emptyList(),
+    val loadingFolders: Boolean = false,
+    val localCleanupScan: LocalCleanupScanResult = LocalCleanupScanResult(),
+    val scanningLocalCleanup: Boolean = false,
+    val localCleanupProgress: LocalCleanupProgress? = null,
+    val localCleanupSummary: LocalCleanupSummary? = null,
+    val uploadingAvatar: Boolean = false,
+
+    // Admin data
+    val adminUsers: List<AdminUserSummary> = emptyList(),
+    val adminStorage: StorageHealthInfo? = null,
+    val adminSettings: SystemSettings? = null,
+    val adminLoading: Boolean = false,
+)
+
+class PiksViewModel(val container: AppContainer) : ViewModel() {
+
+    private val _state = MutableStateFlow(MainUiState())
+    val state: StateFlow<MainUiState> = _state.asStateFlow()
+
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val toastEvents = _toastEvents.asSharedFlow()
+
+    val themeMode = container.settingsStore.themeModeFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.SYSTEM)
+
+    val mapTheme = container.settingsStore.mapThemeFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.SYSTEM)
+
+    val recentTags = container.settingsStore.recentTagsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val gridDensity = container.settingsStore.gridDensityFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, GridDensity.COMFORTABLE)
+
+    val roundedGridCorners = container.settingsStore.roundedGridCornersFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val gridAspect = container.settingsStore.gridAspectFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, GridAspect.SQUARE)
+
+    val gridSpacing = container.settingsStore.gridSpacingFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, GridSpacing.NORMAL)
+
+    val backupSettings = container.settingsStore.backupSettingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, BackupSettings())
+
+    val maxCacheSizeMb = container.settingsStore.maxCacheSizeMbFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsStore.DEFAULT_MAX_CACHE_MB)
+
+    val accentColorHex = container.settingsStore.accentColorHexFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsStore.DEFAULT_ACCENT_COLOR_HEX)
+
+    val appLockSettings = container.settingsStore.appLockSettingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppLockSettings())
+
+    private val _cacheStats = MutableStateFlow(MediaCacheStats(0L, 0L, 0))
+    val cacheStats: StateFlow<MediaCacheStats> = _cacheStats.asStateFlow()
+
+    private val _isAppLocked = MutableStateFlow(false)
+    val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
+
+    val vaultStatus = container.vaultManager.status
+    val backgroundKeyPersisted = container.vaultManager.backgroundKeyPersisted
+    val metaVersion = container.vaultManager.metaVersion
+
+    val uploadQueue = container.database.uploadQueueDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val pendingUploadCount = container.database.uploadQueueDao().observePendingCount()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    val backedUpCount = container.database.backedUpMediaDao().observeBackedUpCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    val savedBackupFolders = container.database.backupFolderDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private var mediaFetchJob: Job? = null
+
+    init {
+        bootstrap()
+        viewModelScope.launch {
+            container.libraryRefreshEvents.collect {
+                if (_state.value.user != null) {
+                    refreshLibrary()
+                }
+            }
+        }
+    }
+
+    private fun bootstrap() {
+        viewModelScope.launch {
+            val lockCfg = container.settingsStore.getAppLockSettings()
+            if (lockCfg.enabled && container.appLockManager.hasPin()) {
+                _isAppLocked.value = true
+            }
+            refreshCacheStats()
+
+            val savedUrl = container.settingsStore.getServerUrl()
+            container.updateCachedServerUrl(savedUrl)
+            _state.update { it.copy(serverUrl = savedUrl) }
+
+            if (savedUrl.isNotBlank()) {
+                try {
+                    val status = container.api.getSetupStatus(savedUrl)
+                    _state.update { it.copy(serverConnected = true, setupStatus = status) }
+                } catch (_: Exception) {
+                    // Server might be temporarily unreachable
+                }
+
+                if (container.cookieJar.hasSessionCookie()) {
+                    try {
+                        val user = container.api.me()
+                        onAuthenticatedInternal(user)
+                        _state.update { it.copy(booting = false) }
+                        return@launch
+                    } catch (_: Exception) {
+                        // Cookie expired or invalid
+                    }
+                }
+            }
+            _state.update { it.copy(booting = false) }
+        }
+    }
+
+    fun showToast(message: String) {
+        _toastEvents.tryEmit(message)
+    }
+
+    // --- Server & Auth ---
+
+    fun checkServer(rawUrl: String) {
+        val normalized = SettingsStore.normalizeServerUrl(rawUrl)
+        if (normalized.isBlank()) {
+            _state.update { it.copy(serverError = "Enter a valid server URL") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(serverConnecting = true, serverError = null) }
+            try {
+                container.api.getHealth(normalized)
+                val status = container.api.getSetupStatus(normalized)
+                container.settingsStore.setServerUrl(normalized)
+                container.updateCachedServerUrl(normalized)
+                _state.update {
+                    it.copy(
+                        serverUrl = normalized,
+                        serverConnected = true,
+                        serverConnecting = false,
+                        setupStatus = status,
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        serverConnected = false,
+                        serverConnecting = false,
+                        serverError = e.message ?: "Could not connect to server",
+                    )
+                }
+            }
+        }
+    }
+
+    fun login(rawUrl: String, username: String, password: String) {
+        val normalized = SettingsStore.normalizeServerUrl(rawUrl)
+        viewModelScope.launch {
+            _state.update { it.copy(authSubmitting = true, authError = null, serverError = null) }
+            try {
+                container.settingsStore.setServerUrl(normalized)
+                container.updateCachedServerUrl(normalized)
+                val user = container.api.login(username, password)
+                _state.update { it.copy(serverUrl = normalized, serverConnected = true, authSubmitting = false) }
+                onAuthenticatedInternal(user)
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        authSubmitting = false,
+                        authError = e.message ?: "Sign in failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun register(rawUrl: String, username: String, displayName: String, password: String) {
+        val normalized = SettingsStore.normalizeServerUrl(rawUrl)
+        viewModelScope.launch {
+            _state.update { it.copy(authSubmitting = true, authError = null, serverError = null) }
+            try {
+                container.settingsStore.setServerUrl(normalized)
+                container.updateCachedServerUrl(normalized)
+                val user = container.api.register(username, displayName.ifBlank { null }, password)
+                _state.update { it.copy(serverUrl = normalized, serverConnected = true, authSubmitting = false) }
+                onAuthenticatedInternal(user)
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        authSubmitting = false,
+                        authError = e.message ?: "Registration failed",
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun onAuthenticatedInternal(user: UserProfile) {
+        // Isolate local Room backup/upload tables and media cache if signing into a different account or server
+        val newAccountKey = "${container.api.baseUrl().trimEnd('/')}|${user.id}"
+        val prevAccountKey = container.settingsStore.getLastAccountKey()
+        if (prevAccountKey.isNotBlank() && prevAccountKey != newAccountKey) {
+            withContext(Dispatchers.IO) {
+                container.database.uploadQueueDao().clearAll()
+                container.database.backedUpMediaDao().clearAll()
+                container.database.backupFolderDao().clearAll()
+                container.database.mediaUploadMetaDao().clearAll()
+                container.mediaCache.clearAll()
+                container.hdBitmapCache.evictAll()
+                container.imageLoader.memoryCache?.clear()
+                container.imageLoader.diskCache?.clear()
+            }
+            container.settingsStore.updateBackupSettings {
+                it.copy(autoBackupEnabled = false, targetAlbumId = "", lastScanEpochMs = 0L)
+            }
+            container.uploadScheduler.cancelActiveUploads()
+        }
+        container.settingsStore.setLastAccountKey(newAccountKey)
+
+        _state.update { it.copy(user = user, authError = null) }
+        applyServerUserPrefs(user)
+        container.vaultManager.refreshFromServer(user.autoLockMinutes)
+        loadAlbums()
+        fetchMediaPage(cursor = null)
+        loadMemories()
+        val bk = container.settingsStore.backupSettingsFlow.first()
+        if (bk.autoBackupEnabled) {
+            container.uploadScheduler.syncAutoBackupSchedules(bk)
+        }
+    }
+
+    private suspend fun applyServerUserPrefs(user: UserProfile) {
+        container.settingsStore.setThemeMode(ThemeMode.fromKey(user.themePreference))
+        SettingsStore.normalizeAccentHex(user.accentColor)?.let { hex ->
+            container.settingsStore.setAccentColorHex(hex)
+        }
+        container.settingsStore.setGridDensity(GridDensity.fromKey(user.gridDensity))
+        container.settingsStore.setGridAspect(GridAspect.fromKey(user.gridAspect))
+        container.settingsStore.setGridSpacing(GridSpacing.fromKey(user.gridSpacing))
+        container.settingsStore.setRoundedGridCorners(user.roundedGridCorners)
+        container.settingsStore.setMapTheme(ThemeMode.fromKey(user.mapTheme))
+    }
+
+    fun logout() {
+        viewModelScope.launch {
+            try {
+                container.api.logout()
+            } catch (_: Exception) {
+            }
+            container.cookieJar.clear()
+            container.vaultManager.resetOnLogout()
+            container.uploadScheduler.cancelActiveUploads()
+            withContext(Dispatchers.IO) {
+                container.database.uploadQueueDao().clearAll()
+                container.mediaCache.clearAll()
+                container.hdBitmapCache.evictAll()
+                container.imageLoader.memoryCache?.clear()
+                container.imageLoader.diskCache?.clear()
+            }
+            _cacheStats.value = MediaCacheStats(0L, 0L, 0)
+            _state.update {
+                MainUiState(
+                    booting = false,
+                    serverUrl = it.serverUrl,
+                    serverConnected = it.serverConnected,
+                    setupStatus = it.setupStatus,
+                )
+            }
+        }
+    }
+
+    fun refreshUserProfile() {
+        viewModelScope.launch {
+            try {
+                val updated = container.api.me()
+                _state.update { it.copy(user = updated) }
+                applyServerUserPrefs(updated)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // --- Theme, Accent & Density (Synced to Server per user) ---
+
+    fun toggleTheme() {
+        viewModelScope.launch {
+            val next = when (themeMode.value) {
+                ThemeMode.DARK -> ThemeMode.LIGHT
+                ThemeMode.LIGHT -> ThemeMode.DARK
+                ThemeMode.SYSTEM -> ThemeMode.DARK
+            }
+            setThemeMode(next)
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            container.settingsStore.setThemeMode(mode)
+            if (_state.value.user != null) {
+                try {
+                    val updated = container.api.updateProfile(themePreference = mode.key)
+                    _state.update { it.copy(user = updated) }
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun setAccentColorHex(hex: String) {
+        val normalized = SettingsStore.normalizeAccentHex(hex) ?: return
+        viewModelScope.launch {
+            container.settingsStore.setAccentColorHex(normalized)
+            if (_state.value.user != null) {
+                try {
+                    val updated = container.api.updateProfile(accentColor = normalized)
+                    _state.update { it.copy(user = updated) }
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun resetAccentColor() {
+        viewModelScope.launch {
+            val def = SettingsStore.DEFAULT_ACCENT_COLOR_HEX
+            container.settingsStore.setAccentColorHex(def)
+            if (_state.value.user != null) {
+                try {
+                    val updated = container.api.updateProfile(accentColor = def)
+                    _state.update { it.copy(user = updated) }
+                } catch (_: Exception) {
+                }
+            }
+            showToast("Accent color reset to $def")
+        }
+    }
+
+    fun markMediaHasThumb(mediaId: String) {
+        _state.update { cur ->
+            cur.copy(items = cur.items.map { if (it.id == mediaId) it.copy(hasThumb = true) else it })
+        }
+    }
+
+    fun setGridDensity(density: GridDensity) {
+        viewModelScope.launch {
+            container.settingsStore.setGridDensity(density)
+            if (_state.value.user != null) {
+                try {
+                    val updated = container.api.updateProfile(gridDensity = density.key)
+                    _state.update { it.copy(user = updated) }
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun setRoundedGridCorners(rounded: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setRoundedGridCorners(rounded)
+            if (_state.value.user != null) {
+                try {
+                    val updated = container.api.updateProfile(roundedGridCorners = rounded)
+                    _state.update { it.copy(user = updated) }
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun setGridAspect(aspect: GridAspect) {
+        viewModelScope.launch {
+            container.settingsStore.setGridAspect(aspect)
+            if (_state.value.user != null) {
+                try {
+                    val updated = container.api.updateProfile(gridAspect = aspect.key)
+                    _state.update { it.copy(user = updated) }
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun setGridSpacing(spacing: GridSpacing) {
+        viewModelScope.launch {
+            container.settingsStore.setGridSpacing(spacing)
+            if (_state.value.user != null) {
+                try {
+                    val updated = container.api.updateProfile(gridSpacing = spacing.key)
+                    _state.update { it.copy(user = updated) }
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun setMapTheme(mode: ThemeMode) {
+        viewModelScope.launch {
+            container.settingsStore.setMapTheme(mode)
+            if (_state.value.user != null) {
+                try {
+                    val updated = container.api.updateProfile(mapTheme = mode.key)
+                    _state.update { it.copy(user = updated) }
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    // --- Profile Avatar ---
+
+    fun uploadProfileAvatar(uri: Uri) {
+        viewModelScope.launch {
+            _state.update { it.copy(uploadingAvatar = true) }
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    container.appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Could not read selected image")
+                }
+                if (bytes.size > 5 * 1024 * 1024) {
+                    throw IllegalStateException("Please pick an image smaller than 5 MB")
+                }
+                val updated = container.api.uploadAvatar(bytes)
+                _state.update { it.copy(user = updated, uploadingAvatar = false) }
+                showToast("Profile picture updated")
+            } catch (e: Exception) {
+                _state.update { it.copy(uploadingAvatar = false) }
+                showToast(e.message ?: "Failed to update profile picture")
+            }
+        }
+    }
+
+    fun deleteProfileAvatar() {
+        viewModelScope.launch {
+            _state.update { it.copy(uploadingAvatar = true) }
+            try {
+                val updated = container.api.deleteAvatar()
+                _state.update { it.copy(user = updated, uploadingAvatar = false) }
+                showToast("Profile picture removed")
+            } catch (e: Exception) {
+                _state.update { it.copy(uploadingAvatar = false) }
+                showToast(e.message ?: "Failed to remove profile picture")
+            }
+        }
+    }
+
+    // --- Free Up Device Space ---
+
+    fun scanLocalCleanup(clearSummary: Boolean = false) {
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    scanningLocalCleanup = true,
+                    localCleanupSummary = if (clearSummary) null else it.localCleanupSummary,
+                )
+            }
+            val result = container.localSpaceCleaner.scanReclaimableMedia()
+            _state.update { it.copy(localCleanupScan = result, scanningLocalCleanup = false) }
+        }
+    }
+
+    fun clearLocalCleanupSummary() {
+        _state.update { it.copy(localCleanupSummary = null) }
+    }
+
+    fun startSystemLocalCleanup(batchSize: Int) {
+        _state.update {
+            it.copy(
+                localCleanupSummary = null,
+                localCleanupProgress = LocalCleanupProgress(
+                    processed = 0,
+                    total = batchSize,
+                    stage = "Waiting for Android confirmation…",
+                ),
+            )
+        }
+    }
+
+    fun onSystemLocalCleanupResult(attemptedBatch: List<ReclaimableLocalItem>, approved: Boolean) {
+        viewModelScope.launch {
+            if (!approved || attemptedBatch.isEmpty()) {
+                _state.update { it.copy(localCleanupProgress = null) }
+                return@launch
+            }
+            _state.update {
+                it.copy(
+                    localCleanupProgress = LocalCleanupProgress(
+                        processed = attemptedBatch.size,
+                        total = attemptedBatch.size,
+                        stage = "Verifying freed storage…",
+                    ),
+                )
+            }
+            val refreshed = container.localSpaceCleaner.scanReclaimableMedia()
+            val stillPresentIds = refreshed.items.map { it.mediaStoreId }.toHashSet()
+            val actuallyDeleted = attemptedBatch.filterNot { it.mediaStoreId in stillPresentIds }
+            val photosDeleted = actuallyDeleted.count { !it.isVideo }
+            val videosDeleted = actuallyDeleted.count { it.isVideo }
+            val bytesFreed = actuallyDeleted.sumOf { it.sizeBytes }
+            val summary = LocalCleanupSummary(
+                photosDeleted = photosDeleted,
+                videosDeleted = videosDeleted,
+                bytesFreed = bytesFreed,
+            )
+            _state.update {
+                it.copy(
+                    localCleanupScan = refreshed,
+                    localCleanupProgress = null,
+                    localCleanupSummary = if (summary.totalDeleted > 0) summary else null,
+                )
+            }
+            if (summary.totalDeleted > 0) {
+                showToast(formatCleanupToast(summary))
+            }
+        }
+    }
+
+    fun deleteLegacyBackedUpMedia() {
+        val items = _state.value.localCleanupScan.items
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    localCleanupSummary = null,
+                    localCleanupProgress = LocalCleanupProgress(0, items.size, "Removing backed-up files…"),
+                )
+            }
+            val summary = container.localSpaceCleaner.deleteLegacy(items) { processed, total ->
+                _state.update {
+                    it.copy(
+                        localCleanupProgress = LocalCleanupProgress(
+                            processed = processed,
+                            total = total,
+                            stage = "Removing backed-up files… ($processed / $total)",
+                        ),
+                    )
+                }
+            }
+            val refreshed = container.localSpaceCleaner.scanReclaimableMedia()
+            _state.update {
+                it.copy(
+                    localCleanupScan = refreshed,
+                    localCleanupProgress = null,
+                    localCleanupSummary = if (summary.totalDeleted > 0) summary else null,
+                )
+            }
+            if (summary.totalDeleted > 0) {
+                showToast(formatCleanupToast(summary))
+            }
+        }
+    }
+
+    private fun formatCleanupToast(summary: LocalCleanupSummary): String {
+        val parts = buildList {
+            if (summary.photosDeleted > 0) {
+                add("${summary.photosDeleted} ${if (summary.photosDeleted == 1) "photo" else "photos"}")
+            }
+            if (summary.videosDeleted > 0) {
+                add("${summary.videosDeleted} ${if (summary.videosDeleted == 1) "video" else "videos"}")
+            }
+        }.joinToString(" & ")
+        return "Deleted $parts from this device"
+    }
+
+    // --- Media Cache Controls ---
+
+    fun refreshCacheStats() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _cacheStats.value = container.mediaCache.getStats()
+        }
+    }
+
+    fun setMaxCacheSizeMb(sizeMb: Int) {
+        viewModelScope.launch {
+            container.settingsStore.setMaxCacheSizeMb(sizeMb)
+            withContext(Dispatchers.IO) {
+                container.mediaCache.trimToLimit(sizeMb.toLong() * 1024L * 1024L)
+                _cacheStats.value = container.mediaCache.getStats()
+            }
+            showToast(if (sizeMb == 0) "Media disk cache turned off" else "Cache limit updated")
+        }
+    }
+
+    fun clearMediaCache() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                container.mediaCache.clearAll()
+                container.hdBitmapCache.evictAll()
+                container.imageLoader.memoryCache?.clear()
+                container.imageLoader.diskCache?.clear()
+                _cacheStats.value = container.mediaCache.getStats()
+            }
+            showToast("App media cache cleared")
+        }
+    }
+
+    // --- App Lock (PIN & Biometrics) ---
+
+    private var pendingEnableVaultAppLockLink: Boolean = false
+
+    fun canUseBiometrics(): Boolean = container.appLockManager.canUseBiometrics()
+
+    fun hasAppLockPin(): Boolean = container.appLockManager.hasPin()
+
+    fun getAppLockPinLength(): Int = container.appLockManager.getPinLength()
+
+    fun hasAppLockVaultLink(): Boolean = container.vaultManager.hasAppLockVaultLink()
+
+    fun verifyAppLockPin(pin: String): Boolean = container.appLockManager.verifyPin(pin)
+
+    fun enableAppLockWithPin(pin: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.Default) { container.appLockManager.setPin(pin) }
+            container.settingsStore.updateAppLockSettings { it.copy(enabled = true) }
+            showToast("App Lock enabled")
+        }
+    }
+
+    fun changeAppLockPin(newPin: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.Default) { container.appLockManager.setPin(newPin) }
+            showToast("App Lock PIN updated")
+        }
+    }
+
+    fun disableAppLock() {
+        viewModelScope.launch {
+            container.settingsStore.updateAppLockSettings {
+                it.copy(enabled = false, biometricEnabled = false, linkVaultUnlock = false)
+            }
+            container.appLockManager.clearPin()
+            container.vaultManager.disableAppLockVaultLink()
+            _isAppLocked.value = false
+            showToast("App Lock disabled")
+        }
+    }
+
+    fun setBiometricUnlock(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.updateAppLockSettings { it.copy(biometricEnabled = enabled) }
+        }
+    }
+
+    fun setLinkVaultUnlock(enabled: Boolean) {
+        viewModelScope.launch {
+            if (enabled) {
+                if (container.vaultManager.isUnlocked()) {
+                    if (container.vaultManager.enableAppLockVaultLink()) {
+                        container.settingsStore.updateAppLockSettings { it.copy(linkVaultUnlock = true) }
+                        showToast("Vault linked to App Lock PIN & Biometrics")
+                    }
+                } else {
+                    pendingEnableVaultAppLockLink = true
+                    _state.update { it.copy(showVaultUnlock = true) }
+                    showToast("Unlock your Vault once to link it with App Lock")
+                }
+            } else {
+                pendingEnableVaultAppLockLink = false
+                container.vaultManager.disableAppLockVaultLink()
+                container.settingsStore.updateAppLockSettings { it.copy(linkVaultUnlock = false) }
+                showToast("Vault unlinked from App Lock")
+            }
+        }
+    }
+
+    fun unlockVaultFromAppLockLink() {
+        viewModelScope.launch {
+            if (container.vaultManager.unlockFromAppLockLink()) {
+                _state.update { it.copy(showVaultUnlock = false) }
+                container.uploadScheduler.resumeVaultPausedIfUnlocked()
+                if (_state.value.section == NavSection.PLACES) {
+                    loadPlaces()
+                }
+                showToast("Vault unlocked")
+            } else {
+                showToast("Unlock Vault with passphrase once to refresh link")
+            }
+        }
+    }
+
+    fun setAppLockTimeout(timeoutSeconds: Int) {
+        viewModelScope.launch {
+            container.settingsStore.updateAppLockSettings { it.copy(timeoutSeconds = timeoutSeconds) }
+        }
+    }
+
+    fun lockAppNow() {
+        if (appLockSettings.value.enabled && container.appLockManager.hasPin()) {
+            _isAppLocked.value = true
+        }
+    }
+
+    fun unlockApp() {
+        _isAppLocked.value = false
+        val cfg = appLockSettings.value
+        if (cfg.linkVaultUnlock && container.vaultManager.hasAppLockVaultLink() && !container.vaultManager.isUnlocked()) {
+            viewModelScope.launch {
+                if (container.vaultManager.unlockFromAppLockLink()) {
+                    container.uploadScheduler.resumeVaultPausedIfUnlocked()
+                    if (_state.value.section == NavSection.PLACES) {
+                        loadPlaces()
+                    }
+                }
+            }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        if (appLockSettings.value.enabled && container.appLockManager.hasPin()) {
+            container.appLockManager.onAppBackgrounded()
+        }
+    }
+
+    fun onAppForegrounded() {
+        val cfg = appLockSettings.value
+        if (cfg.enabled && container.appLockManager.hasPin()) {
+            if (container.appLockManager.shouldLockOnForeground(cfg.timeoutSeconds)) {
+                _isAppLocked.value = true
+            }
+        }
+    }
+
+    // --- Navigation & Filters ---
+
+    fun navigate(section: NavSection) {
+        _state.update {
+            it.copy(
+                section = section,
+                selectedAlbumId = if (section == NavSection.ALBUMS) it.selectedAlbumId else null,
+                selectedIds = emptySet(),
+            )
+        }
+        when (section) {
+            NavSection.PHOTOS -> {
+                fetchMediaPage(null)
+                loadMemories()
+            }
+            NavSection.FAVORITES, NavSection.TRASH -> fetchMediaPage(null)
+            NavSection.ALBUMS -> {
+                viewModelScope.launch { loadAlbums() }
+                if (_state.value.selectedAlbumId != null) fetchMediaPage(null)
+            }
+            NavSection.PLACES -> loadPlaces()
+            NavSection.BACKUP -> loadDeviceFolders()
+            NavSection.ADMIN -> loadAdminData()
+            NavSection.SETTINGS -> {
+                refreshUserProfile()
+                refreshCacheStats()
+            }
+        }
+    }
+
+    fun openAlbum(albumId: String) {
+        _state.update { it.copy(section = NavSection.ALBUMS, selectedAlbumId = albumId, selectedIds = emptySet()) }
+        fetchMediaPage(null)
+    }
+
+    fun closeAlbum() {
+        _state.update { it.copy(selectedAlbumId = null, selectedIds = emptySet()) }
+        viewModelScope.launch { loadAlbums() }
+    }
+
+    fun setSearchQuery(q: String) {
+        _state.update { it.copy(searchQuery = q) }
+        fetchMediaPage(null, debounceMs = 220L)
+    }
+
+    fun setTypeFilter(type: String) {
+        _state.update { it.copy(typeFilter = type) }
+        fetchMediaPage(null)
+    }
+
+    fun setEncFilter(enc: String) {
+        _state.update { it.copy(encFilter = enc) }
+        fetchMediaPage(null)
+    }
+
+    fun setDateRange(from: String, to: String) {
+        _state.update { it.copy(dateFrom = from, dateTo = to) }
+        fetchMediaPage(null)
+    }
+
+    fun resetFilters() {
+        _state.update { it.copy(typeFilter = "all", encFilter = "all", dateFrom = "", dateTo = "") }
+        fetchMediaPage(null)
+    }
+
+    // --- Media Loading ---
+
+    fun refreshLibrary() {
+        viewModelScope.launch {
+            _state.update { it.copy(refreshing = true) }
+            loadAlbums()
+            refreshUserProfile()
+            fetchMediaPageSuspend(null)
+            loadMemories()
+            _state.update { it.copy(refreshing = false) }
+        }
+    }
+
+    // --- Memories ("On This Day") & Places (Map) ---
+
+    fun loadMemories() {
+        viewModelScope.launch {
+            val today = LocalDate.now()
+            try {
+                val res = container.api.getMemories(
+                    month = today.monthValue,
+                    day = today.dayOfMonth,
+                    year = today.year,
+                )
+                val nonEmpty = res.years.filter { it.items.isNotEmpty() }
+                _state.update { it.copy(memories = nonEmpty) }
+                if (container.vaultManager.isUnlocked()) {
+                    val encItems = nonEmpty.flatMap { it.items }.filter { it.isEncrypted }
+                    if (encItems.isNotEmpty()) {
+                        withContext(Dispatchers.Default) {
+                            encItems.forEach { container.vaultManager.getDecryptedMetadata(it) }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Graceful client-side fallback for older server builds
+                val fallback = MemoriesHelper.buildMemoriesFromItems(_state.value.items, today)
+                _state.update { it.copy(memories = fallback) }
+            }
+        }
+    }
+
+    fun loadPlaces() {
+        viewModelScope.launch {
+            _state.update { it.copy(placesLoading = true) }
+            try {
+                val items = container.api.getPlacesMedia()
+                _state.update { it.copy(placesItems = items, placesLoading = false) }
+                if (container.vaultManager.isUnlocked()) {
+                    val encItems = items.filter { it.isEncrypted }
+                    if (encItems.isNotEmpty()) {
+                        withContext(Dispatchers.Default) {
+                            encItems.forEach { container.vaultManager.getDecryptedMetadata(it) }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Fallback to currently loaded library items if server doesn't support /api/media/places yet
+                _state.update { it.copy(placesItems = it.items, placesLoading = false) }
+            }
+        }
+    }
+
+    fun loadMoreMedia() {
+        val cursor = _state.value.nextCursor ?: return
+        if (_state.value.loadingMedia) return
+        fetchMediaPage(cursor)
+    }
+
+    private fun fetchMediaPage(cursor: String?, debounceMs: Long = 0L) {
+        mediaFetchJob?.cancel()
+        mediaFetchJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            fetchMediaPageSuspend(cursor)
+        }
+    }
+
+    private suspend fun fetchMediaPageSuspend(cursor: String?) {
+        val s = _state.value
+        val isGallery = s.section == NavSection.PHOTOS ||
+            s.section == NavSection.FAVORITES ||
+            s.section == NavSection.TRASH ||
+            (s.section == NavSection.ALBUMS && s.selectedAlbumId != null)
+        if (!isGallery) return
+
+        _state.update { it.copy(loadingMedia = true) }
+        try {
+            val res = container.api.listMedia(
+                cursor = cursor,
+                limit = 120,
+                type = s.typeFilter.takeIf { it != "all" },
+                encrypted = s.encFilter.takeIf { it != "all" },
+                favorite = s.section == NavSection.FAVORITES,
+                trash = s.section == NavSection.TRASH,
+                albumId = if (s.section == NavSection.ALBUMS) s.selectedAlbumId else null,
+                query = s.searchQuery.trim().takeIf { it.isNotEmpty() },
+                from = s.dateFrom.takeIf { it.isNotBlank() }?.let { "${it}T00:00:00.000Z" },
+                to = s.dateTo.takeIf { it.isNotBlank() }?.let { "${it}T23:59:59.999Z" },
+            )
+            _state.update { cur ->
+                cur.copy(
+                    items = if (cursor != null) cur.items + res.items else res.items,
+                    nextCursor = res.nextCursor,
+                    totalCount = res.totalCount,
+                    loadingMedia = false,
+                )
+            }
+            // If searching while vault is unlocked, prefetch encrypted metadata for search filtering
+            if (s.searchQuery.isNotBlank() && container.vaultManager.isUnlocked()) {
+                res.items.filter { it.isEncrypted }.forEach { item ->
+                    viewModelScope.launch { container.vaultManager.getDecryptedMetadata(item) }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(loadingMedia = false) }
+            showToast(e.message ?: "Failed to load media")
+        }
+    }
+
+    // --- Selection & Media Actions ---
+
+    fun toggleSelect(mediaId: String) {
+        _state.update { cur ->
+            val next = if (mediaId in cur.selectedIds) cur.selectedIds - mediaId else cur.selectedIds + mediaId
+            cur.copy(selectedIds = next)
+        }
+    }
+
+    fun setSelectedIds(ids: Set<String>) {
+        _state.update { it.copy(selectedIds = ids) }
+    }
+
+    fun clearSelection() {
+        _state.update { it.copy(selectedIds = emptySet()) }
+    }
+
+    fun openLightbox(index: Int) {
+        _state.update { it.copy(lightboxIndex = index, customLightboxItems = null) }
+        container.vaultManager.touchActivity()
+    }
+
+    fun openCustomLightbox(items: List<MediaItem>, index: Int) {
+        if (items.isEmpty()) return
+        _state.update {
+            it.copy(
+                customLightboxItems = items,
+                lightboxIndex = index.coerceIn(0, items.lastIndex),
+            )
+        }
+        container.vaultManager.touchActivity()
+    }
+
+    fun closeLightbox() {
+        _state.update { it.copy(lightboxIndex = null, customLightboxItems = null) }
+    }
+
+    // --- In-App Photo Editor ---
+
+    fun openPhotoEditor(item: MediaItem) {
+        if (item.isVideo) return
+        _state.update { it.copy(editingMedia = item) }
+        container.vaultManager.touchActivity()
+    }
+
+    fun closePhotoEditor() {
+        _state.update { it.copy(editingMedia = null) }
+    }
+
+    fun saveEditedPhotoToDevice(filename: String, editedFile: File) {
+        viewModelScope.launch {
+            try {
+                val saved = container.mediaDownloader.saveLocalFileToDownloads(
+                    sourceFile = editedFile,
+                    filename = filename,
+                    mimeType = "image/jpeg",
+                )
+                showToast("Saved $saved to Downloads/Piks")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to save edited photo")
+            }
+        }
+    }
+
+    fun uploadEditedPhotoCopy(sourceItem: MediaItem, editedFile: File) {
+        viewModelScope.launch {
+            val user = _state.value.user
+            val bk = container.settingsStore.getBackupSettings()
+            val shouldEncrypt = sourceItem.isEncrypted || (user?.encryptByDefault == true)
+            if (shouldEncrypt && !container.vaultManager.isUnlocked()) {
+                showToast("Unlock your Vault to save an encrypted copy")
+                return@launch
+            }
+            val uri = android.net.Uri.fromFile(editedFile)
+            val count = container.uploadScheduler.enqueueManualUris(
+                uris = listOf(uri),
+                encrypt = shouldEncrypt,
+                uploadQuality = bk.uploadQuality,
+                storageSaverTarget = bk.storageSaverTarget,
+                albumId = _state.value.selectedAlbumId,
+                origin = UploadOrigin.MANUAL,
+                copyToCache = true,
+            )
+            if (count > 0) {
+                showToast("Uploading edited copy to Piks…")
+            } else {
+                showToast("Could not queue edited copy")
+            }
+        }
+    }
+
+    fun toggleFavorite(item: MediaItem) {
+        val nextFav = !item.isFavorite
+        _state.update { cur ->
+            val updated = cur.items.map { if (it.id == item.id) it.copy(isFavorite = nextFav) else it }
+            val updatedCustom = cur.customLightboxItems?.map {
+                if (it.id == item.id) it.copy(isFavorite = nextFav) else it
+            }
+            val updatedMemories = cur.memories.map { group ->
+                group.copy(items = group.items.map { if (it.id == item.id) it.copy(isFavorite = nextFav) else it })
+            }
+            val updatedPlaces = cur.placesItems.map {
+                if (it.id == item.id) it.copy(isFavorite = nextFav) else it
+            }
+            cur.copy(
+                items = if (cur.section == NavSection.FAVORITES && !nextFav) {
+                    updated.filterNot { it.id == item.id }
+                } else {
+                    updated
+                },
+                customLightboxItems = updatedCustom,
+                memories = updatedMemories,
+                placesItems = updatedPlaces,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                container.api.updateMedia(item.id, isFavorite = nextFav)
+                showToast(if (nextFav) "Added to Favorites" else "Removed from Favorites")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update favorite")
+                fetchMediaPage(null)
+            }
+        }
+    }
+
+    fun updateMediaTags(item: MediaItem, newTags: List<String>) {
+        viewModelScope.launch {
+            try {
+                val previousLower = if (item.isEncrypted) {
+                    container.vaultManager.getCachedMetadata(item.id)?.tags.orEmpty().map { it.lowercase() }.toSet()
+                } else {
+                    item.tags.map { it.lowercase() }.toSet()
+                }
+                val addedTags = newTags.filter { it.lowercase() !in previousLower }
+                if (addedTags.isNotEmpty()) {
+                    container.settingsStore.recordRecentTags(addedTags)
+                }
+
+                if (item.isEncrypted) {
+                    val fileKey = container.vaultManager.unwrapItemFileKey(item)
+                        ?: throw IllegalStateException("Unlock vault to edit encrypted tags")
+                    try {
+                        val existing = container.vaultManager.getDecryptedMetadata(item)
+                            ?: EncryptedMediaMetadata(
+                                filename = "encrypted",
+                                mimeType = "application/octet-stream",
+                                originalSize = item.sizeBytes,
+                            )
+                        val updatedMeta = existing.copy(tags = newTags)
+                        val (encMeta, metaIv) = PiksCryptoEngine.encryptMetadata(fileKey, updatedMeta)
+                        val updatedItem = container.api.updateMedia(
+                            id = item.id,
+                            encryptedMetadataB64 = encMeta,
+                            metadataIvB64 = metaIv,
+                        )
+                        container.vaultManager.putCachedMetadata(item.id, updatedMeta)
+                        replaceItem(updatedItem)
+                    } finally {
+                        fileKey.fill(0)
+                    }
+                } else {
+                    // Optimistically update in-memory item so UI responds immediately
+                    replaceItem(item.copy(tags = newTags))
+                    val updatedItem = container.api.updateMedia(id = item.id, tags = newTags)
+                    replaceItem(updatedItem)
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update tags")
+            }
+        }
+    }
+
+    fun bulkAddTag(ids: List<String>, rawTag: String) {
+        val tag = rawTag.trim().removePrefix("#").trim()
+        if (ids.isEmpty() || tag.isEmpty()) return
+        viewModelScope.launch {
+            container.settingsStore.recordRecentTags(listOf(tag))
+            val targetItems = _state.value.items.filter { it.id in ids }
+            var updatedCount = 0
+            var skippedLocked = 0
+            for (item in targetItems) {
+                try {
+                    if (item.isEncrypted) {
+                        val fileKey = container.vaultManager.unwrapItemFileKey(item)
+                        if (fileKey == null) {
+                            skippedLocked++
+                            continue
+                        }
+                        try {
+                            val existing = container.vaultManager.getDecryptedMetadata(item)
+                                ?: EncryptedMediaMetadata(
+                                    filename = "encrypted",
+                                    mimeType = "application/octet-stream",
+                                    originalSize = item.sizeBytes,
+                                )
+                            if (existing.tags.any { it.equals(tag, ignoreCase = true) }) {
+                                updatedCount++
+                                continue
+                            }
+                            val nextTags = existing.tags + tag
+                            val updatedMeta = existing.copy(tags = nextTags)
+                            val (encMeta, metaIv) = PiksCryptoEngine.encryptMetadata(fileKey, updatedMeta)
+                            val updatedItem = container.api.updateMedia(
+                                id = item.id,
+                                encryptedMetadataB64 = encMeta,
+                                metadataIvB64 = metaIv,
+                            )
+                            container.vaultManager.putCachedMetadata(item.id, updatedMeta)
+                            replaceItem(updatedItem)
+                            updatedCount++
+                        } finally {
+                            fileKey.fill(0)
+                        }
+                    } else {
+                        if (item.tags.any { it.equals(tag, ignoreCase = true) }) {
+                            updatedCount++
+                            continue
+                        }
+                        val nextTags = item.tags + tag
+                        replaceItem(item.copy(tags = nextTags))
+                        val updatedItem = container.api.updateMedia(id = item.id, tags = nextTags)
+                        replaceItem(updatedItem)
+                        updatedCount++
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            if (skippedLocked > 0) {
+                showToast("Tagged $updatedCount items ($skippedLocked locked skipped)")
+            } else if (updatedCount > 0) {
+                showToast("Added #$tag to $updatedCount ${if (updatedCount == 1) "item" else "items"}")
+            }
+        }
+    }
+
+    private fun replaceItem(updated: MediaItem) {
+        _state.update { cur ->
+            cur.copy(items = cur.items.map { if (it.id == updated.id) updated else it })
+        }
+    }
+
+    fun downloadItem(item: MediaItem) {
+        if (_state.value.activeDownload != null) return
+        viewModelScope.launch {
+            _state.update { it.copy(activeDownload = DownloadProgressState(item.id, "Downloading", 0)) }
+            try {
+                val filename = container.mediaDownloader.downloadToDevice(item) { stage, pct ->
+                    _state.update { cur ->
+                        cur.copy(activeDownload = DownloadProgressState(item.id, stage, pct))
+                    }
+                }
+                showToast("Saved $filename to Downloads/Piks")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Download failed")
+            } finally {
+                _state.update { it.copy(activeDownload = null) }
+            }
+        }
+    }
+
+    fun deleteItem(item: MediaItem, permanent: Boolean) {
+        val unlocked = container.vaultManager.isUnlocked()
+        if (item.isEncrypted && !unlocked) {
+            _state.update {
+                it.copy(
+                    passwordPrompt = PasswordPromptRequest(
+                        title = if (permanent) "Permanently delete encrypted item?" else "Move encrypted item to Trash?",
+                        description = if (permanent) {
+                            "This permanently erases the encrypted file from storage and cannot be undone. Enter your account password to authorize."
+                        } else {
+                            "This item is protected by zero-knowledge encryption. Enter your account password to move it to Trash."
+                        },
+                        confirmLabel = if (permanent) "Delete forever" else "Move to Trash",
+                        onVerify = { pw ->
+                            container.api.deleteMedia(item.id, permanent, pw)
+                            onItemRemoved(item.id, permanent)
+                        },
+                    ),
+                    passwordPromptError = null,
+                )
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                container.api.deleteMedia(item.id, permanent, vaultUnlocked = unlocked)
+                onItemRemoved(item.id, permanent)
+            } catch (e: Exception) {
+                showToast(e.message ?: "Delete failed")
+            }
+        }
+    }
+
+    private fun onItemRemoved(id: String, permanent: Boolean) {
+        _state.update { cur ->
+            val nextList = cur.items.filterNot { it.id == id }
+            val nextCustom = cur.customLightboxItems?.filterNot { it.id == id }
+            val activeList = nextCustom ?: nextList
+            val nextLb = cur.lightboxIndex?.let { idx ->
+                if (activeList.isEmpty()) null else idx.coerceAtMost(activeList.lastIndex)
+            }
+            cur.copy(
+                items = nextList,
+                customLightboxItems = nextCustom?.takeIf { it.isNotEmpty() },
+                memories = cur.memories.mapNotNull { g ->
+                    val filtered = g.items.filterNot { it.id == id }
+                    if (filtered.isEmpty()) null else g.copy(items = filtered)
+                },
+                placesItems = cur.placesItems.filterNot { it.id == id },
+                lightboxIndex = nextLb,
+                totalCount = maxOf(0, cur.totalCount - 1),
+            )
+        }
+        showToast(if (permanent) "Permanently deleted" else "Moved to Trash")
+        refreshUserProfile()
+        viewModelScope.launch { loadAlbums() }
+    }
+
+    fun restoreItem(item: MediaItem) {
+        viewModelScope.launch {
+            try {
+                container.api.bulkMediaAction(listOf(item.id), "restore")
+                _state.update { cur ->
+                    cur.copy(
+                        items = cur.items.filterNot { it.id == item.id },
+                        lightboxIndex = null,
+                    )
+                }
+                showToast("Restored to library")
+                loadAlbums()
+            } catch (e: Exception) {
+                showToast(e.message ?: "Restore failed")
+            }
+        }
+    }
+
+    fun runBulkAction(action: String) {
+        val ids = _state.value.selectedIds.toList()
+        if (ids.isEmpty()) return
+        val idSet = ids.toSet()
+        val encCount = _state.value.items.count { it.id in idSet && it.isEncrypted }
+        val isDelete = action == "trash" || action == "delete_permanent"
+        val unlocked = container.vaultManager.isUnlocked()
+
+        fun applyOptimistic(cur: MainUiState): MainUiState {
+            val nextItems = when (action) {
+                "favorite" -> cur.items.map { if (it.id in idSet) it.copy(isFavorite = true) else it }
+                "unfavorite" -> {
+                    val updated = cur.items.map { if (it.id in idSet) it.copy(isFavorite = false) else it }
+                    if (cur.section == NavSection.FAVORITES) updated.filterNot { it.id in idSet } else updated
+                }
+                "trash", "restore", "delete_permanent" -> cur.items.filterNot { it.id in idSet }
+                else -> cur.items
+            }
+            val removed = (cur.items.size - nextItems.size).coerceAtLeast(0)
+            return cur.copy(
+                items = nextItems,
+                totalCount = (cur.totalCount - removed).coerceAtLeast(0),
+                selectedIds = emptySet(),
+            )
+        }
+
+        fun toastLabel(): String = when (action) {
+            "favorite" -> "Added ${ids.size} to Favorites"
+            "unfavorite" -> "Removed ${ids.size} from Favorites"
+            "trash" -> "Moved ${ids.size} to Trash"
+            "restore" -> "Restored ${ids.size} items"
+            "delete_permanent" -> "Deleted ${ids.size} items forever"
+            else -> "Updated ${ids.size} items"
+        }
+
+        if (isDelete && encCount > 0 && !unlocked) {
+            _state.update {
+                it.copy(
+                    passwordPrompt = PasswordPromptRequest(
+                        title = if (action == "delete_permanent") "Permanently delete ${ids.size} items?" else "Move ${ids.size} items to Trash?",
+                        description = "$encCount encrypted item(s) included. Enter your account password to authorize.",
+                        confirmLabel = if (action == "delete_permanent") "Delete forever" else "Move to Trash",
+                        onVerify = { pw ->
+                            container.api.bulkMediaAction(ids, action, pw)
+                            _state.update(::applyOptimistic)
+                            showToast(toastLabel())
+                            viewModelScope.launch {
+                                loadAlbums()
+                                refreshUserProfile()
+                            }
+                        },
+                    ),
+                    passwordPromptError = null,
+                )
+            }
+            return
+        }
+
+        // Optimistic instant UI response — zero waiting for network or full-grid reload
+        val prevItems = _state.value.items
+        val prevTotal = _state.value.totalCount
+        _state.update(::applyOptimistic)
+        showToast(toastLabel())
+
+        viewModelScope.launch {
+            try {
+                container.api.bulkMediaAction(ids, action, vaultUnlocked = unlocked)
+                if (action == "trash" || action == "restore" || action == "delete_permanent") {
+                    loadAlbums()
+                    refreshUserProfile()
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(items = prevItems, totalCount = prevTotal) }
+                showToast(e.message ?: "Action failed")
+            }
+        }
+    }
+
+    fun emptyTrash() {
+        val hasEnc = _state.value.items.any { it.isEncrypted }
+        val unlocked = container.vaultManager.isUnlocked()
+        if (hasEnc && !unlocked) {
+            promptEmptyTrashWithPassword()
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val res = container.api.emptyTrash(vaultUnlocked = unlocked)
+                showToast("Deleted ${res.deleted} items permanently")
+                refreshLibrary()
+            } catch (e: ApiException) {
+                if (e.code == "PASSWORD_REQUIRED") {
+                    promptEmptyTrashWithPassword()
+                } else {
+                    showToast(e.message)
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to empty trash")
+            }
+        }
+    }
+
+    private fun promptEmptyTrashWithPassword() {
+        _state.update {
+            it.copy(
+                passwordPrompt = PasswordPromptRequest(
+                    title = "Empty Trash?",
+                    description = "Trash contains encrypted items. Enter your account password to permanently erase all trashed items.",
+                    confirmLabel = "Empty Trash",
+                    onVerify = { pw ->
+                        val res = container.api.emptyTrash(pw)
+                        showToast("Deleted ${res.deleted} items permanently")
+                        refreshLibrary()
+                    },
+                ),
+                passwordPromptError = null,
+            )
+        }
+    }
+
+    fun submitPasswordPrompt(password: String) {
+        val prompt = _state.value.passwordPrompt ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(passwordPromptSubmitting = true, passwordPromptError = null) }
+            try {
+                prompt.onVerify(password)
+                _state.update {
+                    it.copy(
+                        passwordPrompt = null,
+                        passwordPromptSubmitting = false,
+                        passwordPromptError = null,
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        passwordPromptSubmitting = false,
+                        passwordPromptError = e.message ?: "Incorrect password",
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissPasswordPrompt() {
+        _state.update { it.copy(passwordPrompt = null, passwordPromptError = null, passwordPromptSubmitting = false) }
+    }
+
+    // --- Albums ---
+
+    suspend fun loadAlbums() {
+        try {
+            val albums = container.api.listAlbums()
+            _state.update { it.copy(albums = albums) }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun createAlbum(name: String, description: String = "", mediaIds: List<String> = emptyList()) {
+        viewModelScope.launch {
+            try {
+                container.api.createAlbum(name, description, mediaIds)
+                loadAlbums()
+                showToast("Created album \"$name\"")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to create album")
+            }
+        }
+    }
+
+    fun renameAlbum(albumId: String, name: String, description: String) {
+        viewModelScope.launch {
+            try {
+                container.api.updateAlbum(albumId, name = name, description = description)
+                loadAlbums()
+                showToast("Album updated")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update album")
+            }
+        }
+    }
+
+    fun setAlbumCover(albumId: String, coverMediaId: String?) {
+        viewModelScope.launch {
+            try {
+                val updated = container.api.updateAlbum(
+                    id = albumId,
+                    coverMediaId = coverMediaId,
+                    clearCover = coverMediaId == null,
+                )
+                _state.update { cur ->
+                    cur.copy(albums = cur.albums.map { if (it.id == albumId) updated else it })
+                }
+                showToast(if (coverMediaId == null) "Album cover reset" else "Album cover updated")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update album cover")
+            }
+        }
+    }
+
+    fun deleteAlbum(albumId: String) {
+        viewModelScope.launch {
+            try {
+                container.api.deleteAlbum(albumId)
+                if (_state.value.selectedAlbumId == albumId) {
+                    _state.update { it.copy(selectedAlbumId = null) }
+                }
+                loadAlbums()
+                showToast("Album deleted")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to delete album")
+            }
+        }
+    }
+
+    fun openAlbumPicker(mediaIds: List<String>) {
+        _state.update { it.copy(albumPickerTargetIds = mediaIds) }
+    }
+
+    fun closeAlbumPicker() {
+        _state.update { it.copy(albumPickerTargetIds = null) }
+    }
+
+    fun addItemsToAlbum(albumId: String, mediaIds: List<String>) {
+        val addedSet = mediaIds.toSet()
+        val prevItems = _state.value.items
+        val prevCustom = _state.value.customLightboxItems
+
+        // Optimistic instant update so album picker closes & badges appear immediately
+        _state.update { cur ->
+            fun attach(list: List<MediaItem>): List<MediaItem> = list.map { m ->
+                if (m.id in addedSet) {
+                    val existing = m.albumIds.orEmpty()
+                    if (albumId in existing) m else m.copy(albumIds = existing + albumId)
+                } else {
+                    m
+                }
+            }
+            cur.copy(
+                items = attach(cur.items),
+                customLightboxItems = cur.customLightboxItems?.let(::attach),
+                albumPickerTargetIds = null,
+                selectedIds = emptySet(),
+            )
+        }
+        showToast("Added to album")
+
+        viewModelScope.launch {
+            try {
+                container.api.addAlbumItems(albumId, mediaIds)
+                loadAlbums()
+            } catch (e: Exception) {
+                _state.update { it.copy(items = prevItems, customLightboxItems = prevCustom) }
+                showToast(e.message ?: "Failed to add to album")
+            }
+        }
+    }
+
+    fun removeFromCurrentAlbum(mediaIds: List<String>) {
+        val albumId = _state.value.selectedAlbumId ?: return
+        val idSet = mediaIds.toSet()
+        val prevItems = _state.value.items
+        val prevTotal = _state.value.totalCount
+
+        _state.update { cur ->
+            val next = cur.items.filterNot { it.id in idSet }
+            cur.copy(
+                items = next,
+                totalCount = (cur.totalCount - (cur.items.size - next.size).coerceAtLeast(0)).coerceAtLeast(0),
+                selectedIds = emptySet(),
+            )
+        }
+        showToast("Removed from album")
+
+        viewModelScope.launch {
+            try {
+                container.api.removeAlbumItems(albumId, mediaIds)
+                loadAlbums()
+            } catch (e: Exception) {
+                _state.update { it.copy(items = prevItems, totalCount = prevTotal) }
+                showToast(e.message ?: "Failed to remove from album")
+            }
+        }
+    }
+
+    // --- Vault ---
+
+    fun onVaultToolbarClick() {
+        when (vaultStatus.value) {
+            VaultStatus.UNLOCKED -> {
+                container.vaultManager.lockVault()
+                showToast("Vault locked")
+            }
+            VaultStatus.LOCKED -> _state.update { it.copy(showVaultUnlock = true) }
+            VaultStatus.NOT_SETUP -> _state.update { it.copy(showVaultSetup = true) }
+            VaultStatus.LOADING -> {}
+        }
+    }
+
+    fun openVaultSetup() = _state.update { it.copy(showVaultSetup = true) }
+    fun closeVaultSetup() = _state.update { it.copy(showVaultSetup = false) }
+    fun openVaultUnlock() = _state.update { it.copy(showVaultUnlock = true) }
+    fun closeVaultUnlock() = _state.update { it.copy(showVaultUnlock = false) }
+    fun openRotatePassphrase() = _state.update { it.copy(showRotatePassphrase = true) }
+    fun closeRotatePassphrase() = _state.update { it.copy(showRotatePassphrase = false) }
+
+    suspend fun setupVault(passphrase: String): String {
+        val recoveryKey = container.vaultManager.setupVault(passphrase)
+        refreshUserProfile()
+        return recoveryKey
+    }
+
+    suspend fun unlockVaultWithPassphrase(passphrase: String) {
+        container.vaultManager.unlockWithPassphrase(passphrase)
+        if (backgroundKeyPersisted.value) {
+            container.vaultManager.enableBackgroundKeyPersistence()
+        }
+        if (pendingEnableVaultAppLockLink || appLockSettings.value.linkVaultUnlock) {
+            pendingEnableVaultAppLockLink = false
+            if (container.vaultManager.enableAppLockVaultLink()) {
+                container.settingsStore.updateAppLockSettings { it.copy(linkVaultUnlock = true) }
+            }
+        }
+        _state.update { it.copy(showVaultUnlock = false) }
+        container.uploadScheduler.resumeVaultPausedIfUnlocked()
+        if (_state.value.section == NavSection.PLACES) {
+            loadPlaces()
+        }
+        showToast("Vault unlocked")
+    }
+
+    suspend fun unlockVaultWithRecovery(recoveryKey: String) {
+        container.vaultManager.unlockWithRecoveryKey(recoveryKey)
+        if (backgroundKeyPersisted.value) {
+            container.vaultManager.enableBackgroundKeyPersistence()
+        }
+        if (pendingEnableVaultAppLockLink || appLockSettings.value.linkVaultUnlock) {
+            pendingEnableVaultAppLockLink = false
+            if (container.vaultManager.enableAppLockVaultLink()) {
+                container.settingsStore.updateAppLockSettings { it.copy(linkVaultUnlock = true) }
+            }
+        }
+        _state.update { it.copy(showVaultUnlock = false) }
+        container.uploadScheduler.resumeVaultPausedIfUnlocked()
+        if (_state.value.section == NavSection.PLACES) {
+            loadPlaces()
+        }
+        showToast("Vault unlocked with Recovery Key")
+    }
+
+    suspend fun rotateVaultPassphrase(newPassphrase: String) {
+        container.vaultManager.rotatePassphrase(newPassphrase)
+        showToast("Vault passphrase updated")
+    }
+
+    fun setBackgroundKeyPersistence(enabled: Boolean) {
+        if (enabled) {
+            val ok = container.vaultManager.enableBackgroundKeyPersistence()
+            if (ok) {
+                showToast("Background encrypted backup key enabled")
+                viewModelScope.launch { container.uploadScheduler.resumeVaultPausedIfUnlocked() }
+            } else {
+                _state.update { it.copy(showVaultUnlock = true) }
+                showToast("Unlock your Vault first to enable background encrypted backup")
+            }
+        } else {
+            container.vaultManager.disableBackgroundKeyPersistence()
+            showToast("Removed background key from Android Keystore")
+        }
+    }
+
+    // --- Manual / Share Uploads & Background Auto-Backup ---
+
+    fun openUploadSheet() = _state.update { it.copy(showUploadSheet = true) }
+    fun closeUploadSheet() = _state.update { it.copy(showUploadSheet = false) }
+
+    fun enqueueManualUploads(
+        uris: List<Uri>,
+        encrypt: Boolean,
+        uploadQuality: UploadQuality = backupSettings.value.uploadQuality,
+        storageSaverTarget: StorageSaverTarget = backupSettings.value.storageSaverTarget,
+        albumId: String?,
+        origin: String = UploadOrigin.MANUAL,
+    ) {
+        if (uris.isEmpty()) return
+        if (encrypt && container.vaultManager.getBackgroundKeys() == null) {
+            _state.update { it.copy(showVaultUnlock = true) }
+            showToast("Unlock your Vault to upload encrypted files")
+            return
+        }
+        viewModelScope.launch {
+            val added = container.uploadScheduler.enqueueManualUris(
+                uris = uris,
+                encrypt = encrypt,
+                uploadQuality = uploadQuality,
+                storageSaverTarget = storageSaverTarget,
+                albumId = albumId,
+                origin = origin,
+            )
+            if (added > 0) {
+                showToast("Queued $added ${if (added == 1) "item" else "items"} for background upload")
+            }
+        }
+    }
+
+    fun retryFailedUploads() {
+        viewModelScope.launch {
+            container.uploadScheduler.retryAllFailedAndPaused()
+            showToast("Retrying failed uploads…")
+        }
+    }
+
+    fun retrySingleUpload(taskId: Long) {
+        viewModelScope.launch {
+            container.database.uploadQueueDao().retryTask(taskId)
+            container.uploadScheduler.enqueueUploadWorker(respectBackupConstraints = false)
+        }
+    }
+
+    fun cancelSingleUpload(taskId: Long) {
+        viewModelScope.launch {
+            container.database.uploadQueueDao().cancelTask(taskId)
+        }
+    }
+
+    fun clearCompletedUploads() {
+        viewModelScope.launch {
+            container.database.uploadQueueDao().clearCompleted()
+        }
+    }
+
+    fun loadDeviceFolders() {
+        viewModelScope.launch {
+            _state.update { it.copy(loadingFolders = true) }
+            val folders = withContext(Dispatchers.IO) { container.mediaScanner.listDeviceFolders() }
+            _state.update { it.copy(deviceFolders = folders, loadingFolders = false) }
+        }
+    }
+
+    fun toggleBackupFolder(folder: DeviceMediaFolder, enabled: Boolean) {
+        viewModelScope.launch {
+            if (enabled) {
+                container.database.backupFolderDao().upsert(
+                    BackupFolderEntity(
+                        bucketId = folder.bucketId,
+                        displayName = folder.displayName,
+                        relativePath = folder.relativePath,
+                        enabled = true,
+                    ),
+                )
+            } else {
+                container.database.backupFolderDao().delete(folder.bucketId)
+            }
+        }
+    }
+
+    fun updateBackupSettings(transform: (BackupSettings) -> BackupSettings) {
+        viewModelScope.launch {
+            container.settingsStore.updateBackupSettings(transform)
+            val updated = container.settingsStore.getBackupSettings()
+            container.uploadScheduler.syncAutoBackupSchedules(updated)
+            if (updated.autoBackupEnabled) {
+                container.uploadScheduler.triggerImmediateBackupScan()
+            }
+        }
+    }
+
+    fun triggerBackupNow() {
+        container.uploadScheduler.triggerImmediateBackupScan()
+        showToast("Scanning selected folders for new photos & videos…")
+    }
+
+    // --- Profile & Settings ---
+
+    fun updateProfile(displayName: String? = null, encryptByDefault: Boolean? = null, autoLockMinutes: Int? = null) {
+        viewModelScope.launch {
+            try {
+                val updated = container.api.updateProfile(displayName, encryptByDefault, autoLockMinutes)
+                _state.update { it.copy(user = updated) }
+                autoLockMinutes?.let { container.vaultManager.updateAutoLockMinutes(it) }
+                showToast("Profile updated")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update profile")
+            }
+        }
+    }
+
+    fun changePassword(currentPassword: String, newPassword: String, onSuccess: () -> Unit) {
+        viewModelScope.launch {
+            try {
+                container.api.changePassword(currentPassword, newPassword)
+                showToast("Password changed")
+                onSuccess()
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to change password")
+            }
+        }
+    }
+
+    // --- Administration ---
+
+    fun loadAdminData() {
+        viewModelScope.launch {
+            _state.update { it.copy(adminLoading = true) }
+            try {
+                val users = container.api.adminListUsers()
+                val storage = container.api.adminGetStorage()
+                val settings = container.api.adminGetSettings()
+                _state.update {
+                    it.copy(
+                        adminUsers = users,
+                        adminStorage = storage,
+                        adminSettings = settings,
+                        adminLoading = false,
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(adminLoading = false) }
+                showToast(e.message ?: "Failed to load admin dashboard")
+            }
+        }
+    }
+
+    fun adminRetrySync() {
+        viewModelScope.launch {
+            try {
+                val queued = container.api.adminRetrySync()
+                showToast("Queued $queued items for storage sync")
+                loadAdminData()
+            } catch (e: Exception) {
+                showToast(e.message ?: "Retry sync failed")
+            }
+        }
+    }
+
+    fun adminUpdateSettings(allowRegistration: Boolean?, defaultQuotaBytes: Long?, trashRetentionDays: Int?) {
+        viewModelScope.launch {
+            try {
+                val updated = container.api.adminUpdateSettings(allowRegistration, defaultQuotaBytes, trashRetentionDays)
+                _state.update { it.copy(adminSettings = updated) }
+                showToast("System settings saved")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to save system settings")
+            }
+        }
+    }
+
+    fun adminCreateUser(username: String, displayName: String?, password: String, role: String, quotaBytes: Long) {
+        viewModelScope.launch {
+            try {
+                container.api.adminCreateUser(username, displayName, password, role, quotaBytes)
+                showToast("Created user @$username")
+                loadAdminData()
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to create user")
+            }
+        }
+    }
+
+    fun adminToggleUserDisabled(user: AdminUserSummary) {
+        viewModelScope.launch {
+            try {
+                container.api.adminUpdateUser(user.id, isDisabled = !user.isDisabled)
+                showToast(if (user.isDisabled) "Enabled @${user.username}" else "Disabled @${user.username}")
+                loadAdminData()
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update user")
+            }
+        }
+    }
+
+    fun adminDeleteUser(user: AdminUserSummary) {
+        viewModelScope.launch {
+            try {
+                container.api.adminDeleteUser(user.id)
+                showToast("Deleted @${user.username}")
+                loadAdminData()
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to delete user")
+            }
+        }
+    }
+
+    class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = PiksViewModel(container) as T
+    }
+}

@@ -1,0 +1,92 @@
+package com.piks.android.media
+
+import com.piks.android.data.api.MediaItem
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneOffset
+
+class PlacesMemoriesEditorTest {
+
+    private fun stubItem(id: String, takenAt: String = "2024-12-07T10:00:00Z") = MediaItem(
+        id = id,
+        userId = "u1",
+        mediaType = "photo",
+        isEncrypted = false,
+        sizeBytes = 1024L,
+        takenAt = takenAt,
+        createdAt = takenAt,
+    )
+
+    @Test
+    fun placeClustererValidatesCoordinatesAndClustersByZoom() {
+        assertFalse(PlaceClusterer.isValidCoordinate(0.0, 0.0))
+        assertFalse(PlaceClusterer.isValidCoordinate(91.0, 12.0))
+        assertFalse(PlaceClusterer.isValidCoordinate(Double.NaN, 12.0))
+        assertTrue(PlaceClusterer.isValidCoordinate(14.5995, 120.9842))
+
+        val manila1 = GeotaggedMedia(stubItem("a"), 14.5995, 120.9842)
+        val manila2 = GeotaggedMedia(stubItem("b"), 14.6001, 120.9850)
+        val tokyo = GeotaggedMedia(stubItem("c"), 35.6762, 139.6503)
+
+        // At low zoom (world view), the two Manila shots merge while Tokyo remains separate
+        val lowZoom = PlaceClusterer.cluster(listOf(manila1, manila2, tokyo), zoomLevel = 4.0)
+        assertEquals(2, lowZoom.size)
+        assertEquals(listOf(1, 2), lowZoom.map { it.count }.sorted())
+
+        // At high street zoom, the two Manila shots separate cleanly
+        val highZoom = PlaceClusterer.cluster(listOf(manila1, manila2, tokyo), zoomLevel = 18.0)
+        assertEquals(3, highZoom.size)
+    }
+
+    @Test
+    fun memoriesHelperGroupsPriorYearsOnSameMonthAndDayDescending() {
+        val today = LocalDate.of(2026, 12, 7)
+        val items = listOf(
+            stubItem("today", "2026-12-07T08:00:00Z"),      // current year -> excluded
+            stubItem("y1a", "2025-12-07T14:00:00Z"),        // 1 year ago
+            stubItem("y1b", "2025-12-07T09:00:00Z"),        // 1 year ago
+            stubItem("otherDay", "2025-12-06T09:00:00Z"),   // different day -> excluded
+            stubItem("y3", "2023-12-07T11:30:00Z"),         // 3 years ago
+        )
+
+        val groups = MemoriesHelper.buildMemoriesFromItems(items, today = today, zoneId = ZoneOffset.UTC)
+        assertEquals(2, groups.size)
+        assertEquals(2025, groups[0].year)
+        assertEquals(1, groups[0].yearsAgo)
+        assertEquals(2, groups[0].items.size)
+        assertEquals("1 year ago", MemoriesHelper.formatYearsAgo(groups[0].yearsAgo))
+
+        assertEquals(2023, groups[1].year)
+        assertEquals(3, groups[1].yearsAgo)
+        assertEquals("3 years ago", MemoriesHelper.formatYearsAgo(groups[1].yearsAgo))
+    }
+
+    @Test
+    fun photoEditEngineColorMatrixIdentityAndCropMath() {
+        // Default params should yield an exact 4x5 identity matrix
+        val identity = PhotoEditEngine.buildColorMatrixValues(PhotoEditParams())
+        assertEquals(20, identity.size)
+        assertEquals(1f, identity[0], 1e-4f)
+        assertEquals(1f, identity[6], 1e-4f)
+        assertEquals(1f, identity[12], 1e-4f)
+        assertEquals(1f, identity[18], 1e-4f)
+        assertEquals(0f, identity[4], 1e-4f)
+        assertFalse(PhotoEditParams().hasChanges)
+
+        // Square crop on a 2000x1000 landscape photo centers horizontally to 1000x1000
+        val squareCrop = NormalizedCropRect.forAspectRatio(imageAspect = 2f, targetAspect = 1f)
+        val pxCrop = PhotoEditEngine.computePixelCrop(2000, 1000, squareCrop)
+        assertEquals(500, pxCrop[0])
+        assertEquals(0, pxCrop[1])
+        assertEquals(1000, pxCrop[2])
+        assertEquals(1000, pxCrop[3])
+
+        // Rotation & flip state helpers
+        val rotated = PhotoEditParams().rotatedRight().rotatedRight().rotatedLeft()
+        assertEquals(90, rotated.rotationDegrees)
+        assertTrue(rotated.hasChanges)
+    }
+}

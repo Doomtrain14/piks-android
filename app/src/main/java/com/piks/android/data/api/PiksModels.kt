@@ -1,0 +1,345 @@
+package com.piks.android.data.api
+
+import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class UserProfile(
+    val id: String,
+    val username: String,
+    val displayName: String,
+    val role: String, // "admin" | "user"
+    val quotaBytes: Long = 0L,
+    val usedBytes: Long = 0L,
+    val encryptByDefault: Boolean = false,
+    val autoLockMinutes: Int = 30,
+    val themePreference: String = "system",
+    val accentColor: String = "#448AFF",
+    val gridDensity: String = "comfortable",
+    val gridAspect: String = "square",
+    val gridSpacing: String = "normal",
+    val roundedGridCorners: Boolean = true,
+    val mapTheme: String = "system",
+    val hasAvatar: Boolean = false,
+    val avatarUpdatedAt: String? = null,
+    val hasVault: Boolean = false,
+    val isDisabled: Boolean = false,
+    val createdAt: String = "",
+) {
+    val isAdmin: Boolean get() = role == "admin"
+}
+
+@Serializable
+data class VaultKdfParams(
+    val algorithm: String = "argon2id",
+    val timeCost: Int = 3,
+    val memoryKiB: Int = 32768,
+    val parallelism: Int = 1,
+)
+
+@Serializable
+data class VaultKeyBundle(
+    val keyVersion: Int,
+    val kdfParams: VaultKdfParams,
+    val kdfSaltB64: String,
+    val wrappedMasterKeyB64: String,
+    val wrapIvB64: String,
+    val recoveryWrappedMkB64: String? = null,
+    val recoveryWrapIvB64: String? = null,
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class VaultSetupPayload(
+    val kdfParams: VaultKdfParams,
+    val kdfSaltB64: String,
+    val wrappedMasterKeyB64: String,
+    val wrapIvB64: String,
+    val recoveryWrappedMkB64: String,
+    val recoveryWrapIvB64: String,
+)
+
+@Serializable
+data class VaultRotatePassphrasePayload(
+    val kdfParams: VaultKdfParams,
+    val kdfSaltB64: String,
+    val wrappedMasterKeyB64: String,
+    val wrapIvB64: String,
+)
+
+@Immutable
+@Serializable
+data class MediaExifInfo(
+    val cameraMake: String? = null,
+    val cameraModel: String? = null,
+    val lensModel: String? = null,
+    val focalLength: String? = null,
+    val aperture: String? = null,
+    val iso: Int? = null,
+    val exposureTime: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val orientation: Int? = null,
+)
+
+@Immutable
+@Serializable
+data class EncryptedMediaMetadata(
+    val filename: String,
+    val mimeType: String,
+    val originalSize: Long,
+    val durationSec: Double? = null,
+    val exif: MediaExifInfo? = null,
+    val tags: List<String> = emptyList(),
+    val description: String? = null,
+    val uploadQuality: String? = null, // "original" | "storage_saver"
+    val savedBytes: Long? = null,
+)
+
+@Immutable
+@Serializable
+data class MediaItem(
+    val id: String,
+    val userId: String,
+    val mediaType: String, // "photo" | "video"
+    val isEncrypted: Boolean,
+    val filename: String? = null,
+    val mimeType: String? = null,
+    val sizeBytes: Long,
+    val encryptedSizeBytes: Long? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val durationSec: Double? = null,
+    val takenAt: String,
+    val createdAt: String,
+    val isFavorite: Boolean = false,
+    val hasThumb: Boolean = false,
+    val storageStatus: String = "synced",
+    val uploadQuality: String = "original",
+    val deletedAt: String? = null,
+    val exif: MediaExifInfo? = null,
+    val tags: List<String> = emptyList(),
+    val encryptedFileKeyB64: String? = null,
+    val fileKeyIvB64: String? = null,
+    val encryptedMetadataB64: String? = null,
+    val metadataIvB64: String? = null,
+    val cryptoVersion: Int? = null,
+    val albumIds: List<String>? = null,
+    val placeName: String? = null,
+) {
+    val isVideo: Boolean get() = mediaType == "video"
+}
+
+@Serializable
+data class MediaListResponse(
+    val items: List<MediaItem>,
+    val nextCursor: String? = null,
+    val totalCount: Int = 0,
+)
+
+@Serializable
+data class TimelineBucket(
+    val month: String,
+    val count: Int,
+)
+
+@Serializable
+data class TimelineBucketsResponse(
+    val buckets: List<TimelineBucket>,
+)
+
+@Immutable
+@Serializable
+data class AlbumSummary(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val coverMediaId: String? = null,
+    val coverIsEncrypted: Boolean = false,
+    val itemCount: Int = 0,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class DuplicateMatch(
+    val id: String,
+    val takenAt: String,
+    val filename: String? = null,
+    val isEncrypted: Boolean = false,
+)
+
+@Serializable
+data class CheckDuplicateResponse(
+    val duplicate: DuplicateMatch? = null,
+)
+
+@Serializable
+data class InitUploadPayload(
+    val isEncrypted: Boolean,
+    val mediaType: String,
+    val filename: String? = null,
+    val mimeType: String? = null,
+    val totalBytes: Long,
+    val originalSizeBytes: Long,
+    val contentHash: String,
+    val width: Int? = null,
+    val height: Int? = null,
+    val durationSec: Double? = null,
+    val takenAt: String? = null,
+    val encryptedFileKeyB64: String? = null,
+    val fileKeyIvB64: String? = null,
+    val encryptedMetadataB64: String? = null,
+    val metadataIvB64: String? = null,
+    val cryptoVersion: Int? = null,
+    val albumId: String? = null,
+    val uploadQuality: String? = null,
+)
+
+@Serializable
+data class InitUploadResponse(
+    val uploadId: String,
+    val chunkSize: Int,
+    val uploadedBytes: Long = 0L,
+    val duplicateOf: DuplicateMatch? = null,
+)
+
+@Serializable
+data class UploadChunkResponse(
+    val uploadedBytes: Long,
+    val totalBytes: Long,
+)
+
+@Serializable
+data class CompleteUploadResponse(
+    val item: MediaItem,
+)
+
+@Immutable
+@Serializable
+data class MemoryYearGroup(
+    val year: Int,
+    val yearsAgo: Int,
+    val items: List<MediaItem> = emptyList(),
+)
+
+@Serializable
+data class MemoriesResponse(
+    val month: Int = 0,
+    val day: Int = 0,
+    val years: List<MemoryYearGroup> = emptyList(),
+)
+
+@Serializable
+data class PlacesResponse(
+    val items: List<MediaItem> = emptyList(),
+)
+
+@Serializable
+data class PlaceNameResponse(
+    val label: String? = null,
+    val city: String? = null,
+    val region: String? = null,
+    val country: String? = null,
+)
+
+@Serializable
+data class StorageHealthInfo(
+    val driver: String,
+    val target: String,
+    val ok: Boolean,
+    val message: String,
+    val totalBytes: Long? = null,
+    val usedBytes: Long? = null,
+    val freeBytes: Long? = null,
+    val pendingSyncCount: Int = 0,
+    val failedSyncCount: Int = 0,
+    val checkedAt: String = "",
+)
+
+@Serializable
+data class AdminUserSummary(
+    val id: String,
+    val username: String,
+    val displayName: String,
+    val role: String,
+    val quotaBytes: Long = 0L,
+    val usedBytes: Long = 0L,
+    val encryptByDefault: Boolean = false,
+    val autoLockMinutes: Int = 30,
+    val hasVault: Boolean = false,
+    val isDisabled: Boolean = false,
+    val createdAt: String = "",
+    val mediaCount: Int = 0,
+    val encryptedCount: Int = 0,
+)
+
+@Serializable
+data class SystemSettings(
+    val allowRegistration: Boolean = false,
+    val defaultUserQuotaBytes: Long = 0L,
+    val trashRetentionDays: Int = 30,
+)
+
+@Serializable
+data class SetupStatusResponse(
+    val needsSetup: Boolean,
+    val allowRegistration: Boolean,
+)
+
+@Serializable
+data class HealthResponse(
+    val status: String,
+    val driver: String = "filesystem",
+    val pendingSyncCount: Int = 0,
+    val failedSyncCount: Int = 0,
+)
+
+@Serializable
+data class UserResponse(val user: UserProfile)
+
+@Serializable
+data class VaultBundleResponse(val bundle: VaultKeyBundle? = null)
+
+@Serializable
+data class MediaItemResponse(val item: MediaItem)
+
+@Serializable
+data class AlbumsResponse(val albums: List<AlbumSummary>)
+
+@Serializable
+data class AlbumResponse(val album: AlbumSummary)
+
+@Serializable
+data class OkResponse(val ok: Boolean = true)
+
+@Serializable
+data class DeleteMediaResponse(val ok: Boolean, val permanent: Boolean)
+
+@Serializable
+data class BulkActionResponse(val ok: Boolean, val affected: Int)
+
+@Serializable
+data class EmptyTrashResponse(val ok: Boolean, val deleted: Int)
+
+@Serializable
+data class AdminUsersResponse(val users: List<AdminUserSummary>)
+
+@Serializable
+data class AdminUserResponse(val user: AdminUserSummary)
+
+@Serializable
+data class AdminStorageResponse(val storage: StorageHealthInfo)
+
+@Serializable
+data class AdminRetrySyncResponse(val ok: Boolean, val queued: Int)
+
+@Serializable
+data class AdminSettingsResponse(val settings: SystemSettings)
+
+@Serializable
+data class ApiErrorBody(
+    val error: String? = null,
+    val code: String? = null,
+    val expectedOffset: Long? = null,
+)

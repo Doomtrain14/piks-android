@@ -1,0 +1,439 @@
+package com.piks.android.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Collections
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.api.AlbumSummary
+import com.piks.android.media.PiksAlbumCoverRequest
+import com.piks.android.ui.components.EmptyStateArtwork
+import com.piks.android.ui.components.EmptyStateKind
+import com.piks.android.ui.components.PiksConfirmDialog
+import com.piks.android.ui.components.PiksPrimaryButton
+import com.piks.android.ui.components.PiksTextField
+import com.piks.android.ui.theme.PiksThemeColors
+
+@Composable
+fun AlbumsScreen(
+    albums: List<AlbumSummary>,
+    vaultStatus: VaultStatus,
+    imageLoader: ImageLoader,
+    onOpenAlbum: (String) -> Unit,
+    onCreateAlbum: (name: String, description: String) -> Unit,
+    onRenameAlbum: (id: String, name: String, description: String) -> Unit,
+    onDeleteAlbum: (String) -> Unit,
+) {
+    val c = PiksThemeColors.current
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var editingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
+    var deletingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
+    val vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        contentPadding = PaddingValues(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    Text("Albums", style = MaterialTheme.typography.headlineSmall, color = c.ink)
+                    Text(
+                        "${albums.size} ${if (albums.size == 1) "album" else "albums"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                }
+                PiksPrimaryButton(
+                    text = "New Album",
+                    onClick = { showCreateDialog = true },
+                )
+            }
+        }
+
+        if (albums.isEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 64.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    EmptyStateArtwork(kind = EmptyStateKind.ALBUMS)
+                    Text("No albums yet", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                    Text(
+                        "Create albums to organize trips, events, or encrypted collections.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                }
+            }
+        } else {
+            items(albums, key = { it.id }) { album ->
+                var menuExpanded by remember { mutableStateOf(false) }
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                        .clickable { onOpenAlbum(album.id) },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(4f / 3f)
+                            .background(c.surfaceSubtle),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val coverId = album.coverMediaId
+                        if (coverId == null) {
+                            Icon(
+                                imageVector = Icons.Outlined.Collections,
+                                contentDescription = null,
+                                tint = c.subtle,
+                                modifier = Modifier.size(32.dp),
+                            )
+                        } else if (album.coverIsEncrypted && !vaultUnlocked) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = "Locked cover",
+                                tint = c.warning,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        } else {
+                            AsyncImage(
+                                model = PiksAlbumCoverRequest(coverId, album.coverIsEncrypted, vaultUnlocked),
+                                contentDescription = album.name,
+                                imageLoader = imageLoader,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = album.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${album.itemCount} ${if (album.itemCount == 1) "item" else "items"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.subtle,
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MoreVert,
+                                    contentDescription = "Album options",
+                                    tint = c.muted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Rename") },
+                                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        editingAlbum = album
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Delete", color = c.danger) },
+                                    leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = c.danger) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        deletingAlbum = album
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        AlbumFormDialog(
+            title = "New Album",
+            confirmLabel = "Create",
+            initialName = "",
+            initialDescription = "",
+            onConfirm = { name, desc ->
+                showCreateDialog = false
+                onCreateAlbum(name, desc)
+            },
+            onDismiss = { showCreateDialog = false },
+        )
+    }
+
+    editingAlbum?.let { album ->
+        AlbumFormDialog(
+            title = "Edit Album",
+            confirmLabel = "Save",
+            initialName = album.name,
+            initialDescription = album.description,
+            onConfirm = { name, desc ->
+                editingAlbum = null
+                onRenameAlbum(album.id, name, desc)
+            },
+            onDismiss = { editingAlbum = null },
+        )
+    }
+
+    deletingAlbum?.let { album ->
+        PiksConfirmDialog(
+            title = "Delete \"${album.name}\"?",
+            description = "Photos and videos inside this album will remain safely in your library.",
+            confirmLabel = "Delete Album",
+            danger = true,
+            onConfirm = {
+                deletingAlbum = null
+                onDeleteAlbum(album.id)
+            },
+            onDismiss = { deletingAlbum = null },
+        )
+    }
+}
+
+@Composable
+private fun AlbumFormDialog(
+    title: String,
+    confirmLabel: String,
+    initialName: String,
+    initialDescription: String,
+    onConfirm: (name: String, description: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    var name by remember { mutableStateOf(initialName) }
+    var description by remember { mutableStateOf(initialDescription) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surfaceRaised,
+        shape = RoundedCornerShape(10.dp),
+        title = { Text(title, style = MaterialTheme.typography.titleLarge, color = c.ink) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                PiksTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = "Album name",
+                    placeholder = "Summer Trip 2026",
+                )
+                PiksTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = "Description (optional)",
+                    placeholder = "Notes about this collection",
+                    singleLine = false,
+                )
+            }
+        },
+        confirmButton = {
+            PiksPrimaryButton(
+                text = confirmLabel,
+                enabled = name.trim().isNotEmpty(),
+                onClick = { onConfirm(name.trim(), description.trim()) },
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = c.muted) }
+        },
+    )
+}
+
+@Composable
+fun AlbumPickerDialog(
+    albums: List<AlbumSummary>,
+    itemCount: Int,
+    onSelectAlbum: (String) -> Unit,
+    onCreateAndAdd: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    var newAlbumName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surfaceRaised,
+        shape = RoundedCornerShape(10.dp),
+        title = {
+            Text(
+                text = "Add $itemCount ${if (itemCount == 1) "item" else "items"} to Album",
+                style = MaterialTheme.typography.titleLarge,
+                color = c.ink,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (albums.isNotEmpty()) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(minOf(240, albums.size * 52).dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(albums, key = { it.id }) { album ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(c.surfaceSubtle)
+                                    .clickable { onSelectAlbum(album.id) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = album.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = c.ink,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "${album.itemCount}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.subtle,
+                                )
+                            }
+                        }
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Or create new album",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.muted,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = newAlbumName,
+                            onValueChange = { newAlbumName = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            placeholder = {
+                                Text("Album name", color = c.subtle, style = MaterialTheme.typography.bodyMedium)
+                            },
+                            shape = RoundedCornerShape(6.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = c.surface,
+                                unfocusedContainerColor = c.surfaceSubtle.copy(alpha = 0.7f),
+                                focusedBorderColor = c.accent,
+                                unfocusedBorderColor = c.border,
+                                focusedTextColor = c.ink,
+                                unfocusedTextColor = c.ink,
+                                cursorColor = c.accent,
+                            ),
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                        )
+                        IconButton(
+                            onClick = {
+                                val trimmed = newAlbumName.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    onCreateAndAdd(trimmed)
+                                }
+                            },
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(c.accent),
+                        ) {
+                            Icon(Icons.Outlined.Add, contentDescription = "Create and add", tint = androidx.compose.ui.graphics.Color.White)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close", color = c.muted) }
+        },
+    )
+}

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <!-- Material You monochrome silhouette for Android 13+ themed icons -->
+    <group
+        android:scaleX="0.58"
+        android:scaleY="0.58"
+        android:translateX="107.52"
+        android:translateY="107.52">
+        <path
+            android:fillColor="#000000"
+            android:pathData="M76,40 H300 C308.84,40 316,47.16 316,56 V160 C316,168.84 308.84,176 300,176 H56 C47.16,176 40,168.84 40,160 V76 C40,56.12 56.12,40 76,40 Z" />
+        <path
+            android:fillColor="#000000"
+            android:pathData="M352,40 H436 C455.88,40 472,56.12 472,76 V300 C472,308.84 464.84,316 456,316 H352 C343.16,316 336,308.84 336,300 V56 C336,47.16 343.16,40 352,40 Z" />
+        <path
+            android:fillColor="#000000"
+            android:pathData="M212,336 H456 C464.84,336 472,343.16 472,352 V436 C472,455.88 455.88,472 436,472 H212 C203.16,472 196,464.84 196,456 V352 C196,343.16 203.16,336 212,336 Z" />
+        <path
+            android:fillColor="#000000"
+            android:pathData="M56,196 H160 C168.84,196 176,203.16 176,212 V456 C176,464.84 168.84,472 160,472 H76 C56.12,472 40,455.88 40,436 V212 C40,203.16 47.16,196 56,196 Z" />
+    </group>
+</vector>

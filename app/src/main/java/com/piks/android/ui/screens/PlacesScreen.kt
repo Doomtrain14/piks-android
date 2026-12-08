@@ -1,0 +1,780 @@
+package com.piks.android.ui.screens
+
+import android.content.Context
+import android.annotation.SuppressLint
+import android.view.MotionEvent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.FitScreen
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import com.piks.android.crypto.VaultManager
+import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.api.MediaItem
+import com.piks.android.data.prefs.ThemeMode
+import com.piks.android.media.GeotaggedMedia
+import com.piks.android.media.PiksImageRequest
+import com.piks.android.media.PlaceCluster
+import com.piks.android.media.PlaceClusterer
+import com.piks.android.media.PlaceNameResolver
+import com.piks.android.ui.components.FormatUtils
+import com.piks.android.ui.components.PiksIconPlaces
+import com.piks.android.ui.components.PiksPrimaryButton
+import com.piks.android.ui.theme.PiksThemeColors
+import org.osmdroid.config.Configuration
+import org.osmdroid.events.MapListener
+import org.osmdroid.events.ScrollEvent
+import org.osmdroid.events.ZoomEvent
+import org.osmdroid.tileprovider.MapTileProviderBasic
+import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.util.MapTileIndex
+import org.osmdroid.views.CustomZoomButtonsController
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.TilesOverlay
+import java.io.File
+import java.util.Locale
+import kotlin.math.abs
+
+private fun buildEsriTileSource(name: String, servicePath: String): OnlineTileSourceBase {
+    return object : OnlineTileSourceBase(
+        name,
+        0,
+        16,
+        256,
+        "",
+        arrayOf("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/$servicePath/MapServer/tile/"),
+    ) {
+        override fun getTileURLString(pMapTileIndex: Long): String {
+            return baseUrl +
+                MapTileIndex.getZoom(pMapTileIndex) + "/" +
+                MapTileIndex.getY(pMapTileIndex) + "/" +
+                MapTileIndex.getX(pMapTileIndex)
+        }
+    }
+}
+
+private val ESRI_LIGHT_GRAY_BASE = buildEsriTileSource("EsriLightGrayBase", "World_Light_Gray_Base")
+private val ESRI_LIGHT_GRAY_REF = buildEsriTileSource("EsriLightGrayRef", "World_Light_Gray_Reference")
+private val ESRI_DARK_GRAY_BASE = buildEsriTileSource("EsriDarkGrayBase", "World_Dark_Gray_Base")
+private val ESRI_DARK_GRAY_REF = buildEsriTileSource("EsriDarkGrayRef", "World_Dark_Gray_Reference")
+
+/**
+ * Color matrix that converts standard free OpenStreetMap tiles into a crisp dark charcoal
+ * basemap (inverts luminance while preserving natural map hues, zero API key required).
+ */
+private fun buildOsmDarkModeColorFilter(): ColorMatrixColorFilter {
+    // Invert RGB + apply 180-degree hue rotation matrix so oceans stay cool navy & roads stay crisp
+    val invert = ColorMatrix(
+        floatArrayOf(
+            -0.90f, 0f, 0f, 0f, 240f,
+            0f, -0.90f, 0f, 0f, 240f,
+            0f, 0f, -0.90f, 0f, 240f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+    )
+    val hue180 = ColorMatrix(
+        floatArrayOf(
+            -0.574f, 1.430f, 0.144f, 0f, 0f,
+            0.426f, 0.430f, 0.144f, 0f, 0f,
+            0.426f, 1.430f, -0.856f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+    )
+    invert.postConcat(hue180)
+    return ColorMatrixColorFilter(invert)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlacesScreen(
+    items: List<MediaItem>,
+    loading: Boolean,
+    vaultStatus: VaultStatus,
+    metaVersion: Long,
+    mapTheme: ThemeMode = ThemeMode.SYSTEM,
+    vaultManager: VaultManager,
+    placeNameResolver: PlaceNameResolver,
+    imageLoader: ImageLoader,
+    onRefresh: () -> Unit,
+    onSetMapTheme: (ThemeMode) -> Unit = {},
+    onOpenVaultUnlock: () -> Unit,
+    onOpenPlaceLightbox: (items: List<MediaItem>, index: Int) -> Unit,
+) {
+    val c = PiksThemeColors.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED
+
+    // Configure osmdroid tile cache cleanly inside app cacheDir (zero external tracking)
+    remember(context) {
+        val cfg = Configuration.getInstance()
+        cfg.userAgentValue = "PiksAndroid/1.0 (Self-Hosted Photo Library)"
+        val baseDir = File(context.cacheDir, "osmdroid").apply { mkdirs() }
+        cfg.osmdroidBasePath = baseDir
+        cfg.osmdroidTileCache = File(baseDir, "tiles").apply { mkdirs() }
+        true
+    }
+
+    val geotaggedPoints = remember(items, vaultUnlocked, metaVersion) {
+        items.mapNotNull { item ->
+            val exif = if (item.isEncrypted) {
+                if (vaultUnlocked) vaultManager.getCachedMetadata(item.id)?.exif else null
+            } else {
+                item.exif
+            }
+            val lat = exif?.latitude
+            val lng = exif?.longitude
+            if (PlaceClusterer.isValidCoordinate(lat, lng)) {
+                GeotaggedMedia(item = item, latitude = lat!!, longitude = lng!!)
+            } else {
+                null
+            }
+        }
+    }
+
+    val lockedEncryptedCount = remember(items, vaultUnlocked) {
+        if (vaultUnlocked) 0 else items.count { it.isEncrypted }
+    }
+
+    var mapZoom by remember { mutableDoubleStateOf(4.0) }
+    var selectedCluster by remember { mutableStateOf<PlaceCluster?>(null) }
+    var hasAutoFitted by remember { mutableStateOf(false) }
+    // Synced Dark/Light map preference (follows app theme when SYSTEM, or stays LIGHT/DARK across devices)
+    val mapDark = when (mapTheme) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> c.isDark
+    }
+    var simpleMap by remember { mutableStateOf(true) }
+    val clusters = remember(geotaggedPoints, mapZoom) {
+        PlaceClusterer.cluster(geotaggedPoints, mapZoom)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    val mapView = remember {
+        MapView(context).apply {
+            setMultiTouchControls(true)
+            isFlingEnabled = true
+            isHorizontalMapRepetitionEnabled = true
+            isVerticalMapRepetitionEnabled = false
+            setScrollableAreaLimitLatitude(85.0, -85.0, 0)
+            zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+            minZoomLevel = 2.0
+            maxZoomLevel = 19.0
+            controller.setZoom(3.5)
+            controller.setCenter(GeoPoint(20.0, 0.0))
+            // Keep all pan/drag gestures owned by the map so parent drawers/pagers never steal swipes
+            setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    // Switch between minimalist Esri World Gray Canvas (Light/Dark + minimal place labels) and detailed OpenStreetMap
+    val darkTileFilter = remember { buildOsmDarkModeColorFilter() }
+    val lightRefOverlay = remember(context) {
+        TilesOverlay(MapTileProviderBasic(context, ESRI_LIGHT_GRAY_REF), context).apply {
+            loadingBackgroundColor = android.graphics.Color.TRANSPARENT
+            loadingLineColor = android.graphics.Color.TRANSPARENT
+        }
+    }
+    val darkRefOverlay = remember(context) {
+        TilesOverlay(MapTileProviderBasic(context, ESRI_DARK_GRAY_REF), context).apply {
+            loadingBackgroundColor = android.graphics.Color.TRANSPARENT
+            loadingLineColor = android.graphics.Color.TRANSPARENT
+        }
+    }
+
+    LaunchedEffect(mapDark, simpleMap) {
+        if (simpleMap) {
+            mapView.maxZoomLevel = 16.0
+            if (mapView.zoomLevelDouble > 16.0) {
+                mapView.controller.setZoom(16.0)
+                mapZoom = 16.0
+            }
+            mapView.setTileSource(if (mapDark) ESRI_DARK_GRAY_BASE else ESRI_LIGHT_GRAY_BASE)
+            mapView.overlayManager.tilesOverlay.setColorFilter(null)
+        } else {
+            mapView.maxZoomLevel = 19.0
+            mapView.setTileSource(TileSourceFactory.MAPNIK)
+            mapView.overlayManager.tilesOverlay.setColorFilter(if (mapDark) darkTileFilter else null)
+        }
+        mapView.invalidate()
+    }
+
+    fun fitAllPins(animate: Boolean) {
+        if (geotaggedPoints.isEmpty()) return
+        if (geotaggedPoints.size == 1) {
+            val pt = geotaggedPoints.first()
+            if (animate) {
+                mapView.controller.animateTo(GeoPoint(pt.latitude, pt.longitude), 13.0, 500L)
+            } else {
+                mapView.controller.setZoom(13.0)
+                mapView.controller.setCenter(GeoPoint(pt.latitude, pt.longitude))
+            }
+            mapZoom = 13.0
+            return
+        }
+        var minLat = Double.MAX_VALUE
+        var maxLat = -Double.MAX_VALUE
+        var minLng = Double.MAX_VALUE
+        var maxLng = -Double.MAX_VALUE
+        for (p in geotaggedPoints) {
+            if (p.latitude < minLat) minLat = p.latitude
+            if (p.latitude > maxLat) maxLat = p.latitude
+            if (p.longitude < minLng) minLng = p.longitude
+            if (p.longitude > maxLng) maxLng = p.longitude
+        }
+        val latPad = ((maxLat - minLat) * 0.18).coerceAtLeast(0.02)
+        val lngPad = ((maxLng - minLng) * 0.18).coerceAtLeast(0.02)
+        val box = BoundingBox(
+            (maxLat + latPad).coerceAtMost(85.0),
+            (maxLng + lngPad).coerceAtMost(180.0),
+            (minLat - latPad).coerceAtLeast(-85.0),
+            (minLng - lngPad).coerceAtLeast(-180.0),
+        )
+        mapView.post {
+            try {
+                mapView.zoomToBoundingBox(box, animate, 80)
+                mapZoom = mapView.zoomLevelDouble
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // Auto-fit once geotagged photos arrive
+    LaunchedEffect(geotaggedPoints.size) {
+        if (geotaggedPoints.isNotEmpty() && !hasAutoFitted) {
+            hasAutoFitted = true
+            fitAllPins(animate = false)
+        }
+    }
+
+    // Lifecycle binding + zoom listener
+    DisposableEffect(lifecycleOwner, mapView) {
+        val listener = object : MapListener {
+            override fun onScroll(event: ScrollEvent?): Boolean = false
+            override fun onZoom(event: ZoomEvent?): Boolean {
+                val z = event?.zoomLevel ?: mapView.zoomLevelDouble
+                if (abs(z - mapZoom) >= 0.45) {
+                    mapZoom = z
+                }
+                return false
+            }
+        }
+        mapView.addMapListener(listener)
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        mapView.onResume()
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            mapView.removeMapListener(listener)
+            mapView.onPause()
+        }
+    }
+
+    // Rebuild overlays (optional minimal place labels beneath pins, then cluster markers on top)
+    val accentArgb = c.accent.toArgb()
+    LaunchedEffect(clusters, accentArgb, simpleMap, mapDark) {
+        mapView.overlays.clear()
+        if (simpleMap) {
+            mapView.overlays.add(if (mapDark) darkRefOverlay else lightRefOverlay)
+        }
+        for (cluster in clusters) {
+            val marker = Marker(mapView).apply {
+                position = GeoPoint(cluster.latitude, cluster.longitude)
+                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                icon = createClusterPinDrawable(context, cluster.count, accentArgb)
+                setOnMarkerClickListener { _, _ ->
+                    if (cluster.count > 1 && mapView.zoomLevelDouble < 14.5) {
+                        // Gently zoom in or open cluster sheet immediately for quick browsing
+                        selectedCluster = cluster
+                    } else {
+                        selectedCluster = cluster
+                    }
+                    true
+                }
+            }
+            mapView.overlays.add(marker)
+        }
+        mapView.invalidate()
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        AndroidView(
+            factory = { mapView },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // Top floating summary pill
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(c.surface.copy(alpha = 0.92f))
+                .border(1.dp, c.border, RoundedCornerShape(999.dp))
+                .padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PiksIconPlaces(active = true, modifier = Modifier.size(16.dp))
+            Text(
+                text = when {
+                    loading && geotaggedPoints.isEmpty() -> "Loading places…"
+                    geotaggedPoints.isEmpty() -> "No geotagged photos yet"
+                    else -> "${geotaggedPoints.size} ${if (geotaggedPoints.size == 1) "photo" else "photos"} · ${clusters.size} ${if (clusters.size == 1) "place" else "places"}"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                color = c.ink,
+            )
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp).padding(end = 2.dp),
+                    strokeWidth = 2.dp,
+                    color = c.accent,
+                )
+            } else {
+                IconButton(onClick = onRefresh, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = "Refresh places",
+                        tint = c.muted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+
+        // Right-side map style (Dark/Light + Simple/Detailed) & zoom controls
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 12.dp, bottom = 16.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.surface.copy(alpha = 0.92f))
+                    .border(1.dp, c.border, RoundedCornerShape(12.dp)),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                IconButton(
+                    onClick = {
+                        onSetMapTheme(if (mapDark) ThemeMode.LIGHT else ThemeMode.DARK)
+                    },
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        imageVector = if (mapDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                        contentDescription = if (mapDark) "Switch map to light style" else "Switch map to dark style",
+                        tint = c.accent,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                Box(modifier = Modifier.size(width = 24.dp, height = 1.dp).background(c.border))
+                IconButton(
+                    onClick = { simpleMap = !simpleMap },
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Layers,
+                        contentDescription = if (simpleMap) "Switch to detailed OpenStreetMap" else "Switch to clean minimalist map",
+                        tint = if (simpleMap) c.accent else c.ink,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.surface.copy(alpha = 0.92f))
+                    .border(1.dp, c.border, RoundedCornerShape(12.dp)),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                IconButton(
+                    onClick = {
+                        mapView.controller.zoomIn()
+                        mapZoom = mapView.zoomLevelDouble
+                    },
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = "Zoom in", tint = c.ink, modifier = Modifier.size(19.dp))
+                }
+                Box(modifier = Modifier.size(width = 24.dp, height = 1.dp).background(c.border))
+                IconButton(
+                    onClick = {
+                        mapView.controller.zoomOut()
+                        mapZoom = mapView.zoomLevelDouble
+                    },
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(Icons.Outlined.Remove, contentDescription = "Zoom out", tint = c.ink, modifier = Modifier.size(19.dp))
+                }
+                if (geotaggedPoints.isNotEmpty()) {
+                    Box(modifier = Modifier.size(width = 24.dp, height = 1.dp).background(c.border))
+                    IconButton(
+                        onClick = { fitAllPins(animate = true) },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.FitScreen,
+                            contentDescription = "Fit all places",
+                            tint = c.accent,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Subtle basemap attribution pill
+        Text(
+            text = if (simpleMap) "© Esri · Clean" else "© OpenStreetMap · Detailed",
+            style = MaterialTheme.typography.labelSmall,
+            color = c.subtle,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 10.dp, bottom = 10.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(c.surface.copy(alpha = 0.78f))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+
+        // Calm centered prompt when no geotagged items are visible
+        if (!loading && geotaggedPoints.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 28.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(c.surface.copy(alpha = 0.94f))
+                    .border(1.dp, c.border, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (lockedEncryptedCount > 0) Icons.Outlined.Lock else Icons.Outlined.MyLocation,
+                    contentDescription = null,
+                    tint = c.accent,
+                    modifier = Modifier.size(28.dp),
+                )
+                Text(
+                    text = if (lockedEncryptedCount > 0) "Unlock Vault to map encrypted photos" else "No location data found",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = c.ink,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = if (lockedEncryptedCount > 0) {
+                        "$lockedEncryptedCount encrypted items may contain private GPS EXIF coordinates."
+                    } else {
+                        "Photos and videos uploaded with GPS EXIF metadata appear here privately via OpenStreetMap."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                    textAlign = TextAlign.Center,
+                )
+                if (lockedEncryptedCount > 0) {
+                    Spacer(Modifier.height(4.dp))
+                    PiksPrimaryButton(text = "Unlock Vault", onClick = onOpenVaultUnlock)
+                }
+            }
+        }
+    }
+
+    // Bottom sheet previewing all photos in the tapped Place cluster with reverse-geocoded place name
+    selectedCluster?.let { cluster ->
+        val clusterMedia = remember(cluster) { cluster.items.map { it.item } }
+        val placeholder = remember(c.surfaceSubtle) { ColorPainter(c.surfaceSubtle) }
+        var resolvedPlaceLabel by remember(cluster.id) {
+            mutableStateOf(
+                cluster.items.firstNotNullOfOrNull { it.item.placeName }
+                    ?: placeNameResolver.getCached(cluster.latitude, cluster.longitude),
+            )
+        }
+        LaunchedEffect(cluster.id) {
+            if (resolvedPlaceLabel.isNullOrBlank()) {
+                resolvedPlaceLabel = placeNameResolver.resolve(cluster.latitude, cluster.longitude)
+            }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { selectedCluster = null },
+            containerColor = c.surface,
+            contentColor = c.ink,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = resolvedPlaceLabel
+                                ?: "${cluster.count} ${if (cluster.count == 1) "Memory" else "Memories"} Here",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = c.ink,
+                        )
+                        Text(
+                            text = if (resolvedPlaceLabel != null) {
+                                "${cluster.count} ${if (cluster.count == 1) "item" else "items"} · " +
+                                    String.format(Locale.US, "%.3f°, %.3f°", cluster.latitude, cluster.longitude)
+                            } else {
+                                String.format(Locale.US, "%.4f°, %.4f°", cluster.latitude, cluster.longitude)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.muted,
+                        )
+                    }
+                    if (cluster.count > 1 && mapView.zoomLevelDouble < 16.0) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.accentSoft)
+                                .clickable {
+                                    selectedCluster = null
+                                    val nextZ = (mapView.zoomLevelDouble + 2.5).coerceAtMost(17.0)
+                                    mapView.controller.animateTo(
+                                        GeoPoint(cluster.latitude, cluster.longitude),
+                                        nextZ,
+                                        450L,
+                                    )
+                                    mapZoom = nextZ
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Outlined.Add, contentDescription = null, tint = c.accent, modifier = Modifier.size(14.dp))
+                            Text("Zoom in", style = MaterialTheme.typography.labelMedium, color = c.accentInk)
+                        }
+                    }
+                }
+
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    contentPadding = PaddingValues(bottom = 18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                ) {
+                    itemsIndexed(clusterMedia, key = { _, it -> it.id }) { idx, media ->
+                        val req = remember(media.id, vaultUnlocked) {
+                            ImageRequest.Builder(context)
+                                .data(PiksImageRequest(item = media, fullSize = false, vaultUnlocked = vaultUnlocked))
+                                .size(360, 360)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .build()
+                        }
+                        Box(
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(c.surfaceSubtle)
+                                .clickable {
+                                    selectedCluster = null
+                                    onOpenPlaceLightbox(clusterMedia, idx)
+                                },
+                        ) {
+                            AsyncImage(
+                                model = req,
+                                contentDescription = media.filename ?: "Place photo",
+                                imageLoader = imageLoader,
+                                placeholder = placeholder,
+                                error = placeholder,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (media.isVideo) {
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(4.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color.Black.copy(alpha = 0.58f))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.PlayArrow,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                    Text(
+                                        text = FormatUtils.formatDuration(media.durationSec),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun createClusterPinDrawable(
+    context: Context,
+    count: Int,
+    accentArgb: Int,
+): BitmapDrawable {
+    val density = context.resources.displayMetrics.density
+    val sizeDp = when {
+        count >= 50 -> 44f
+        count >= 10 -> 40f
+        count > 1 -> 36f
+        else -> 28f
+    }
+    val px = (sizeDp * density).toInt().coerceAtLeast(36)
+    val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val cx = px / 2f
+    val cy = px / 2f
+    val outerR = px / 2f - 2f * density
+
+    // Soft outer halo
+    val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = (accentArgb and 0x00FFFFFF) or (0x44 shl 24)
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy, outerR + 1.5f * density, haloPaint)
+
+    // Crisp accent circle
+    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = accentArgb
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy, outerR - 1.5f * density, fillPaint)
+
+    // White border ring
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f * density
+    }
+    canvas.drawCircle(cx, cy, outerR - 1.5f * density, borderPaint)
+
+    if (count > 1) {
+        val label = if (count > 99) "99+" else count.toString()
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textAlign = Paint.Align.CENTER
+            textSize = (if (label.length >= 3) 11f else 13f) * density
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val fm = textPaint.fontMetrics
+        val baseline = cy - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(label, cx, baseline, textPaint)
+    } else {
+        // Clean inner dot for single-photo pin
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            style = Paint.Style.FILL
+        }
+        canvas.drawCircle(cx, cy, 4f * density, dotPaint)
+    }
+    return BitmapDrawable(context.resources, bmp)
+}

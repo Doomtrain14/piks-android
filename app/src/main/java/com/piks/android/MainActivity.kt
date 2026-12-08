@@ -1,0 +1,841 @@
+package com.piks.android
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.fragment.app.FragmentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.db.UploadOrigin
+import com.piks.android.data.prefs.StorageSaverTarget
+import com.piks.android.data.prefs.UploadQuality
+import com.piks.android.ui.components.AnimatedPiksLogo
+import com.piks.android.ui.components.NavSection
+import com.piks.android.ui.components.PiksAppShell
+import com.piks.android.ui.components.PiksPasswordConfirmDialog
+import com.piks.android.ui.screens.AdminScreen
+import com.piks.android.ui.screens.AlbumPickerDialog
+import com.piks.android.ui.screens.AlbumsScreen
+import com.piks.android.ui.screens.AppLockScreen
+import com.piks.android.ui.screens.AuthScreen
+import com.piks.android.ui.screens.BackupSettingsScreen
+import com.piks.android.ui.screens.GalleryScreen
+import com.piks.android.ui.screens.LightboxScreen
+import com.piks.android.ui.screens.PhotoEditorScreen
+import com.piks.android.ui.screens.PlacesScreen
+import com.piks.android.ui.screens.SettingsScreen
+import com.piks.android.ui.screens.UploadQueueSheet
+import com.piks.android.ui.screens.VaultRotatePassphraseDialog
+import com.piks.android.ui.screens.VaultSetupDialog
+import com.piks.android.ui.screens.VaultUnlockDialog
+import com.piks.android.ui.theme.PiksTheme
+import com.piks.android.ui.theme.PiksThemeColors
+import com.piks.android.viewmodel.PiksViewModel
+
+class MainActivity : FragmentActivity() {
+    private val viewModel: PiksViewModel by viewModels {
+        PiksViewModel.Factory((application as PiksApplication).container)
+    }
+
+    private var pendingSharedUris by mutableStateOf<List<Uri>>(emptyList())
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.onAppForegrounded()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.onAppBackgrounded()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        handleIncomingIntent(intent)
+
+        setContent {
+            val themeMode by viewModel.themeMode.collectAsState()
+            val accentColorHex by viewModel.accentColorHex.collectAsState()
+            PiksTheme(themeMode = themeMode, accentColorHex = accentColorHex) {
+                PiksRootApp(
+                    viewModel = viewModel,
+                    pendingSharedUris = pendingSharedUris,
+                    onConsumeSharedUris = { pendingSharedUris = emptyList() },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+
+        if (intent.getBooleanExtra("open_upload_queue", false)) {
+            viewModel.openUploadSheet()
+        }
+        if (intent.getBooleanExtra("open_vault_unlock", false)) {
+            viewModel.openVaultUnlock()
+        }
+
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (uri != null) {
+                    pendingSharedUris = listOf(uri)
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                if (!uris.isNullOrEmpty()) {
+                    pendingSharedUris = uris
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PiksRootApp(
+    viewModel: PiksViewModel,
+    pendingSharedUris: List<Uri>,
+    onConsumeSharedUris: () -> Unit,
+) {
+    val state by viewModel.state.collectAsState()
+    val themeMode by viewModel.themeMode.collectAsState()
+    val mapTheme by viewModel.mapTheme.collectAsState()
+    val recentTags by viewModel.recentTags.collectAsState()
+    val accentColorHex by viewModel.accentColorHex.collectAsState()
+    val gridDensity by viewModel.gridDensity.collectAsState()
+    val roundedGridCorners by viewModel.roundedGridCorners.collectAsState()
+    val gridAspect by viewModel.gridAspect.collectAsState()
+    val gridSpacing by viewModel.gridSpacing.collectAsState()
+    val backupSettings by viewModel.backupSettings.collectAsState()
+    val maxCacheSizeMb by viewModel.maxCacheSizeMb.collectAsState()
+    val cacheStats by viewModel.cacheStats.collectAsState()
+    val appLockSettings by viewModel.appLockSettings.collectAsState()
+    val isAppLocked by viewModel.isAppLocked.collectAsState()
+    val vaultStatus by viewModel.vaultStatus.collectAsState()
+    val bgKeyPersisted by viewModel.backgroundKeyPersisted.collectAsState()
+    val metaVersion by viewModel.metaVersion.collectAsState()
+    val placeNameVersion by viewModel.container.placeNameResolver.version.collectAsState()
+    val uploadQueue by viewModel.uploadQueue.collectAsState()
+    val pendingUploadCount by viewModel.pendingUploadCount.collectAsState()
+    val backedUpCount by viewModel.backedUpCount.collectAsState()
+    val savedBackupFolders by viewModel.savedBackupFolders.collectAsState()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) {
+        viewModel.toastEvents.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    // Open Upload Sheet for incoming Android Share-sheet URIs so the user can review & confirm before uploading
+    LaunchedEffect(pendingSharedUris, state.user?.id) {
+        val currentUser = state.user
+        if (currentUser != null && pendingSharedUris.isNotEmpty()) {
+            viewModel.openUploadSheet()
+        }
+    }
+
+    // Photo Picker launcher for manual background uploads
+    var pendingPickEncrypt by remember { mutableStateOf(false) }
+    var pendingPickQuality by remember { mutableStateOf(UploadQuality.ORIGINAL) }
+    var pendingPickSaverTarget by remember { mutableStateOf(StorageSaverTarget.BOTH) }
+    var pendingPickAlbumId by remember { mutableStateOf<String?>(null) }
+    val mediaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.enqueueManualUploads(
+                uris = uris,
+                encrypt = pendingPickEncrypt,
+                uploadQuality = pendingPickQuality,
+                storageSaverTarget = pendingPickSaverTarget,
+                albumId = pendingPickAlbumId,
+                origin = UploadOrigin.MANUAL,
+            )
+        }
+    }
+
+    // Single image picker for profile picture
+    val avatarPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.uploadProfileAvatar(uri)
+        }
+    }
+
+    // Give the boot logo transformation (~1.35s) a clean moment to complete without flickering away
+    var minSplashDone by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(1500L)
+        minSplashDone = true
+    }
+
+    // Boot splash with clean morphing logo + brand title & tagline
+    if (state.booting || !minSplashDone) {
+        val c = PiksThemeColors.current
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.canvas),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                AnimatedPiksLogo(modifier = Modifier.size(84.dp), continuousPulse = true)
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    text = "piks.",
+                    style = MaterialTheme.typography.displaySmall.copy(
+                        fontSize = 36.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.8).sp,
+                    ),
+                    color = c.ink,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Private. Fast. Simple.",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.4.sp,
+                    ),
+                    color = c.muted,
+                )
+            }
+        }
+        return
+    }
+
+    // Full-screen PIN / Biometric App Lock gate
+    if (isAppLocked) {
+        AppLockScreen(
+            expectedPinLength = remember(isAppLocked) { viewModel.getAppLockPinLength() },
+            biometricEnabled = appLockSettings.biometricEnabled,
+            canUseBiometrics = remember { viewModel.canUseBiometrics() },
+            onVerifyPin = viewModel::verifyAppLockPin,
+            onUnlocked = viewModel::unlockApp,
+        )
+        return
+    }
+
+    val user = state.user
+    if (user == null) {
+        AuthScreen(
+            initialServerUrl = state.serverUrl,
+            setupStatus = state.setupStatus,
+            serverConnected = state.serverConnected,
+            serverConnecting = state.serverConnecting,
+            serverError = state.serverError,
+            authSubmitting = state.authSubmitting,
+            authError = state.authError,
+            onConnectServer = viewModel::checkServer,
+            onLogin = viewModel::login,
+            onRegister = viewModel::register,
+            onToggleTheme = viewModel::toggleTheme,
+        )
+        return
+    }
+
+    val albumMap = remember(state.albums) { state.albums.associateBy { it.id } }
+    val matchingAlbums = remember(state.albums, state.searchQuery) {
+        val q = state.searchQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            emptyList()
+        } else {
+            state.albums.filter { alb ->
+                alb.name.lowercase().contains(q) || alb.description.lowercase().contains(q)
+            }
+        }
+    }
+
+    // Warm reverse-geocoded place names for unlocked encrypted GPS photos while searching
+    LaunchedEffect(state.searchQuery, state.items, vaultStatus, metaVersion) {
+        if (state.searchQuery.isBlank() || vaultStatus != VaultStatus.UNLOCKED) return@LaunchedEffect
+        val resolver = viewModel.container.placeNameResolver
+        val toResolve = state.items.mapNotNull { item ->
+            if (!item.isEncrypted) return@mapNotNull null
+            val exif = viewModel.container.vaultManager.getCachedMetadata(item.id)?.exif ?: return@mapNotNull null
+            val lat = exif.latitude ?: return@mapNotNull null
+            val lng = exif.longitude ?: return@mapNotNull null
+            if (resolver.getCached(lat, lng) != null) null else Pair(lat, lng)
+        }.distinctBy { resolver.coordKey(it.first, it.second) }.take(12)
+        for ((lat, lng) in toResolve) {
+            resolver.resolve(lat, lng)
+        }
+    }
+
+    // Apply client-side search filtering for encrypted items (albums, place names, filenames, EXIF, tags)
+    val visibleItems = remember(state.items, state.searchQuery, vaultStatus, metaVersion, placeNameVersion, albumMap) {
+        val q = state.searchQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            state.items
+        } else {
+            val resolver = viewModel.container.placeNameResolver
+            state.items.filter { item ->
+                if (!item.isEncrypted) {
+                    true
+                } else {
+                    // Match album name/description first (works even before metadata decrypts)
+                    val albumMatch = item.albumIds.orEmpty().any { id ->
+                        val alb = albumMap[id]
+                        alb != null && (alb.name.lowercase().contains(q) || alb.description.lowercase().contains(q))
+                    }
+                    if (albumMatch) {
+                        true
+                    } else if (vaultStatus != VaultStatus.UNLOCKED) {
+                        false
+                    } else {
+                        val meta = viewModel.container.vaultManager.getCachedMetadata(item.id)
+                        if (meta == null) {
+                            false
+                        } else {
+                            val place = resolver.getCached(meta.exif?.latitude, meta.exif?.longitude).orEmpty()
+                            val haystack = buildString {
+                                append(meta.filename).append(' ')
+                                append(meta.exif?.cameraMake.orEmpty()).append(' ')
+                                append(meta.exif?.cameraModel.orEmpty()).append(' ')
+                                append(place).append(' ')
+                                append(meta.tags.joinToString(" "))
+                            }.lowercase()
+                            haystack.contains(q)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val avatarUrl = remember(user.id, user.hasAvatar, user.avatarUpdatedAt, state.serverUrl) {
+        if (user.hasAvatar && state.serverUrl.isNotBlank()) {
+            viewModel.container.api.userAvatarUrl(user.id, user.avatarUpdatedAt)
+        } else {
+            null
+        }
+    }
+
+    val libraryTags = remember(state.items, metaVersion) {
+        val counts = LinkedHashMap<String, Pair<String, Int>>()
+        for (item in state.items) {
+            val tags = if (item.isEncrypted) {
+                viewModel.container.vaultManager.getCachedMetadata(item.id)?.tags.orEmpty()
+            } else {
+                item.tags
+            }
+            for (t in tags) {
+                val clean = t.trim()
+                if (clean.isEmpty()) continue
+                val key = clean.lowercase()
+                val cur = counts[key]
+                counts[key] = if (cur == null) clean to 1 else cur.first to (cur.second + 1)
+            }
+        }
+        counts.values.sortedByDescending { it.second }.map { it.first }
+    }
+
+    val activeUploadStatus = remember(uploadQueue) {
+        val active = uploadQueue.filter {
+            it.status == com.piks.android.data.db.UploadTaskStatus.QUEUED ||
+                it.status == com.piks.android.data.db.UploadTaskStatus.HASHING ||
+                it.status == com.piks.android.data.db.UploadTaskStatus.COMPRESSING ||
+                it.status == com.piks.android.data.db.UploadTaskStatus.ENCRYPTING ||
+                it.status == com.piks.android.data.db.UploadTaskStatus.UPLOADING
+        }
+        if (active.isEmpty()) {
+            null
+        } else {
+            val running = active.firstOrNull {
+                it.status != com.piks.android.data.db.UploadTaskStatus.QUEUED
+            } ?: active.first()
+            val pct = (active.sumOf { it.progress } / active.size).coerceIn(0, 100)
+            val verb = when (running.status) {
+                com.piks.android.data.db.UploadTaskStatus.COMPRESSING -> "Compressing"
+                com.piks.android.data.db.UploadTaskStatus.ENCRYPTING -> "Encrypting"
+                com.piks.android.data.db.UploadTaskStatus.HASHING -> "Preparing"
+                else -> "Uploading"
+            }
+            com.piks.android.ui.components.ActiveUploadStatus(
+                label = "$verb ${active.size} ${if (active.size == 1) "item" else "items"}",
+                currentFileName = running.displayName.ifBlank { null },
+                activeCount = active.size,
+                progressPct = pct,
+            )
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        PiksAppShell(
+            user = user,
+            avatarUrl = avatarUrl,
+            imageLoader = viewModel.container.imageLoader,
+            section = state.section,
+            albumCount = state.albums.size,
+            vaultStatus = vaultStatus,
+            pendingUploadCount = pendingUploadCount,
+            activeUploadStatus = activeUploadStatus,
+            searchQuery = state.searchQuery,
+            showBottomBar = state.lightboxIndex == null && state.editingMedia == null,
+            onSearchChange = viewModel::setSearchQuery,
+            onNavigate = viewModel::navigate,
+            onVaultAction = viewModel::onVaultToolbarClick,
+            onOpenUpload = viewModel::openUploadSheet,
+            onToggleTheme = viewModel::toggleTheme,
+            onLogout = viewModel::logout,
+            snackbarHostState = snackbarHostState,
+        ) {
+            val navTarget = Pair(state.section, state.selectedAlbumId)
+            AnimatedContent(
+                targetState = navTarget,
+                transitionSpec = {
+                    val fromSec = initialState.first
+                    val toSec = targetState.first
+                    val tabOrder = listOf(
+                        NavSection.PHOTOS,
+                        NavSection.FAVORITES,
+                        NavSection.ALBUMS,
+                        NavSection.PLACES,
+                        NavSection.TRASH,
+                        NavSection.SETTINGS,
+                        NavSection.BACKUP,
+                        NavSection.ADMIN,
+                    )
+                    val isSubPush = (fromSec == NavSection.SETTINGS && toSec == NavSection.BACKUP) ||
+                        (initialState.second == null && targetState.second != null)
+                    val isSubPop = (fromSec == NavSection.BACKUP && toSec == NavSection.SETTINGS) ||
+                        (initialState.second != null && targetState.second == null)
+
+                    when {
+                        isSubPush -> {
+                            (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -it / 8 } + fadeOut(tween(150)))
+                        }
+                        isSubPop -> {
+                            (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 5 } + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 8 } + fadeOut(tween(150)))
+                        }
+                        else -> {
+                            val dir = if (tabOrder.indexOf(toSec) >= tabOrder.indexOf(fromSec)) 1 else -1
+                            (slideInHorizontally(tween(200, easing = FastOutSlowInEasing)) { dir * (it / 12) } + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { -dir * (it / 14) } + fadeOut(tween(130)))
+                        }
+                    }
+                },
+                label = "mainTabTransition",
+            ) { (targetSection, targetAlbumId) ->
+                val targetAlbum = remember(state.albums, targetAlbumId) {
+                    state.albums.firstOrNull { it.id == targetAlbumId }
+                }
+                when {
+                    targetSection == NavSection.PHOTOS ||
+                        targetSection == NavSection.FAVORITES ||
+                        targetSection == NavSection.TRASH ||
+                        (targetSection == NavSection.ALBUMS && targetAlbumId != null) -> {
+                        GalleryScreen(
+                            section = targetSection,
+                            album = targetAlbum,
+                            items = visibleItems,
+                            totalCount = state.totalCount,
+                            nextCursor = state.nextCursor,
+                            loading = state.loadingMedia,
+                            refreshing = state.refreshing,
+                            typeFilter = state.typeFilter,
+                            encFilter = state.encFilter,
+                            dateFrom = state.dateFrom,
+                            dateTo = state.dateTo,
+                            gridDensity = gridDensity,
+                            roundedGridCorners = roundedGridCorners,
+                            gridAspect = gridAspect,
+                            gridSpacing = gridSpacing,
+                            vaultStatus = vaultStatus,
+                            selectedIds = state.selectedIds,
+                            memories = state.memories,
+                            matchingAlbums = matchingAlbums,
+                            imageLoader = viewModel.container.imageLoader,
+                            onBackFromAlbum = viewModel::closeAlbum,
+                            onSetAlbumCover = viewModel::setAlbumCover,
+                            onOpenAlbumFromSearch = { albumId ->
+                                viewModel.setSearchQuery("")
+                                viewModel.openAlbum(albumId)
+                            },
+                            onTypeFilterChange = viewModel::setTypeFilter,
+                            onEncFilterChange = viewModel::setEncFilter,
+                            onDateRangeChange = viewModel::setDateRange,
+                            onResetFilters = viewModel::resetFilters,
+                            onDensityChange = viewModel::setGridDensity,
+                            onRefresh = viewModel::refreshLibrary,
+                            onLoadMore = viewModel::loadMoreMedia,
+                            onOpenLightbox = viewModel::openLightbox,
+                            onOpenMemory = { group -> viewModel.openCustomLightbox(group.items, 0) },
+                            onToggleSelect = viewModel::toggleSelect,
+                            onSetSelectedIds = viewModel::setSelectedIds,
+                            onClearSelection = viewModel::clearSelection,
+                            onBulkAction = viewModel::runBulkAction,
+                            onBulkAddTag = viewModel::bulkAddTag,
+                            recentTags = recentTags,
+                            libraryTags = libraryTags,
+                            onOpenAlbumPicker = viewModel::openAlbumPicker,
+                            onRemoveFromAlbum = viewModel::removeFromCurrentAlbum,
+                            onEmptyTrash = viewModel::emptyTrash,
+                            onOpenVaultUnlock = viewModel::openVaultUnlock,
+                            onOpenUpload = viewModel::openUploadSheet,
+                        )
+                    }
+
+                    targetSection == NavSection.ALBUMS -> {
+                        AlbumsScreen(
+                            albums = state.albums,
+                            vaultStatus = vaultStatus,
+                            imageLoader = viewModel.container.imageLoader,
+                            onOpenAlbum = viewModel::openAlbum,
+                            onCreateAlbum = { name, desc -> viewModel.createAlbum(name, desc) },
+                            onRenameAlbum = viewModel::renameAlbum,
+                            onDeleteAlbum = viewModel::deleteAlbum,
+                        )
+                    }
+
+                    targetSection == NavSection.BACKUP -> {
+                        BackupSettingsScreen(
+                            settings = backupSettings,
+                            savedFolders = savedBackupFolders,
+                            deviceFolders = state.deviceFolders,
+                            loadingFolders = state.loadingFolders,
+                            backedUpCount = backedUpCount,
+                            pendingUploadCount = pendingUploadCount,
+                            vaultStatus = vaultStatus,
+                            backgroundKeyPersisted = bgKeyPersisted,
+                            imageLoader = viewModel.container.imageLoader,
+                            onRefreshFolders = viewModel::loadDeviceFolders,
+                            onToggleFolder = viewModel::toggleBackupFolder,
+                            onUpdateSettings = viewModel::updateBackupSettings,
+                            onToggleBgKeyPersistence = viewModel::setBackgroundKeyPersistence,
+                            onTriggerBackupNow = viewModel::triggerBackupNow,
+                            onOpenUploadQueue = viewModel::openUploadSheet,
+                            onBack = { viewModel.navigate(NavSection.SETTINGS) },
+                        )
+                    }
+
+                    targetSection == NavSection.SETTINGS -> {
+                        SettingsScreen(
+                            user = user,
+                            avatarUrl = avatarUrl,
+                            uploadingAvatar = state.uploadingAvatar,
+                            imageLoader = viewModel.container.imageLoader,
+                            serverUrl = state.serverUrl,
+                            themeMode = themeMode,
+                            accentColorHex = accentColorHex,
+                            roundedGridCorners = roundedGridCorners,
+                            gridAspect = gridAspect,
+                            gridSpacing = gridSpacing,
+                            vaultStatus = vaultStatus,
+                            backgroundKeyPersisted = bgKeyPersisted,
+                            backupSettings = backupSettings,
+                            backedUpCount = backedUpCount,
+                            maxCacheSizeMb = maxCacheSizeMb,
+                            cacheStats = cacheStats,
+                            localCleanupScan = state.localCleanupScan,
+                            scanningLocalCleanup = state.scanningLocalCleanup,
+                            localCleanupProgress = state.localCleanupProgress,
+                            localCleanupSummary = state.localCleanupSummary,
+                            appLockSettings = appLockSettings,
+                            canUseBiometrics = remember { viewModel.canUseBiometrics() },
+                            onSetThemeMode = viewModel::setThemeMode,
+                            onSetAccentColorHex = viewModel::setAccentColorHex,
+                            onResetAccentColor = viewModel::resetAccentColor,
+                            onSetRoundedGridCorners = viewModel::setRoundedGridCorners,
+                            onSetGridAspect = viewModel::setGridAspect,
+                            onSetGridSpacing = viewModel::setGridSpacing,
+                            onSetMaxCacheSizeMb = viewModel::setMaxCacheSizeMb,
+                            onClearCache = viewModel::clearMediaCache,
+                            onRefreshCacheStats = viewModel::refreshCacheStats,
+                            onScanLocalCleanup = viewModel::scanLocalCleanup,
+                            onClearLocalCleanupSummary = viewModel::clearLocalCleanupSummary,
+                            onStartSystemLocalCleanup = viewModel::startSystemLocalCleanup,
+                            onSystemLocalCleanupResult = viewModel::onSystemLocalCleanupResult,
+                            onDeleteLegacyLocalCleanup = viewModel::deleteLegacyBackedUpMedia,
+                            onSuppressNextAppLock = { viewModel.container.appLockManager.suppressNextLockOnce() },
+                            onPickAvatar = {
+                                viewModel.container.appLockManager.suppressNextLockOnce()
+                                avatarPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                            onDeleteAvatar = viewModel::deleteProfileAvatar,
+                            onVerifyAppLockPin = viewModel::verifyAppLockPin,
+                            onEnableAppLockWithPin = viewModel::enableAppLockWithPin,
+                            onChangeAppLockPin = viewModel::changeAppLockPin,
+                            onDisableAppLock = viewModel::disableAppLock,
+                            onSetBiometricUnlock = viewModel::setBiometricUnlock,
+                            onSetLinkVaultUnlock = viewModel::setLinkVaultUnlock,
+                            onSetAppLockTimeout = viewModel::setAppLockTimeout,
+                            onLockAppNow = viewModel::lockAppNow,
+                            onUpdateProfile = viewModel::updateProfile,
+                            onChangePassword = viewModel::changePassword,
+                            onOpenVaultSetup = viewModel::openVaultSetup,
+                            onOpenVaultUnlock = viewModel::openVaultUnlock,
+                            onLockVault = {
+                                viewModel.container.vaultManager.lockVault()
+                                viewModel.refreshCacheStats()
+                                viewModel.showToast("Vault locked")
+                            },
+                            onOpenRotatePassphrase = viewModel::openRotatePassphrase,
+                            onToggleBgKeyPersistence = viewModel::setBackgroundKeyPersistence,
+                            onOpenBackupSettings = { viewModel.navigate(NavSection.BACKUP) },
+                            onLogout = viewModel::logout,
+                        )
+                    }
+
+                    targetSection == NavSection.PLACES -> {
+                        PlacesScreen(
+                            items = state.placesItems,
+                            loading = state.placesLoading,
+                            vaultStatus = vaultStatus,
+                            metaVersion = metaVersion,
+                            mapTheme = mapTheme,
+                            vaultManager = viewModel.container.vaultManager,
+                            placeNameResolver = viewModel.container.placeNameResolver,
+                            imageLoader = viewModel.container.imageLoader,
+                            onRefresh = viewModel::loadPlaces,
+                            onSetMapTheme = viewModel::setMapTheme,
+                            onOpenVaultUnlock = viewModel::openVaultUnlock,
+                            onOpenPlaceLightbox = { list, idx -> viewModel.openCustomLightbox(list, idx) },
+                        )
+                    }
+
+                    targetSection == NavSection.ADMIN && user.isAdmin -> {
+                        AdminScreen(
+                            currentUserId = user.id,
+                            users = state.adminUsers,
+                            storage = state.adminStorage,
+                            settings = state.adminSettings,
+                            loading = state.adminLoading,
+                            onRefresh = viewModel::loadAdminData,
+                            onRetrySync = viewModel::adminRetrySync,
+                            onUpdateSettings = viewModel::adminUpdateSettings,
+                            onCreateUser = viewModel::adminCreateUser,
+                            onToggleDisabled = viewModel::adminToggleUserDisabled,
+                            onDeleteUser = viewModel::adminDeleteUser,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Full-screen Lightbox overlay with 60fps scale/fade transition
+        var lastLightboxIndex by remember { mutableStateOf(0) }
+        val activeLightboxItems = state.customLightboxItems ?: visibleItems
+        val lbIndex = state.lightboxIndex
+        if (lbIndex != null) {
+            lastLightboxIndex = lbIndex
+        }
+        AnimatedVisibility(
+            visible = lbIndex != null && activeLightboxItems.isNotEmpty(),
+            enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                scaleIn(initialScale = 0.94f, animationSpec = tween(200, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                scaleOut(targetScale = 0.95f, animationSpec = tween(150, easing = FastOutSlowInEasing)),
+        ) {
+            if (activeLightboxItems.isNotEmpty()) {
+                LightboxScreen(
+                    items = activeLightboxItems,
+                    initialIndex = lastLightboxIndex.coerceIn(0, activeLightboxItems.lastIndex),
+                    albums = state.albums,
+                    isTrashView = state.section == NavSection.TRASH && state.customLightboxItems == null,
+                    vaultStatus = vaultStatus,
+                    activeDownload = state.activeDownload,
+                    container = viewModel.container,
+                    onClose = viewModel::closeLightbox,
+                    onToggleFavorite = viewModel::toggleFavorite,
+                    onAddToAlbum = { viewModel.openAlbumPicker(listOf(it.id)) },
+                    onDownload = viewModel::downloadItem,
+                    onDelete = viewModel::deleteItem,
+                    onRestore = viewModel::restoreItem,
+                    onUpdateTags = viewModel::updateMediaTags,
+                    recentTags = recentTags,
+                    libraryTags = libraryTags,
+                    onEncryptedThumbGenerated = viewModel::markMediaHasThumb,
+                    onOpenVaultUnlock = viewModel::openVaultUnlock,
+                    onEditPhoto = viewModel::openPhotoEditor,
+                )
+            }
+        }
+
+        // Full-screen non-destructive In-App Photo Editor overlay
+        state.editingMedia?.let { editItem ->
+            PhotoEditorScreen(
+                item = editItem,
+                container = viewModel.container,
+                onSaveToPiks = viewModel::uploadEditedPhotoCopy,
+                onSaveToDevice = viewModel::saveEditedPhotoToDevice,
+                onClose = viewModel::closePhotoEditor,
+            )
+        }
+    }
+
+    // Upload Queue & Manual Picker Bottom Sheet
+    if (state.showUploadSheet) {
+        UploadQueueSheet(
+            tasks = uploadQueue,
+            albums = state.albums,
+            imageLoader = viewModel.container.imageLoader,
+            defaultEncrypt = user.encryptByDefault,
+            defaultQuality = backupSettings.uploadQuality,
+            defaultSaverTarget = backupSettings.storageSaverTarget,
+            defaultAlbumId = state.selectedAlbumId,
+            vaultStatus = vaultStatus,
+            pendingSharedUris = pendingSharedUris,
+            onConfirmSharedUpload = { uris, encrypt, quality, saverTarget, albumId ->
+                viewModel.enqueueManualUploads(
+                    uris = uris,
+                    encrypt = encrypt,
+                    uploadQuality = quality,
+                    storageSaverTarget = saverTarget,
+                    albumId = albumId,
+                    origin = UploadOrigin.SHARE,
+                )
+                onConsumeSharedUris()
+            },
+            onCancelSharedUpload = onConsumeSharedUris,
+            onPickMedia = { encrypt, quality, saverTarget, albumId ->
+                pendingPickEncrypt = encrypt
+                pendingPickQuality = quality
+                pendingPickSaverTarget = saverTarget
+                pendingPickAlbumId = albumId
+                viewModel.container.appLockManager.suppressNextLockOnce()
+                mediaPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+                )
+            },
+            onOpenVaultSetup = viewModel::openVaultSetup,
+            onOpenVaultUnlock = viewModel::openVaultUnlock,
+            onRetryAll = viewModel::retryFailedUploads,
+            onRetryTask = viewModel::retrySingleUpload,
+            onCancelTask = viewModel::cancelSingleUpload,
+            onClearCompleted = viewModel::clearCompletedUploads,
+            onDismiss = viewModel::closeUploadSheet,
+        )
+    }
+
+    // Vault Dialogs
+    if (state.showVaultSetup) {
+        VaultSetupDialog(
+            onSetupVault = { passphrase -> viewModel.setupVault(passphrase) },
+            onDone = {
+                viewModel.closeVaultSetup()
+                viewModel.showToast("Encryption Vault enabled & unlocked")
+            },
+            onDismiss = viewModel::closeVaultSetup,
+        )
+    }
+
+    if (state.showVaultUnlock) {
+        val canQuickBio = appLockSettings.enabled &&
+            appLockSettings.linkVaultUnlock &&
+            appLockSettings.biometricEnabled &&
+            viewModel.canUseBiometrics() &&
+            viewModel.hasAppLockVaultLink()
+        VaultUnlockDialog(
+            canQuickBiometricUnlock = canQuickBio,
+            onUnlockWithBiometrics = viewModel::unlockVaultFromAppLockLink,
+            onUnlockWithPassphrase = { pw -> viewModel.unlockVaultWithPassphrase(pw) },
+            onUnlockWithRecovery = { rk -> viewModel.unlockVaultWithRecovery(rk) },
+            onDismiss = viewModel::closeVaultUnlock,
+        )
+    }
+
+    if (state.showRotatePassphrase) {
+        VaultRotatePassphraseDialog(
+            onRotate = { newPass -> viewModel.rotateVaultPassphrase(newPass) },
+            onDismiss = viewModel::closeRotatePassphrase,
+        )
+    }
+
+    // Album Picker Dialog
+    state.albumPickerTargetIds?.let { targetIds ->
+        AlbumPickerDialog(
+            albums = state.albums,
+            itemCount = targetIds.size,
+            onSelectAlbum = { albumId -> viewModel.addItemsToAlbum(albumId, targetIds) },
+            onCreateAndAdd = { name ->
+                viewModel.createAlbum(name = name, mediaIds = targetIds)
+                viewModel.closeAlbumPicker()
+            },
+            onDismiss = viewModel::closeAlbumPicker,
+        )
+    }
+
+    // Password verification dialog for deleting encrypted items
+    state.passwordPrompt?.let { prompt ->
+        PiksPasswordConfirmDialog(
+            title = prompt.title,
+            description = prompt.description,
+            confirmLabel = prompt.confirmLabel,
+            error = state.passwordPromptError,
+            submitting = state.passwordPromptSubmitting,
+            onConfirm = viewModel::submitPasswordPrompt,
+            onDismiss = viewModel::dismissPasswordPrompt,
+        )
+    }
+}

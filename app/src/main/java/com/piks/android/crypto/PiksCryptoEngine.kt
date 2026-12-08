@@ -1,0 +1,524 @@
+package com.piks.android.crypto
+
+import com.piks.android.data.api.EncryptedMediaMetadata
+import com.piks.android.data.api.VaultKdfParams
+import com.piks.android.data.api.VaultKeyBundle
+import com.piks.android.data.api.VaultRotatePassphrasePayload
+import com.piks.android.data.api.VaultSetupPayload
+import kotlinx.serialization.json.Json
+import org.bouncycastle.crypto.generators.Argon2BytesGenerator
+import org.bouncycastle.crypto.params.Argon2Parameters
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Cryptographic primitives matching Piks web frontend (frontend/src/crypto/engine.ts & chunked.ts).
+ */
+object PiksCryptoEngine {
+    val DEFAULT_KDF_PARAMS = VaultKdfParams(
+        algorithm = "argon2id",
+        timeCost = 3,
+        memoryKiB = 32768,
+        parallelism = 1,
+    )
+
+    private const val BASE32_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    private val secureRandom = SecureRandom()
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    fun randomBytes(length: Int): ByteArray = ByteArray(length).also { secureRandom.nextBytes(it) }
+
+    fun toBase64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+    fun fromBase64(b64: String): ByteArray = Base64.getDecoder().decode(b64.trim())
+
+    fun bytesToHex(bytes: ByteArray): String {
+        val hex = CharArray(bytes.size * 2)
+        val chars = "0123456789abcdef"
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            hex[i * 2] = chars[v ushr 4]
+            hex[i * 2 + 1] = chars[v and 0x0F]
+        }
+        return String(hex)
+    }
+
+    fun sha256Hex(stream: InputStream): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(256 * 1024)
+        while (true) {
+            val read = stream.read(buffer)
+            if (read <= 0) break
+            digest.update(buffer, 0, read)
+        }
+        return bytesToHex(digest.digest())
+    }
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return bytesToHex(digest.digest(bytes))
+    }
+
+    fun aesGcmEncrypt(
+        keyBytes: ByteArray,
+        nonce: ByteArray,
+        plaintext: ByteArray,
+        aad: ByteArray? = null,
+    ): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val spec = GCMParameterSpec(128, nonce)
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), spec)
+        if (aad != null) cipher.updateAAD(aad)
+        return cipher.doFinal(plaintext)
+    }
+
+    fun aesGcmDecrypt(
+        keyBytes: ByteArray,
+        nonce: ByteArray,
+        ciphertext: ByteArray,
+        aad: ByteArray? = null,
+    ): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val spec = GCMParameterSpec(128, nonce)
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), spec)
+        if (aad != null) cipher.updateAAD(aad)
+        return cipher.doFinal(ciphertext)
+    }
+
+    fun deriveKekFromPassphrase(
+        passphrase: String,
+        salt: ByteArray,
+        params: VaultKdfParams = DEFAULT_KDF_PARAMS,
+    ): ByteArray {
+        val argonParams = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+            .withVersion(Argon2Parameters.ARGON2_VERSION_13)
+            .withIterations(params.timeCost)
+            .withMemoryAsKB(params.memoryKiB)
+            .withParallelism(params.parallelism)
+            .withSalt(salt)
+            .build()
+        val generator = Argon2BytesGenerator()
+        generator.init(argonParams)
+        val out = ByteArray(32)
+        generator.generateBytes(passphrase.toByteArray(Charsets.UTF_8), out)
+        return out
+    }
+
+    private fun hmacSha256(key: ByteArray, message: ByteArray): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal(message)
+    }
+
+    /**
+     * RFC 5869 HKDF-SHA256 with empty/zero salt, matching @noble/hashes/hkdf(sha256, mk, undefined, 'piks-dedup-v1', 32).
+     */
+    fun deriveDedupSubkey(masterKey: ByteArray): ByteArray {
+        val zeroSalt = ByteArray(32)
+        val prk = hmacSha256(zeroSalt, masterKey)
+        val info = "piks-dedup-v1".toByteArray(Charsets.UTF_8)
+        val t1Input = ByteArray(info.size + 1)
+        System.arraycopy(info, 0, t1Input, 0, info.size)
+        t1Input[info.size] = 0x01
+        return hmacSha256(prk, t1Input)
+    }
+
+    fun computeBlindDedupHash(dedupKey: ByteArray, plaintextSha256Hex: String): String {
+        val mac = hmacSha256(dedupKey, plaintextSha256Hex.toByteArray(Charsets.UTF_8))
+        return "blind:${bytesToHex(mac)}"
+    }
+
+    fun encodeRecoveryKey(rawKey: ByteArray): String {
+        var bits = 0
+        var value = 0
+        val sb = StringBuilder()
+        for (byte in rawKey) {
+            value = (value shl 8) or (byte.toInt() and 0xFF)
+            bits += 8
+            while (bits >= 5) {
+                bits -= 5
+                sb.append(BASE32_ALPHABET[(value ushr bits) and 0x1F])
+            }
+        }
+        if (bits > 0) {
+            sb.append(BASE32_ALPHABET[(value shl (5 - bits)) and 0x1F])
+        }
+        return sb.toString().chunked(4).joinToString("-")
+    }
+
+    fun decodeRecoveryKey(formatted: String): ByteArray {
+        val clean = formatted.uppercase().replace(Regex("[^A-Z0-9]"), "")
+        var bits = 0
+        var value = 0
+        val bytes = ArrayList<Byte>(33)
+        for (ch in clean) {
+            val idx = BASE32_ALPHABET.indexOf(ch)
+            require(idx != -1) { "Invalid character in recovery key: $ch" }
+            value = (value shl 5) or idx
+            bits += 5
+            if (bits >= 8) {
+                bits -= 8
+                bytes.add(((value ushr bits) and 0xFF).toByte())
+            }
+        }
+        require(bytes.size >= 32) { "Recovery key is incomplete" }
+        return ByteArray(32) { bytes[it] }
+    }
+
+    data class CreatedVault(
+        val masterKey: ByteArray,
+        val recoveryKeyText: String,
+        val setupPayload: VaultSetupPayload,
+    )
+
+    fun createVaultBundle(
+        passphrase: String,
+        kdfParams: VaultKdfParams = DEFAULT_KDF_PARAMS,
+    ): CreatedVault {
+        val masterKey = randomBytes(32)
+        val kdfSalt = randomBytes(16)
+        val kek = deriveKekFromPassphrase(passphrase, kdfSalt, kdfParams)
+
+        val wrapIv = randomBytes(12)
+        val wrappedMk = aesGcmEncrypt(
+            kek,
+            wrapIv,
+            masterKey,
+            "piks-mk-wrap-v1".toByteArray(Charsets.UTF_8),
+        )
+        kek.fill(0)
+
+        val recoveryRaw = randomBytes(32)
+        val recoveryWrapIv = randomBytes(12)
+        val recoveryWrappedMk = aesGcmEncrypt(
+            recoveryRaw,
+            recoveryWrapIv,
+            masterKey,
+            "piks-mk-recovery-v1".toByteArray(Charsets.UTF_8),
+        )
+        val recoveryKeyText = encodeRecoveryKey(recoveryRaw)
+        recoveryRaw.fill(0)
+
+        return CreatedVault(
+            masterKey = masterKey,
+            recoveryKeyText = recoveryKeyText,
+            setupPayload = VaultSetupPayload(
+                kdfParams = kdfParams,
+                kdfSaltB64 = toBase64(kdfSalt),
+                wrappedMasterKeyB64 = toBase64(wrappedMk),
+                wrapIvB64 = toBase64(wrapIv),
+                recoveryWrappedMkB64 = toBase64(recoveryWrappedMk),
+                recoveryWrapIvB64 = toBase64(recoveryWrapIv),
+            ),
+        )
+    }
+
+    fun unwrapMasterKeyWithPassphrase(bundle: VaultKeyBundle, passphrase: String): ByteArray {
+        val salt = fromBase64(bundle.kdfSaltB64)
+        val kek = deriveKekFromPassphrase(passphrase, salt, bundle.kdfParams)
+        return try {
+            aesGcmDecrypt(
+                kek,
+                fromBase64(bundle.wrapIvB64),
+                fromBase64(bundle.wrappedMasterKeyB64),
+                "piks-mk-wrap-v1".toByteArray(Charsets.UTF_8),
+            )
+        } catch (_: Exception) {
+            throw IllegalArgumentException("Incorrect encryption passphrase")
+        } finally {
+            kek.fill(0)
+        }
+    }
+
+    fun unwrapMasterKeyWithRecovery(bundle: VaultKeyBundle, recoveryKeyText: String): ByteArray {
+        val wrappedB64 = bundle.recoveryWrappedMkB64
+            ?: throw IllegalStateException("Recovery key is not configured for this vault")
+        val ivB64 = bundle.recoveryWrapIvB64
+            ?: throw IllegalStateException("Recovery key is not configured for this vault")
+        val recoveryRaw = decodeRecoveryKey(recoveryKeyText)
+        return try {
+            aesGcmDecrypt(
+                recoveryRaw,
+                fromBase64(ivB64),
+                fromBase64(wrappedB64),
+                "piks-mk-recovery-v1".toByteArray(Charsets.UTF_8),
+            )
+        } catch (_: Exception) {
+            throw IllegalArgumentException("Invalid recovery key")
+        } finally {
+            recoveryRaw.fill(0)
+        }
+    }
+
+    fun rewrapMasterKeyForNewPassphrase(
+        masterKey: ByteArray,
+        newPassphrase: String,
+        kdfParams: VaultKdfParams = DEFAULT_KDF_PARAMS,
+    ): VaultRotatePassphrasePayload {
+        val kdfSalt = randomBytes(16)
+        val kek = deriveKekFromPassphrase(newPassphrase, kdfSalt, kdfParams)
+        return try {
+            val wrapIv = randomBytes(12)
+            val wrappedMk = aesGcmEncrypt(
+                kek,
+                wrapIv,
+                masterKey,
+                "piks-mk-wrap-v1".toByteArray(Charsets.UTF_8),
+            )
+            VaultRotatePassphrasePayload(
+                kdfParams = kdfParams,
+                kdfSaltB64 = toBase64(kdfSalt),
+                wrappedMasterKeyB64 = toBase64(wrappedMk),
+                wrapIvB64 = toBase64(wrapIv),
+            )
+        } finally {
+            kek.fill(0)
+        }
+    }
+
+    fun wrapFileKey(masterKey: ByteArray, fileKey: ByteArray): Pair<String, String> {
+        val iv = randomBytes(12)
+        val wrapped = aesGcmEncrypt(
+            masterKey,
+            iv,
+            fileKey,
+            "piks-fek-wrap-v1".toByteArray(Charsets.UTF_8),
+        )
+        return toBase64(wrapped) to toBase64(iv)
+    }
+
+    fun unwrapFileKey(
+        masterKey: ByteArray,
+        encryptedFileKeyB64: String,
+        fileKeyIvB64: String,
+    ): ByteArray = aesGcmDecrypt(
+        masterKey,
+        fromBase64(fileKeyIvB64),
+        fromBase64(encryptedFileKeyB64),
+        "piks-fek-wrap-v1".toByteArray(Charsets.UTF_8),
+    )
+
+    fun encryptMetadata(
+        fileKey: ByteArray,
+        metadata: EncryptedMediaMetadata,
+    ): Pair<String, String> {
+        val iv = randomBytes(12)
+        val encoded = json.encodeToString(EncryptedMediaMetadata.serializer(), metadata)
+            .toByteArray(Charsets.UTF_8)
+        val encrypted = aesGcmEncrypt(
+            fileKey,
+            iv,
+            encoded,
+            "piks-meta-v1".toByteArray(Charsets.UTF_8),
+        )
+        return toBase64(encrypted) to toBase64(iv)
+    }
+
+    fun decryptMetadata(
+        fileKey: ByteArray,
+        encryptedMetadataB64: String,
+        metadataIvB64: String,
+    ): EncryptedMediaMetadata {
+        val decrypted = aesGcmDecrypt(
+            fileKey,
+            fromBase64(metadataIvB64),
+            fromBase64(encryptedMetadataB64),
+            "piks-meta-v1".toByteArray(Charsets.UTF_8),
+        )
+        return json.decodeFromString(
+            EncryptedMediaMetadata.serializer(),
+            decrypted.toString(Charsets.UTF_8),
+        )
+    }
+
+    fun encryptBufferPiks1(
+        plaintext: ByteArray,
+        fileKey: ByteArray,
+        chunkSize: Int = Piks1Format.DEFAULT_CHUNK_SIZE,
+    ): ByteArray {
+        val noncePrefix = randomBytes(Piks1Format.NONCE_PREFIX_SIZE)
+        val header = Piks1Format.Header(
+            cipherId = Piks1Format.CIPHER_AES_256_GCM,
+            chunkSize = chunkSize,
+            noncePrefix = noncePrefix,
+            plaintextSize = plaintext.size.toLong(),
+        )
+        val headerBytes = Piks1Format.encodeHeader(header)
+        val totalChunks = Piks1Format.getTotalChunks(plaintext.size.toLong(), chunkSize)
+        val totalEncSize = Piks1Format.getEncryptedTotalSize(plaintext.size.toLong(), chunkSize).toInt()
+        val output = ByteArray(totalEncSize)
+        System.arraycopy(headerBytes, 0, output, 0, Piks1Format.HEADER_SIZE)
+
+        var writeOffset = Piks1Format.HEADER_SIZE
+        for (i in 0 until totalChunks) {
+            val start = i * chunkSize
+            val end = minOf(start + chunkSize, plaintext.size)
+            val slice = if (start == 0 && end == plaintext.size) plaintext else plaintext.copyOfRange(start, end)
+            val isFinal = i == totalChunks - 1
+            val nonce = Piks1Format.buildChunkNonce(noncePrefix, i)
+            val aad = Piks1Format.buildChunkAad(Piks1Format.CIPHER_AES_256_GCM, i, isFinal)
+            val encChunk = aesGcmEncrypt(fileKey, nonce, slice, aad)
+            System.arraycopy(encChunk, 0, output, writeOffset, encChunk.size)
+            writeOffset += encChunk.size
+        }
+        return output
+    }
+
+    suspend fun encryptStreamPiks1(
+        input: InputStream,
+        plaintextSize: Long,
+        fileKey: ByteArray,
+        chunkSize: Int = Piks1Format.DEFAULT_CHUNK_SIZE,
+        noncePrefix: ByteArray = randomBytes(Piks1Format.NONCE_PREFIX_SIZE),
+        onSegment: suspend (ByteArray) -> Unit,
+    ) {
+        val header = Piks1Format.Header(
+            cipherId = Piks1Format.CIPHER_AES_256_GCM,
+            chunkSize = chunkSize,
+            noncePrefix = noncePrefix,
+            plaintextSize = plaintextSize,
+        )
+        onSegment(Piks1Format.encodeHeader(header))
+
+        val totalChunks = Piks1Format.getTotalChunks(plaintextSize, chunkSize)
+        val buffer = ByteArray(chunkSize)
+        for (i in 0 until totalChunks) {
+            val expectedLen = Piks1Format.getChunkPlaintextLength(plaintextSize, chunkSize, i)
+            var filled = 0
+            while (filled < expectedLen) {
+                val read = input.read(buffer, filled, expectedLen - filled)
+                if (read == -1) {
+                    throw IllegalStateException("Unexpected EOF while encrypting chunk $i (expected $expectedLen, got $filled)")
+                }
+                filled += read
+            }
+            val plainSlice = if (expectedLen == buffer.size) buffer else buffer.copyOfRange(0, expectedLen)
+            val isFinal = i == totalChunks - 1
+            val nonce = Piks1Format.buildChunkNonce(noncePrefix, i)
+            val aad = Piks1Format.buildChunkAad(Piks1Format.CIPHER_AES_256_GCM, i, isFinal)
+            val encChunk = aesGcmEncrypt(fileKey, nonce, plainSlice, aad)
+            onSegment(encChunk)
+        }
+    }
+
+    /**
+     * Streams and decrypts a PIKS1 encrypted InputStream chunk-by-chunk directly into OutputStream
+     * using constant memory (~1 chunk) so multi-hundred-MB videos never OOM.
+     */
+    fun decryptStreamPiks1(
+        input: InputStream,
+        output: OutputStream,
+        fileKey: ByteArray,
+        onProgress: (bytesWritten: Long, totalPlainBytes: Long) -> Unit = { _, _ -> },
+    ): Piks1Format.Header {
+        val headerBytes = ByteArray(Piks1Format.HEADER_SIZE)
+        readFully(input, headerBytes, Piks1Format.HEADER_SIZE)
+        val header = Piks1Format.decodeHeader(headerBytes)
+        val totalChunks = Piks1Format.getTotalChunks(header.plaintextSize, header.chunkSize)
+        val maxEncChunk = header.chunkSize + Piks1Format.AUTH_TAG_SIZE
+        val encBuffer = ByteArray(maxEncChunk)
+
+        var totalWritten = 0L
+        for (i in 0 until totalChunks) {
+            val plainLen = Piks1Format.getChunkPlaintextLength(header.plaintextSize, header.chunkSize, i)
+            val encLen = plainLen + Piks1Format.AUTH_TAG_SIZE
+            readFully(input, encBuffer, encLen)
+            val encSlice = if (encLen == encBuffer.size) encBuffer else encBuffer.copyOfRange(0, encLen)
+            val isFinal = i == totalChunks - 1
+            val nonce = Piks1Format.buildChunkNonce(header.noncePrefix, i)
+            val aad = Piks1Format.buildChunkAad(header.cipherId, i, isFinal)
+            val plainChunk = aesGcmDecrypt(fileKey, nonce, encSlice, aad)
+            if (plainChunk.isNotEmpty()) {
+                output.write(plainChunk)
+                totalWritten += plainChunk.size.toLong()
+            }
+            onProgress(totalWritten, header.plaintextSize)
+        }
+        output.flush()
+        return header
+    }
+
+    private fun readFully(input: InputStream, target: ByteArray, length: Int) {
+        var offset = 0
+        while (offset < length) {
+            val read = input.read(target, offset, length - offset)
+            if (read == -1) {
+                throw IllegalStateException("Unexpected EOF in PIKS1 stream (expected $length bytes, got $offset)")
+            }
+            offset += read
+        }
+    }
+
+    fun decryptBufferPiks1(ciphertext: ByteArray, fileKey: ByteArray): ByteArray {
+        val header = Piks1Format.decodeHeader(ciphertext)
+        val expectedTotal = Piks1Format.getEncryptedTotalSize(header.plaintextSize, header.chunkSize)
+        require(ciphertext.size.toLong() == expectedTotal) {
+            "Encrypted size mismatch: expected $expectedTotal bytes, got ${ciphertext.size}"
+        }
+        val totalChunks = Piks1Format.getTotalChunks(header.plaintextSize, header.chunkSize)
+        val output = ByteArray(header.plaintextSize.toInt())
+
+        var readOffset = Piks1Format.HEADER_SIZE
+        var writeOffset = 0
+        for (i in 0 until totalChunks) {
+            val plainLen = Piks1Format.getChunkPlaintextLength(header.plaintextSize, header.chunkSize, i)
+            val encLen = plainLen + Piks1Format.AUTH_TAG_SIZE
+            val encChunk = ciphertext.copyOfRange(readOffset, readOffset + encLen)
+            val isFinal = i == totalChunks - 1
+            val nonce = Piks1Format.buildChunkNonce(header.noncePrefix, i)
+            val aad = Piks1Format.buildChunkAad(header.cipherId, i, isFinal)
+            val plainChunk = aesGcmDecrypt(fileKey, nonce, encChunk, aad)
+            System.arraycopy(plainChunk, 0, output, writeOffset, plainChunk.size)
+            readOffset += encLen
+            writeOffset += plainChunk.size
+        }
+        return output
+    }
+
+    /**
+     * Random-access plaintext byte range decryption [start, end] (inclusive) matching the web Service Worker.
+     */
+    fun decryptRangePiks1(
+        header: Piks1Format.Header,
+        fileKey: ByteArray,
+        start: Long,
+        end: Long,
+        fetchEncryptedRange: (encStart: Long, encEnd: Long) -> ByteArray,
+    ): ByteArray {
+        val rangeInfo = Piks1Format.computeEncryptedRangeForPlaintextRange(header, start, end)
+        val encBytes = fetchEncryptedRange(rangeInfo.encStart, rangeInfo.encEnd)
+        val totalChunks = Piks1Format.getTotalChunks(header.plaintextSize, header.chunkSize)
+
+        val out = ByteArray(rangeInfo.totalPlaintextLength.toInt())
+        var readOffset = 0
+        var writeOffset = 0
+
+        for (c in rangeInfo.firstChunk..rangeInfo.lastChunk) {
+            val plainLen = Piks1Format.getChunkPlaintextLength(header.plaintextSize, header.chunkSize, c)
+            val encLen = plainLen + Piks1Format.AUTH_TAG_SIZE
+            val encChunk = encBytes.copyOfRange(readOffset, readOffset + encLen)
+            val isFinal = c == totalChunks - 1
+            val nonce = Piks1Format.buildChunkNonce(header.noncePrefix, c)
+            val aad = Piks1Format.buildChunkAad(header.cipherId, c, isFinal)
+            val plainChunk = aesGcmDecrypt(fileKey, nonce, encChunk, aad)
+            readOffset += encLen
+
+            val localStart = if (c == rangeInfo.firstChunk) rangeInfo.sliceStart else 0
+            val remaining = out.size - writeOffset
+            val take = minOf(plainChunk.size - localStart, remaining)
+            System.arraycopy(plainChunk, localStart, out, writeOffset, take)
+            writeOffset += take
+        }
+        return out
+    }
+}

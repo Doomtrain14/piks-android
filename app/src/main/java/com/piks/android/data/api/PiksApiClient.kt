@@ -1,0 +1,588 @@
+package com.piks.android.data.api
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.URLEncoder
+
+class ApiException(
+    val status: Int,
+    override val message: String,
+    val code: String? = null,
+    val expectedOffset: Long? = null,
+) : IOException(message)
+
+/**
+ * Full HTTP client for the Piks Fastify backend API.
+ * Mirrors frontend/src/api/client.ts with OkHttp session cookies and streaming Range fetches.
+ */
+class PiksApiClient(
+    val okHttpClient: OkHttpClient,
+    private val baseUrlProvider: () -> String,
+) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val octetStreamType = "application/octet-stream".toMediaType()
+
+    fun baseUrl(): String = baseUrlProvider().trimEnd('/')
+
+    fun mediaBlobUrl(mediaId: String, download: Boolean = false): String {
+        val base = "${baseUrl()}/api/media/${encodeSegment(mediaId)}/blob"
+        return if (download) "$base?download=1" else base
+    }
+
+    fun mediaThumbUrl(mediaId: String): String =
+        "${baseUrl()}/api/media/${encodeSegment(mediaId)}/thumb"
+
+    fun userAvatarUrl(userId: String, version: String? = null): String {
+        val base = "${baseUrl()}/api/auth/avatar/${encodeSegment(userId)}"
+        return if (!version.isNullOrBlank()) "$base?v=${encodeSegment(version)}" else base
+    }
+
+    // --- Health & Auth ---
+
+    suspend fun getHealth(overrideBaseUrl: String? = null): HealthResponse =
+        requestJson("GET", "/api/health", serializer = HealthResponse.serializer(), overrideBaseUrl = overrideBaseUrl)
+
+    suspend fun getSetupStatus(overrideBaseUrl: String? = null): SetupStatusResponse =
+        requestJson("GET", "/api/auth/setup-status", serializer = SetupStatusResponse.serializer(), overrideBaseUrl = overrideBaseUrl)
+
+    suspend fun register(username: String, displayName: String?, password: String): UserProfile {
+        val body = buildJsonObject {
+            put("username", username)
+            if (!displayName.isNullOrBlank()) put("displayName", displayName)
+            put("password", password)
+        }
+        return requestJson("POST", "/api/auth/register", body, UserResponse.serializer()).user
+    }
+
+    suspend fun login(username: String, password: String): UserProfile {
+        val body = buildJsonObject {
+            put("username", username)
+            put("password", password)
+        }
+        return requestJson("POST", "/api/auth/login", body, UserResponse.serializer()).user
+    }
+
+    suspend fun logout() {
+        requestJson("POST", "/api/auth/logout", buildJsonObject {}, OkResponse.serializer())
+    }
+
+    suspend fun me(): UserProfile =
+        requestJson("GET", "/api/auth/me", serializer = UserResponse.serializer()).user
+
+    suspend fun updateProfile(
+        displayName: String? = null,
+        encryptByDefault: Boolean? = null,
+        autoLockMinutes: Int? = null,
+        themePreference: String? = null,
+        accentColor: String? = null,
+        gridDensity: String? = null,
+        gridAspect: String? = null,
+        gridSpacing: String? = null,
+        roundedGridCorners: Boolean? = null,
+        mapTheme: String? = null,
+    ): UserProfile {
+        val body = buildJsonObject {
+            displayName?.let { put("displayName", it) }
+            encryptByDefault?.let { put("encryptByDefault", it) }
+            autoLockMinutes?.let { put("autoLockMinutes", it) }
+            themePreference?.let { put("themePreference", it) }
+            accentColor?.let { put("accentColor", it) }
+            gridDensity?.let { put("gridDensity", it) }
+            gridAspect?.let { put("gridAspect", it) }
+            gridSpacing?.let { put("gridSpacing", it) }
+            roundedGridCorners?.let { put("roundedGridCorners", it) }
+            mapTheme?.let { put("mapTheme", it) }
+        }
+        return requestJson("PATCH", "/api/auth/profile", body, UserResponse.serializer()).user
+    }
+
+    suspend fun uploadAvatar(bytes: ByteArray): UserProfile = withContext(Dispatchers.IO) {
+        val url = "${baseUrl()}/api/auth/avatar"
+        val req = Request.Builder()
+            .url(url)
+            .put(bytes.toRequestBody(octetStreamType))
+            .build()
+        executeAndParse(req, UserResponse.serializer()).user
+    }
+
+    suspend fun deleteAvatar(): UserProfile =
+        requestJson("DELETE", "/api/auth/avatar", serializer = UserResponse.serializer()).user
+
+    suspend fun changePassword(currentPassword: String, newPassword: String) {
+        val body = buildJsonObject {
+            put("currentPassword", currentPassword)
+            put("newPassword", newPassword)
+        }
+        requestJson("POST", "/api/auth/change-password", body, OkResponse.serializer())
+    }
+
+    // --- Vault ---
+
+    suspend fun getVaultKeyBundle(): VaultKeyBundle? =
+        requestJson("GET", "/api/vault/key-bundle", serializer = VaultBundleResponse.serializer()).bundle
+
+    suspend fun setupVault(payload: VaultSetupPayload): VaultKeyBundle {
+        val raw = json.encodeToString(VaultSetupPayload.serializer(), payload)
+        return requestJsonRaw("POST", "/api/vault/setup", raw, VaultBundleResponse.serializer()).bundle
+            ?: throw ApiException(500, "Missing vault bundle in response")
+    }
+
+    suspend fun rotateVaultPassphrase(payload: VaultRotatePassphrasePayload): VaultKeyBundle {
+        val raw = json.encodeToString(VaultRotatePassphrasePayload.serializer(), payload)
+        return requestJsonRaw("PUT", "/api/vault/passphrase", raw, VaultBundleResponse.serializer()).bundle
+            ?: throw ApiException(500, "Missing vault bundle in response")
+    }
+
+    // --- Uploads ---
+
+    suspend fun checkDuplicate(contentHash: String): DuplicateMatch? {
+        val body = buildJsonObject { put("contentHash", contentHash) }
+        return requestJson("POST", "/api/uploads/check-duplicate", body, CheckDuplicateResponse.serializer()).duplicate
+    }
+
+    suspend fun initUpload(payload: InitUploadPayload): InitUploadResponse {
+        val raw = json.encodeToString(InitUploadPayload.serializer(), payload)
+        return requestJsonRaw("POST", "/api/uploads/init", raw, InitUploadResponse.serializer())
+    }
+
+    suspend fun uploadChunk(
+        uploadId: String,
+        offset: Long,
+        bytes: ByteArray,
+        length: Int = bytes.size,
+    ): UploadChunkResponse = withContext(Dispatchers.IO) {
+        val url = "${baseUrl()}/api/uploads/${encodeSegment(uploadId)}/chunk?offset=$offset"
+        val req = Request.Builder()
+            .url(url)
+            .put(bytes.toRequestBody(octetStreamType, 0, length))
+            .build()
+        executeAndParse(req, UploadChunkResponse.serializer())
+    }
+
+    suspend fun uploadEncryptedThumb(uploadId: String, bytes: ByteArray): OkResponse =
+        withContext(Dispatchers.IO) {
+            val url = "${baseUrl()}/api/uploads/${encodeSegment(uploadId)}/thumb"
+            val req = Request.Builder()
+                .url(url)
+                .put(bytes.toRequestBody(octetStreamType))
+                .build()
+            executeAndParse(req, OkResponse.serializer())
+        }
+
+    suspend fun completeUpload(uploadId: String): MediaItem =
+        requestJson(
+            "POST",
+            "/api/uploads/${encodeSegment(uploadId)}/complete",
+            buildJsonObject {},
+            CompleteUploadResponse.serializer(),
+        ).item
+
+    suspend fun abortUpload(uploadId: String) {
+        requestJson("DELETE", "/api/uploads/${encodeSegment(uploadId)}", serializer = OkResponse.serializer())
+    }
+
+    // --- Media ---
+
+    suspend fun listMedia(
+        cursor: String? = null,
+        limit: Int = 120,
+        type: String? = null,
+        encrypted: String? = null,
+        favorite: Boolean = false,
+        trash: Boolean = false,
+        albumId: String? = null,
+        query: String? = null,
+        from: String? = null,
+        to: String? = null,
+    ): MediaListResponse {
+        val base = "${baseUrl()}/api/media".toHttpUrlOrNull()
+            ?: throw ApiException(0, "Invalid server URL")
+        val urlBuilder = base.newBuilder()
+        if (!cursor.isNullOrBlank()) urlBuilder.addQueryParameter("cursor", cursor)
+        urlBuilder.addQueryParameter("limit", limit.toString())
+        if (!type.isNullOrBlank()) urlBuilder.addQueryParameter("type", type)
+        if (!encrypted.isNullOrBlank()) urlBuilder.addQueryParameter("encrypted", encrypted)
+        if (favorite) urlBuilder.addQueryParameter("favorite", "true")
+        if (trash) urlBuilder.addQueryParameter("trash", "true")
+        if (!albumId.isNullOrBlank()) urlBuilder.addQueryParameter("albumId", albumId)
+        if (!query.isNullOrBlank()) urlBuilder.addQueryParameter("q", query)
+        if (!from.isNullOrBlank()) urlBuilder.addQueryParameter("from", from)
+        if (!to.isNullOrBlank()) urlBuilder.addQueryParameter("to", to)
+
+        val req = Request.Builder().url(urlBuilder.build()).get().build()
+        return withContext(Dispatchers.IO) { executeAndParse(req, MediaListResponse.serializer()) }
+    }
+
+    suspend fun getTimelineBuckets(): List<TimelineBucket> =
+        requestJson("GET", "/api/media/timeline-buckets", serializer = TimelineBucketsResponse.serializer()).buckets
+
+    suspend fun getMemories(month: Int, day: Int, year: Int): MemoriesResponse {
+        val base = "${baseUrl()}/api/media/memories".toHttpUrlOrNull()
+            ?: throw ApiException(0, "Invalid server URL")
+        val url = base.newBuilder()
+            .addQueryParameter("month", month.toString())
+            .addQueryParameter("day", day.toString())
+            .addQueryParameter("year", year.toString())
+            .build()
+        val req = Request.Builder().url(url).get().build()
+        return withContext(Dispatchers.IO) { executeAndParse(req, MemoriesResponse.serializer()) }
+    }
+
+    suspend fun getPlacesMedia(): List<MediaItem> =
+        requestJson("GET", "/api/media/places", serializer = PlacesResponse.serializer()).items
+
+    suspend fun getPlaceName(lat: Double, lng: Double): PlaceNameResponse {
+        val base = "${baseUrl()}/api/media/place-name".toHttpUrlOrNull()
+            ?: throw ApiException(0, "Invalid server URL")
+        val url = base.newBuilder()
+            .addQueryParameter("lat", String.format(java.util.Locale.US, "%.4f", lat))
+            .addQueryParameter("lng", String.format(java.util.Locale.US, "%.4f", lng))
+            .build()
+        val req = Request.Builder().url(url).get().build()
+        return withContext(Dispatchers.IO) { executeAndParse(req, PlaceNameResponse.serializer()) }
+    }
+
+    suspend fun getMedia(id: String): MediaItem =
+        requestJson("GET", "/api/media/${encodeSegment(id)}", serializer = MediaItemResponse.serializer()).item
+
+    suspend fun updateMedia(
+        id: String,
+        isFavorite: Boolean? = null,
+        tags: List<String>? = null,
+        encryptedMetadataB64: String? = null,
+        metadataIvB64: String? = null,
+    ): MediaItem {
+        val body = buildJsonObject {
+            isFavorite?.let { put("isFavorite", it) }
+            tags?.let { list ->
+                put("tags", buildJsonArray { list.forEach { add(JsonPrimitive(it)) } })
+            }
+            encryptedMetadataB64?.let { put("encryptedMetadataB64", it) }
+            metadataIvB64?.let { put("metadataIvB64", it) }
+        }
+        return requestJson("PATCH", "/api/media/${encodeSegment(id)}", body, MediaItemResponse.serializer()).item
+    }
+
+    suspend fun updateEncryptedThumb(mediaId: String, bytes: ByteArray): OkResponse =
+        withContext(Dispatchers.IO) {
+            val url = "${baseUrl()}/api/media/${encodeSegment(mediaId)}/thumb"
+            val req = Request.Builder()
+                .url(url)
+                .put(bytes.toRequestBody(octetStreamType))
+                .build()
+            executeAndParse(req, OkResponse.serializer())
+        }
+
+    suspend fun deleteMedia(
+        id: String,
+        permanent: Boolean = false,
+        password: String? = null,
+        vaultUnlocked: Boolean = false,
+    ): DeleteMediaResponse {
+        val path = "/api/media/${encodeSegment(id)}" + if (permanent) "?permanent=true" else ""
+        val body = if (password != null || vaultUnlocked) {
+            buildJsonObject {
+                password?.let { put("password", it) }
+                if (vaultUnlocked) put("vaultUnlocked", true)
+            }
+        } else {
+            null
+        }
+        return requestJson("DELETE", path, body, DeleteMediaResponse.serializer())
+    }
+
+    suspend fun bulkMediaAction(
+        ids: List<String>,
+        action: String,
+        password: String? = null,
+        vaultUnlocked: Boolean = false,
+    ): BulkActionResponse {
+        val body = buildJsonObject {
+            put("ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+            put("action", action)
+            password?.let { put("password", it) }
+            if (vaultUnlocked) put("vaultUnlocked", true)
+        }
+        return requestJson("POST", "/api/media/bulk", body, BulkActionResponse.serializer())
+    }
+
+    suspend fun emptyTrash(
+        password: String? = null,
+        vaultUnlocked: Boolean = false,
+    ): EmptyTrashResponse {
+        val body = buildJsonObject {
+            password?.let { put("password", it) }
+            if (vaultUnlocked) put("vaultUnlocked", true)
+        }
+        return requestJson("POST", "/api/media/trash/empty", body, EmptyTrashResponse.serializer())
+    }
+
+    // --- Raw binary fetches (used for decryption, downloads & ExoPlayer streaming) ---
+
+    suspend fun fetchBytes(url: String): ByteArray = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(url).get().build()
+        okHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw ApiException(resp.code, "HTTP ${resp.code} fetching media")
+            }
+            resp.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
+    suspend fun fetchBytesWithProgress(
+        url: String,
+        expectedTotalBytes: Long = -1L,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(url).get().build()
+        okHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw ApiException(resp.code, "HTTP ${resp.code} fetching media")
+            }
+            val body = resp.body ?: return@withContext ByteArray(0)
+            val contentLength = body.contentLength().let { if (it > 0L) it else expectedTotalBytes }
+            val out = ByteArrayOutputStream(
+                if (contentLength in 1L..(16L * 1024L * 1024L)) contentLength.toInt() else 64 * 1024,
+            )
+            val buffer = ByteArray(32 * 1024)
+            var totalRead = 0L
+            var lastReported = 0L
+            body.byteStream().use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    out.write(buffer, 0, read)
+                    totalRead += read.toLong()
+                    if (totalRead - lastReported >= 32 * 1024 || (contentLength > 0 && totalRead >= contentLength)) {
+                        lastReported = totalRead
+                        onProgress(totalRead, contentLength)
+                    }
+                }
+            }
+            onProgress(totalRead, if (contentLength > 0) contentLength else totalRead)
+            out.toByteArray()
+        }
+    }
+
+    fun fetchByteRangeBlocking(url: String, start: Long, end: Long): ByteArray {
+        val req = Request.Builder()
+            .url(url)
+            .header("Range", "bytes=$start-$end")
+            .get()
+            .build()
+        okHttpClient.newCall(req).execute().use { resp ->
+            if (resp.code != 206 && resp.code != 200) {
+                throw ApiException(resp.code, "HTTP ${resp.code} fetching byte range $start-$end")
+            }
+            return resp.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
+    // --- Albums ---
+
+    suspend fun listAlbums(): List<AlbumSummary> =
+        requestJson("GET", "/api/albums", serializer = AlbumsResponse.serializer()).albums
+
+    suspend fun getAlbum(id: String): AlbumSummary =
+        requestJson("GET", "/api/albums/${encodeSegment(id)}", serializer = AlbumResponse.serializer()).album
+
+    suspend fun createAlbum(
+        name: String,
+        description: String = "",
+        mediaIds: List<String> = emptyList(),
+    ): AlbumSummary {
+        val body = buildJsonObject {
+            put("name", name)
+            if (description.isNotBlank()) put("description", description)
+            if (mediaIds.isNotEmpty()) {
+                put("mediaIds", buildJsonArray { mediaIds.forEach { add(JsonPrimitive(it)) } })
+            }
+        }
+        return requestJson("POST", "/api/albums", body, AlbumResponse.serializer()).album
+    }
+
+    suspend fun updateAlbum(
+        id: String,
+        name: String? = null,
+        description: String? = null,
+        coverMediaId: String? = null,
+        clearCover: Boolean = false,
+    ): AlbumSummary {
+        val body = buildJsonObject {
+            name?.let { put("name", it) }
+            description?.let { put("description", it) }
+            if (clearCover) {
+                put("coverMediaId", kotlinx.serialization.json.JsonNull)
+            } else if (coverMediaId != null) {
+                put("coverMediaId", coverMediaId)
+            }
+        }
+        return requestJson("PATCH", "/api/albums/${encodeSegment(id)}", body, AlbumResponse.serializer()).album
+    }
+
+    suspend fun deleteAlbum(id: String) {
+        requestJson("DELETE", "/api/albums/${encodeSegment(id)}", serializer = OkResponse.serializer())
+    }
+
+    suspend fun addAlbumItems(albumId: String, mediaIds: List<String>): AlbumSummary {
+        val body = buildJsonObject {
+            put("mediaIds", buildJsonArray { mediaIds.forEach { add(JsonPrimitive(it)) } })
+        }
+        return requestJson("POST", "/api/albums/${encodeSegment(albumId)}/items", body, AlbumResponse.serializer()).album
+    }
+
+    suspend fun removeAlbumItems(albumId: String, mediaIds: List<String>): AlbumSummary {
+        val body = buildJsonObject {
+            put("mediaIds", buildJsonArray { mediaIds.forEach { add(JsonPrimitive(it)) } })
+        }
+        return requestJson("DELETE", "/api/albums/${encodeSegment(albumId)}/items", body, AlbumResponse.serializer()).album
+    }
+
+    // --- Admin ---
+
+    suspend fun adminListUsers(): List<AdminUserSummary> =
+        requestJson("GET", "/api/admin/users", serializer = AdminUsersResponse.serializer()).users
+
+    suspend fun adminCreateUser(
+        username: String,
+        displayName: String?,
+        password: String,
+        role: String,
+        quotaBytes: Long,
+    ): AdminUserSummary {
+        val body = buildJsonObject {
+            put("username", username)
+            if (!displayName.isNullOrBlank()) put("displayName", displayName)
+            put("password", password)
+            put("role", role)
+            put("quotaBytes", quotaBytes)
+        }
+        return requestJson("POST", "/api/admin/users", body, AdminUserResponse.serializer()).user
+    }
+
+    suspend fun adminUpdateUser(
+        id: String,
+        displayName: String? = null,
+        role: String? = null,
+        quotaBytes: Long? = null,
+        isDisabled: Boolean? = null,
+        newPassword: String? = null,
+    ) {
+        val body = buildJsonObject {
+            displayName?.let { put("displayName", it) }
+            role?.let { put("role", it) }
+            quotaBytes?.let { put("quotaBytes", it) }
+            isDisabled?.let { put("isDisabled", it) }
+            if (!newPassword.isNullOrEmpty()) put("newPassword", newPassword)
+        }
+        requestJson("PATCH", "/api/admin/users/${encodeSegment(id)}", body, OkResponse.serializer())
+    }
+
+    suspend fun adminDeleteUser(id: String) {
+        requestJson("DELETE", "/api/admin/users/${encodeSegment(id)}", serializer = OkResponse.serializer())
+    }
+
+    suspend fun adminGetStorage(): StorageHealthInfo =
+        requestJson("GET", "/api/admin/storage", serializer = AdminStorageResponse.serializer()).storage
+
+    suspend fun adminRetrySync(): Int =
+        requestJson("POST", "/api/admin/storage/retry-sync", buildJsonObject {}, AdminRetrySyncResponse.serializer()).queued
+
+    suspend fun adminGetSettings(): SystemSettings =
+        requestJson("GET", "/api/admin/settings", serializer = AdminSettingsResponse.serializer()).settings
+
+    suspend fun adminUpdateSettings(
+        allowRegistration: Boolean? = null,
+        defaultUserQuotaBytes: Long? = null,
+        trashRetentionDays: Int? = null,
+    ): SystemSettings {
+        val body = buildJsonObject {
+            allowRegistration?.let { put("allowRegistration", it) }
+            defaultUserQuotaBytes?.let { put("defaultUserQuotaBytes", it) }
+            trashRetentionDays?.let { put("trashRetentionDays", it) }
+        }
+        return requestJson("PATCH", "/api/admin/settings", body, AdminSettingsResponse.serializer()).settings
+    }
+
+    // --- Internals ---
+
+    private suspend fun <T> requestJson(
+        method: String,
+        path: String,
+        body: JsonObject? = null,
+        serializer: KSerializer<T>,
+        overrideBaseUrl: String? = null,
+    ): T {
+        val rawBody = body?.toString()
+        return requestJsonRaw(method, path, rawBody, serializer, overrideBaseUrl)
+    }
+
+    private suspend fun <T> requestJsonRaw(
+        method: String,
+        path: String,
+        rawJsonBody: String?,
+        serializer: KSerializer<T>,
+        overrideBaseUrl: String? = null,
+    ): T = withContext(Dispatchers.IO) {
+        val root = (overrideBaseUrl ?: baseUrl()).trimEnd('/')
+        if (root.isEmpty()) throw ApiException(0, "Server URL is not configured")
+        val url = "$root$path"
+        val reqBuilder = Request.Builder().url(url)
+        val reqBody = rawJsonBody?.toRequestBody(jsonMediaType)
+        when (method) {
+            "GET" -> reqBuilder.get()
+            "POST" -> reqBuilder.post(reqBody ?: "{}".toRequestBody(jsonMediaType))
+            "PUT" -> reqBuilder.put(reqBody ?: "{}".toRequestBody(jsonMediaType))
+            "PATCH" -> reqBuilder.patch(reqBody ?: "{}".toRequestBody(jsonMediaType))
+            "DELETE" -> if (reqBody != null) reqBuilder.delete(reqBody) else reqBuilder.delete()
+            else -> reqBuilder.method(method, reqBody)
+        }
+        executeAndParse(reqBuilder.build(), serializer)
+    }
+
+    private fun <T> executeAndParse(request: Request, serializer: KSerializer<T>): T {
+        okHttpClient.newCall(request).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                var msg = "Request failed (${resp.code})"
+                var code: String? = null
+                var expectedOffset: Long? = null
+                if (raw.isNotBlank()) {
+                    try {
+                        val err = json.decodeFromString(ApiErrorBody.serializer(), raw)
+                        if (!err.error.isNullOrBlank()) msg = err.error
+                        code = err.code
+                        expectedOffset = err.expectedOffset
+                    } catch (_: Exception) {
+                        // Non-JSON error body
+                    }
+                }
+                throw ApiException(resp.code, msg, code, expectedOffset)
+            }
+            return json.decodeFromString(serializer, raw)
+        }
+    }
+
+    private fun encodeSegment(value: String): String =
+        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+}

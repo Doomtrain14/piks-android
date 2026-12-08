@@ -1,0 +1,966 @@
+package com.piks.android.ui.components
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.Collections
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.ImageLoader
+import coil3.compose.AsyncImage
+import com.piks.android.BuildConfig
+import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.api.UserProfile
+import com.piks.android.ui.theme.PiksThemeColors
+import kotlinx.coroutines.launch
+
+data class ActiveUploadStatus(
+    val label: String,
+    val currentFileName: String?,
+    val activeCount: Int,
+    val progressPct: Int,
+)
+
+enum class NavSection {
+    PHOTOS,
+    FAVORITES,
+    ALBUMS,
+    PLACES,
+    TRASH,
+    SETTINGS,
+    BACKUP,
+    ADMIN,
+}
+
+@Composable
+fun PiksAppShell(
+    user: UserProfile,
+    avatarUrl: String?,
+    imageLoader: ImageLoader,
+    section: NavSection,
+    albumCount: Int,
+    vaultStatus: VaultStatus,
+    pendingUploadCount: Int,
+    activeUploadStatus: ActiveUploadStatus? = null,
+    searchQuery: String,
+    showBottomBar: Boolean = true,
+    onSearchChange: (String) -> Unit,
+    onNavigate: (NavSection) -> Unit,
+    onVaultAction: () -> Unit,
+    onOpenUpload: () -> Unit,
+    onToggleTheme: () -> Unit,
+    onLogout: () -> Unit,
+    snackbarHostState: SnackbarHostState,
+    content: @Composable () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+
+    fun selectSection(target: NavSection) {
+        onNavigate(target)
+        scope.launch { drawerState.close() }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        // Disable edge-swipe opening while panning the interactive Places map (still allow closing when open)
+        gesturesEnabled = section != NavSection.PLACES || drawerState.isOpen,
+        drawerContent = {
+            ModalDrawerSheet(
+                drawerContainerColor = c.surface,
+                drawerContentColor = c.ink,
+                modifier = Modifier.width(292.dp),
+            ) {
+                PiksDrawerContent(
+                    user = user,
+                    avatarUrl = avatarUrl,
+                    imageLoader = imageLoader,
+                    section = section,
+                    albumCount = albumCount,
+                    vaultStatus = vaultStatus,
+                    onSelect = ::selectSection,
+                    onVaultAction = onVaultAction,
+                    onToggleTheme = onToggleTheme,
+                    onLogout = {
+                        scope.launch { drawerState.close() }
+                        onLogout()
+                    },
+                )
+            }
+        },
+    ) {
+        Scaffold(
+            containerColor = c.canvas,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                PiksTopBar(
+                    searchQuery = searchQuery,
+                    onSearchChange = {
+                        onSearchChange(it)
+                        if (section == NavSection.SETTINGS || section == NavSection.ADMIN || section == NavSection.BACKUP) {
+                            onNavigate(NavSection.PHOTOS)
+                        }
+                    },
+                    pendingUploadCount = pendingUploadCount,
+                    activeUploadStatus = activeUploadStatus,
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onLogoClick = { onNavigate(NavSection.PHOTOS) },
+                    onOpenUpload = onOpenUpload,
+                )
+            },
+            bottomBar = {
+                if (showBottomBar) {
+                    PiksBottomBar(
+                        section = section,
+                        onSelect = onNavigate,
+                    )
+                }
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun PiksTopBar(
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    pendingUploadCount: Int,
+    activeUploadStatus: ActiveUploadStatus?,
+    onOpenDrawer: () -> Unit,
+    onLogoClick: () -> Unit,
+    onOpenUpload: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    var showUploadPopup by remember { mutableStateOf(false) }
+    if (activeUploadStatus == null && showUploadPopup) {
+        showUploadPopup = false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(c.surface)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            IconButton(onClick = onOpenDrawer, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Menu,
+                    contentDescription = "Open menu",
+                    tint = c.muted,
+                )
+            }
+
+            // App icon beside search bar: loops splash-style animation while uploading,
+            // and opens a live upload progress popup when clicked during upload
+            Box {
+                if (activeUploadStatus != null) {
+                    UploadingPiksLogo(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clickable { showUploadPopup = !showUploadPopup },
+                    )
+                } else {
+                    PiksLogo(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clickable(onClick = onLogoClick),
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = showUploadPopup && activeUploadStatus != null,
+                    onDismissRequest = { showUploadPopup = false },
+                    containerColor = c.surfaceRaised,
+                ) {
+                    activeUploadStatus?.let { up ->
+                        Column(
+                            modifier = Modifier
+                                .width(268.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = up.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = c.ink,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "${up.progressPct}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.accent,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            if (!up.currentFileName.isNullOrBlank()) {
+                                Text(
+                                    text = up.currentFileName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { (up.progressPct / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = c.accent,
+                                trackColor = c.border,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        showUploadPopup = false
+                                        onOpenUpload()
+                                    },
+                                ) {
+                                    Text("View queue", color = c.accent, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Spacious search bar
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(c.surfaceSubtle.copy(alpha = 0.85f))
+                    .border(1.dp, c.border, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = null,
+                    tint = c.subtle,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search Piks…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.subtle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink),
+                        cursorBrush = SolidColor(c.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Clear search",
+                        tint = c.subtle,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { onSearchChange("") },
+                    )
+                }
+            }
+
+            // Upload button with live background count badge
+            Box(
+                modifier = Modifier
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.accent)
+                    .clickable(onClick = onOpenUpload)
+                    .padding(horizontal = if (pendingUploadCount > 0) 10.dp else 11.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Upload,
+                        contentDescription = "Upload",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    if (pendingUploadCount > 0) {
+                        Text(
+                            text = pendingUploadCount.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = c.border, thickness = 1.dp)
+    }
+}
+
+@Composable
+private fun PiksBottomBar(
+    section: NavSection,
+    onSelect: (NavSection) -> Unit,
+) {
+    val c = PiksThemeColors.current
+    val tabs = listOf(
+        NavSection.PHOTOS to "Photos",
+        NavSection.FAVORITES to "Favorites",
+        NavSection.ALBUMS to "Albums",
+        NavSection.PLACES to "Places",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(c.surface.copy(alpha = 0.96f))
+            .navigationBarsPadding(),
+    ) {
+        HorizontalDivider(color = c.border, thickness = 1.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(62.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEach { (id, label) ->
+                val active = section == id || (id == NavSection.SETTINGS && section == NavSection.BACKUP)
+                val targetLabelColor = when {
+                    !active -> c.subtle
+                    id == NavSection.FAVORITES -> Color(0xFFF43F5E)
+                    id == NavSection.TRASH -> c.danger
+                    else -> c.accent
+                }
+                val labelColor by animateColorAsState(
+                    targetValue = targetLabelColor,
+                    animationSpec = tween(180),
+                    label = "tabLabelColor",
+                )
+                val pillColor by animateColorAsState(
+                    targetValue = if (active) targetLabelColor.copy(alpha = 0.13f) else Color.Transparent,
+                    animationSpec = tween(200),
+                    label = "tabPillColor",
+                )
+                val iconScale by animateFloatAsState(
+                    targetValue = if (active) 1.08f else 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+                    label = "tabIconScale",
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSelect(id) }
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(pillColor)
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .graphicsLayer {
+                                scaleX = iconScale
+                                scaleY = iconScale
+                            },
+                    ) {
+                        when (id) {
+                            NavSection.PHOTOS -> PiksIconPhotos(active = active, inactiveTint = c.subtle)
+                            NavSection.FAVORITES -> PiksIconFavorites(active = active, inactiveTint = c.subtle)
+                            NavSection.ALBUMS -> PiksIconAlbums(active = active, inactiveTint = c.subtle)
+                            NavSection.PLACES -> PiksIconPlaces(active = active, inactiveTint = c.subtle)
+                            NavSection.TRASH -> PiksIconTrash(active = active, inactiveTint = c.subtle)
+                            else -> PiksIconSettings(active = active, inactiveTint = c.subtle)
+                        }
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = labelColor,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PiksDrawerContent(
+    user: UserProfile,
+    avatarUrl: String?,
+    imageLoader: ImageLoader,
+    section: NavSection,
+    albumCount: Int,
+    vaultStatus: VaultStatus,
+    onSelect: (NavSection) -> Unit,
+    onVaultAction: () -> Unit,
+    onToggleTheme: () -> Unit,
+    onLogout: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        // Brand header matching web sidebar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(66.dp)
+                .padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PiksLogo(modifier = Modifier.size(34.dp))
+            Column {
+                Text(
+                    text = "Piks",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = c.ink,
+                )
+                Text(
+                    text = "PRIVATE VAULT · v${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.subtle,
+                    letterSpacing = 1.0.sp,
+                )
+            }
+        }
+        HorizontalDivider(color = c.border)
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "LIBRARY",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.subtle,
+                    letterSpacing = 1.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+                DrawerNavItem(
+                    label = "Photos",
+                    active = section == NavSection.PHOTOS,
+                    iconContent = { PiksIconPhotos(active = section == NavSection.PHOTOS) },
+                    onClick = { onSelect(NavSection.PHOTOS) },
+                )
+                DrawerNavItem(
+                    label = "Favorites",
+                    active = section == NavSection.FAVORITES,
+                    iconContent = { PiksIconFavorites(active = section == NavSection.FAVORITES) },
+                    onClick = { onSelect(NavSection.FAVORITES) },
+                )
+                DrawerNavItem(
+                    label = "Albums",
+                    active = section == NavSection.ALBUMS,
+                    badge = albumCount.takeIf { it > 0 }?.toString(),
+                    iconContent = { PiksIconAlbums(active = section == NavSection.ALBUMS) },
+                    onClick = { onSelect(NavSection.ALBUMS) },
+                )
+                DrawerNavItem(
+                    label = "Places",
+                    active = section == NavSection.PLACES,
+                    iconContent = { PiksIconPlaces(active = section == NavSection.PLACES) },
+                    onClick = { onSelect(NavSection.PLACES) },
+                )
+                DrawerNavItem(
+                    label = "Trash",
+                    active = section == NavSection.TRASH,
+                    iconContent = { PiksIconTrash(active = section == NavSection.TRASH) },
+                    onClick = { onSelect(NavSection.TRASH) },
+                )
+            }
+
+            if (user.isAdmin) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "WORKSPACE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.subtle,
+                        letterSpacing = 1.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                    DrawerNavItem(
+                        label = "Administration",
+                        active = section == NavSection.ADMIN,
+                        iconContent = { PiksIconAdmin(active = section == NavSection.ADMIN) },
+                        onClick = { onSelect(NavSection.ADMIN) },
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = c.border)
+
+        // Bottom quick controls (equal-size animated Vault + Theme) + storage + user profile stack
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Equal-sized animated Vault Lock & Light/Dark Theme toggle buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val vaultBg by animateColorAsState(
+                    targetValue = when (vaultStatus) {
+                        VaultStatus.UNLOCKED -> c.successSoft
+                        VaultStatus.LOCKED -> c.warningSoft
+                        else -> c.surfaceSubtle
+                    },
+                    animationSpec = tween(220),
+                    label = "drawerVaultBg",
+                )
+                val vaultBorder by animateColorAsState(
+                    targetValue = when (vaultStatus) {
+                        VaultStatus.UNLOCKED -> c.success.copy(alpha = 0.35f)
+                        VaultStatus.LOCKED -> c.warning.copy(alpha = 0.35f)
+                        else -> c.border
+                    },
+                    animationSpec = tween(220),
+                    label = "drawerVaultBorder",
+                )
+                val vaultTextColor by animateColorAsState(
+                    targetValue = when (vaultStatus) {
+                        VaultStatus.UNLOCKED -> c.success
+                        VaultStatus.LOCKED -> c.warning
+                        else -> c.muted
+                    },
+                    animationSpec = tween(220),
+                    label = "drawerVaultTxt",
+                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(vaultBg)
+                        .border(1.dp, vaultBorder, RoundedCornerShape(10.dp))
+                        .clickable(onClick = onVaultAction)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    AnimatedContent(
+                        targetState = vaultStatus,
+                        transitionSpec = {
+                            (fadeIn(tween(180)) + scaleIn(initialScale = 0.72f, animationSpec = spring(Spring.DampingRatioMediumBouncy))) togetherWith
+                                (fadeOut(tween(120)) + scaleOut(targetScale = 0.72f))
+                        },
+                        label = "drawerVaultIcon",
+                    ) { st ->
+                        when (st) {
+                            VaultStatus.UNLOCKED -> PiksIconVaultShield(active = true, modifier = Modifier.size(18.dp))
+                            VaultStatus.LOCKED -> PiksIconVaultLocked(modifier = Modifier.size(18.dp))
+                            else -> PiksIconVaultShield(active = false, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = when (vaultStatus) {
+                            VaultStatus.UNLOCKED -> "Unlocked"
+                            VaultStatus.LOCKED -> "Locked"
+                            else -> "Vault"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = vaultTextColor,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+
+                val themeRot by animateFloatAsState(
+                    targetValue = if (c.isDark) 0f else 180f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                    label = "drawerThemeSpin",
+                )
+                val themeBg by animateColorAsState(
+                    targetValue = c.surfaceSubtle,
+                    animationSpec = tween(220),
+                    label = "drawerThemeBg",
+                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(themeBg)
+                        .border(1.dp, c.border, RoundedCornerShape(10.dp))
+                        .clickable(onClick = onToggleTheme)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    AnimatedContent(
+                        targetState = c.isDark,
+                        transitionSpec = {
+                            (fadeIn(tween(180)) + scaleIn(initialScale = 0.7f, animationSpec = spring(Spring.DampingRatioMediumBouncy))) togetherWith
+                                (fadeOut(tween(120)) + scaleOut(targetScale = 0.7f))
+                        },
+                        label = "drawerThemeIcon",
+                    ) { dark ->
+                        Icon(
+                            imageVector = if (dark) Icons.Outlined.DarkMode else Icons.Outlined.LightMode,
+                            contentDescription = "Toggle theme",
+                            tint = c.accent,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .graphicsLayer { rotationZ = themeRot },
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (c.isDark) "Dark" else "Light",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.ink,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            val quotaPct = if (user.quotaBytes > 0L) {
+                ((user.usedBytes.toDouble() / user.quotaBytes.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+            } else {
+                null
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(c.surfaceSubtle.copy(alpha = 0.65f))
+                    .border(1.dp, c.border, RoundedCornerShape(6.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PiksIconDriveStorage(modifier = Modifier.size(15.dp))
+                        Text("Storage", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                    }
+                    Text(
+                        text = FormatUtils.formatBytes(user.usedBytes),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.ink,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (quotaPct != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(c.border),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(maxOf(0.04f, quotaPct / 100f))
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(
+                                    if (quotaPct > 90) {
+                                        SolidColor(c.danger)
+                                    } else {
+                                        Brush.horizontalGradient(listOf(c.accent, Color(0xFF06B6D4)))
+                                    },
+                                ),
+                        )
+                    }
+                    Text(
+                        text = "$quotaPct% of ${FormatUtils.formatBytes(user.quotaBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.subtle,
+                    )
+                } else {
+                    Text(
+                        text = "Folder: ${user.username.lowercase()}/",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.subtle,
+                    )
+                }
+            }
+
+            val settingsActive = section == NavSection.SETTINGS || section == NavSection.BACKUP
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onSelect(NavSection.SETTINGS) }
+                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.accent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (avatarUrl != null) {
+                            AsyncImage(
+                                model = avatarUrl,
+                                contentDescription = user.displayName,
+                                imageLoader = imageLoader,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Text(
+                                text = FormatUtils.initials(user.displayName),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = user.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "@${user.username}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.subtle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (settingsActive) c.accentSoft else Color.Transparent)
+                        .then(
+                            if (settingsActive) {
+                                Modifier.border(1.dp, c.accent.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clickable { onSelect(NavSection.SETTINGS) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PiksIconSettings(
+                        active = settingsActive,
+                        inactiveTint = c.subtle,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onLogout,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.Logout,
+                        contentDescription = "Sign out",
+                        tint = c.subtle,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerNavItem(
+    label: String,
+    active: Boolean,
+    badge: String? = null,
+    iconContent: @Composable () -> Unit,
+    onClick: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) c.accentSoft else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            iconContent()
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (active) c.accentInk else c.muted,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            )
+        }
+        if (badge != null) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (active) c.accent.copy(alpha = 0.16f) else c.surfaceSubtle)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (active) c.accentInk else c.subtle,
+                )
+            }
+        }
+    }
+}

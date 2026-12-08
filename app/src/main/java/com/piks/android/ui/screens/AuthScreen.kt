@@ -1,0 +1,392 @@
+package com.piks.android.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.piks.android.data.api.SetupStatusResponse
+import com.piks.android.ui.components.AnimatedPiksLogo
+import com.piks.android.ui.components.PiksPrimaryButton
+import com.piks.android.ui.components.PiksSecondaryButton
+import com.piks.android.ui.components.PiksSegmentedBar
+import com.piks.android.ui.components.PiksSurfaceCard
+import com.piks.android.ui.components.PiksTextField
+import com.piks.android.ui.theme.PiksThemeColors
+
+@Composable
+fun AuthScreen(
+    initialServerUrl: String,
+    setupStatus: SetupStatusResponse?,
+    serverConnected: Boolean,
+    serverConnecting: Boolean,
+    serverError: String?,
+    authSubmitting: Boolean,
+    authError: String?,
+    onConnectServer: (String) -> Unit,
+    onLogin: (serverUrl: String, username: String, password: String) -> Unit,
+    onRegister: (serverUrl: String, username: String, displayName: String, password: String) -> Unit,
+    onToggleTheme: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    var serverUrl by remember(initialServerUrl) { mutableStateOf(initialServerUrl) }
+    var mode by remember { mutableStateOf("login") }
+    var username by remember { mutableStateOf("") }
+    var displayName by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var localError by remember { mutableStateOf<String?>(null) }
+
+    val needsSetup = setupStatus?.needsSetup == true
+    val allowRegistration = setupStatus?.allowRegistration == true
+    val effectiveMode = if (needsSetup) "register" else mode
+
+    LaunchedEffect(needsSetup) {
+        if (needsSetup) mode = "register"
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.canvas)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        c.accent.copy(alpha = if (c.isDark) 0.18f else 0.11f),
+                        Color.Transparent,
+                    ),
+                    radius = 900f,
+                ),
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        // Top-right theme toggle matching web AuthPage
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(16.dp)
+                .size(38.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(c.surface.copy(alpha = 0.85f))
+                .border(1.dp, c.border, RoundedCornerShape(6.dp))
+                .clickable(onClick = onToggleTheme),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (c.isDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                contentDescription = "Toggle theme",
+                tint = c.muted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 40.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Column(
+                modifier = Modifier.widthIn(max = 420.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                AnimatedPiksLogo(modifier = Modifier.size(66.dp), continuousPulse = authSubmitting)
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "piks",
+                    style = MaterialTheme.typography.displaySmall.copy(fontSize = 36.sp),
+                    color = c.ink,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = if (needsSetup) {
+                        "Create your administrator account to initialize your private vault."
+                    } else {
+                        "Sign in to access your private photo and video gallery."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.muted,
+                    textAlign = TextAlign.Center,
+                )
+
+                Spacer(Modifier.height(24.dp))
+
+                PiksSurfaceCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    padding = 20.dp,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        // Server URL connection row
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PiksTextField(
+                                value = serverUrl,
+                                onValueChange = { serverUrl = it },
+                                label = "Piks Server URL",
+                                placeholder = "https://photos.example.com or http://10.x.x.x:8080",
+                                enabled = !authSubmitting && !serverConnecting,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                if (serverConnected) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CheckCircle,
+                                            contentDescription = null,
+                                            tint = c.success,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = "Server reachable",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = c.success,
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Dns,
+                                            contentDescription = null,
+                                            tint = c.subtle,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = "Self-hosted endpoint",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = c.subtle,
+                                        )
+                                    }
+                                }
+
+                                PiksSecondaryButton(
+                                    text = if (serverConnecting) "Checking…" else "Check Server",
+                                    enabled = serverUrl.isNotBlank() && !serverConnecting,
+                                    onClick = { onConnectServer(serverUrl) },
+                                )
+                            }
+                            if (!serverError.isNullOrBlank()) {
+                                ErrorBanner(serverError)
+                            }
+                        }
+
+                        if (!needsSetup && allowRegistration) {
+                            PiksSegmentedBar(
+                                options = listOf("login" to "Sign in", "register" to "Create account"),
+                                selected = effectiveMode,
+                                onSelect = {
+                                    mode = it
+                                    localError = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        if (needsSetup) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(c.accentSoft)
+                                    .border(1.dp, c.accent.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Shield,
+                                    contentDescription = null,
+                                    tint = c.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "First-run setup: this account receives Administrator privileges.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.accentInk,
+                                )
+                            }
+                        }
+
+                        PiksTextField(
+                            value = username,
+                            onValueChange = { username = it },
+                            label = "Username",
+                            placeholder = "e.g. alex",
+                            enabled = !authSubmitting,
+                        )
+
+                        if (effectiveMode == "register") {
+                            PiksTextField(
+                                value = displayName,
+                                onValueChange = { displayName = it },
+                                label = "Display name (optional)",
+                                placeholder = "Alex Rivera",
+                                enabled = !authSubmitting,
+                            )
+                        }
+
+                        PiksTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = "Password",
+                            placeholder = "At least 8 characters",
+                            isPassword = true,
+                            enabled = !authSubmitting,
+                        )
+
+                        if (effectiveMode == "register") {
+                            PiksTextField(
+                                value = confirmPassword,
+                                onValueChange = { confirmPassword = it },
+                                label = "Confirm password",
+                                placeholder = "Repeat password",
+                                isPassword = true,
+                                enabled = !authSubmitting,
+                            )
+                        }
+
+                        val displayError = localError ?: authError
+                        if (!displayError.isNullOrBlank()) {
+                            ErrorBanner(displayError)
+                        }
+
+                        PiksPrimaryButton(
+                            text = when {
+                                authSubmitting -> "Please wait…"
+                                needsSetup -> "Create administrator account"
+                                effectiveMode == "register" -> "Create account"
+                                else -> "Sign in to piks"
+                            },
+                            loading = authSubmitting,
+                            enabled = serverUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                localError = null
+                                if (effectiveMode == "register") {
+                                    if (password.length < 8) {
+                                        localError = "Password must be at least 8 characters long"
+                                        return@PiksPrimaryButton
+                                    }
+                                    if (password != confirmPassword) {
+                                        localError = "Passwords do not match"
+                                        return@PiksPrimaryButton
+                                    }
+                                    onRegister(serverUrl, username.trim(), displayName.trim(), password)
+                                } else {
+                                    onLogin(serverUrl, username.trim(), password)
+                                }
+                            },
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(20.dp))
+
+                // Subtle trust strip matching web AuthPage
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TrustChip(Icons.Outlined.Shield, "Zero-Knowledge")
+                    TrustChip(Icons.Outlined.Storage, "Self-Hosted")
+                    TrustChip(Icons.Outlined.CloudUpload, "Auto-Backup")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorBanner(message: String) {
+    val c = PiksThemeColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(c.dangerSoft)
+            .border(1.dp, c.danger.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
+            .padding(10.dp),
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = c.danger,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun TrustChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+) {
+    val c = PiksThemeColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = c.subtle,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = c.subtle,
+        )
+    }
+}

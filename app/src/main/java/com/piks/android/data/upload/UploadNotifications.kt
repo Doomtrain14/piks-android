@@ -1,0 +1,157 @@
+package com.piks.android.data.upload
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.work.ForegroundInfo
+import com.piks.android.MainActivity
+
+object UploadNotifications {
+    const val CHANNEL_PROGRESS = "piks_upload_progress"
+    const val CHANNEL_ALERTS = "piks_upload_alerts"
+    const val NOTIFICATION_ID_PROGRESS = 4201
+    const val NOTIFICATION_ID_SUMMARY = 4202
+    const val NOTIFICATION_ID_VAULT_LOCKED = 4203
+
+    fun ensureChannels(context: Context) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val progressChannel = NotificationChannel(
+            CHANNEL_PROGRESS,
+            "Background Uploads",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Shows active progress while Piks uploads photos and videos in the background"
+            setShowBadge(false)
+        }
+
+        val alertsChannel = NotificationChannel(
+            CHANNEL_ALERTS,
+            "Backup Alerts",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Alerts for completed backups or encrypted uploads waiting for Vault unlock"
+        }
+
+        manager.createNotificationChannel(progressChannel)
+        manager.createNotificationChannel(alertsChannel)
+    }
+
+    fun buildForegroundInfo(
+        context: Context,
+        title: String,
+        subtitle: String,
+        progress: Int,
+        indeterminate: Boolean = false,
+    ): ForegroundInfo {
+        ensureChannels(context)
+        val openIntent = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_upload_queue", true)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notification: Notification = NotificationCompat.Builder(context, CHANNEL_PROGRESS)
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setProgress(100, progress.coerceIn(0, 100), indeterminate)
+            .setContentIntent(openIntent)
+            .build()
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(
+                NOTIFICATION_ID_PROGRESS,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } else {
+            ForegroundInfo(NOTIFICATION_ID_PROGRESS, notification)
+        }
+    }
+
+    fun notifySummary(context: Context, uploaded: Int, skippedDuplicates: Int, failed: Int) {
+        if (uploaded == 0 && failed == 0) return
+        ensureChannels(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val openIntent = PendingIntent.getActivity(
+            context,
+            1,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_upload_queue", true)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val title = when {
+            failed > 0 && uploaded > 0 -> "Backed up $uploaded, $failed failed"
+            failed > 0 -> "$failed upload${if (failed == 1) "" else "s"} failed"
+            else -> "Backed up $uploaded ${if (uploaded == 1) "item" else "items"} to Piks"
+        }
+        val subtitle = buildList {
+            if (uploaded > 0) add("$uploaded uploaded")
+            if (skippedDuplicates > 0) add("$skippedDuplicates duplicates skipped")
+            if (failed > 0) add("$failed failed — tap to retry")
+        }.joinToString(" · ")
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+            .setSmallIcon(
+                if (failed > 0) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_upload_done,
+            )
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .build()
+
+        try {
+            manager.notify(NOTIFICATION_ID_SUMMARY, notification)
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS not granted
+        }
+    }
+
+    fun notifyVaultLocked(context: Context) {
+        ensureChannels(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val openIntent = PendingIntent.getActivity(
+            context,
+            2,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_vault_unlock", true)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle("Encrypted backup paused")
+            .setContentText("Unlock your Piks Vault or enable background encrypted backup in Settings.")
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .build()
+
+        try {
+            manager.notify(NOTIFICATION_ID_VAULT_LOCKED, notification)
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS not granted
+        }
+    }
+}

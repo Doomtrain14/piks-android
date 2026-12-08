@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" fill="none" role="img" aria-label="Piks Android — Private. Fast. Simple.">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1280" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#21252B"/>
+      <stop offset="55%" stop-color="#282C34"/>
+      <stop offset="100%" stop-color="#1E222A"/>
+    </linearGradient>
+    <radialGradient id="glowBlue" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(260 180) rotate(20) scale(340 240)">
+      <stop offset="0%" stop-color="#448AFF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#448AFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowGreen" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1060 95) rotate(-15) scale(320 220)">
+      <stop offset="0%" stop-color="#34A853" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#34A853" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" x="0" y="0" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#ABB2BF" fill-opacity="0.14"/>
+    </pattern>
+  </defs>
+
+  <rect width="1280" height="360" rx="24" fill="url(#bg)"/>
+  <rect width="1280" height="360" rx="24" fill="url(#dots)"/>
+  <rect width="1280" height="360" rx="24" fill="url(#glowBlue)"/>
+  <rect width="1280" height="360" rx="24" fill="url(#glowGreen)"/>
+  <rect x="1" y="1" width="1278" height="358" rx="23" stroke="#ABB2BF" stroke-opacity="0.16" stroke-width="2"/>
+
+  <!-- Signature Piks 4-blade mark -->
+  <g transform="translate(132 94) scale(0.335)">
+    <rect x="40" y="40" width="276" height="136" rx="24" fill="#EA4335"/>
+    <rect x="336" y="40" width="136" height="276" rx="24" fill="#FBBC04"/>
+    <rect x="196" y="336" width="276" height="136" rx="24" fill="#34A853"/>
+    <rect x="40" y="196" width="136" height="276" rx="24" fill="#448AFF"/>
+  </g>
+
+  <!-- Wordmark & Tagline -->
+  <g transform="translate(362 0)">
+    <text x="0" y="168" fill="#DCDFE4" font-family="'Outfit', 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="88" font-weight="800" letter-spacing="-3">piks.</text>
+    <text x="4" y="218" fill="#ABB2BF" font-family="'Outfit', 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="27" font-weight="500" letter-spacing="0.6">Private. Fast. Simple.</text>
+
+    <!-- Platform Pill -->
+    <g transform="translate(2 246)">
+      <rect width="268" height="38" rx="19" fill="#34A853" fill-opacity="0.16" stroke="#34A853" stroke-opacity="0.42" stroke-width="1.5"/>
+      <circle cx="22" cy="19" r="5" fill="#98C379"/>
+      <text x="38" y="24" fill="#DCDFE4" font-family="'Outfit', 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="14" font-weight="600" letter-spacing="1.4">NATIVE ANDROID CLIENT</text>
+    </g>
+
+    <!-- Feature Pills -->
+    <g transform="translate(286 246)">
+      <rect width="176" height="38" rx="19" fill="#2C313A" stroke="#ABB2BF" stroke-opacity="0.2" stroke-width="1.2"/>
+      <text x="88" y="24" text-anchor="middle" fill="#ABB2BF" font-family="'Outfit', 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="600">Jetpack Compose</text>
+    </g>
+    <g transform="translate(476 246)">
+      <rect width="178" height="38" rx="19" fill="#2C313A" stroke="#ABB2BF" stroke-opacity="0.2" stroke-width="1.2"/>
+      <text x="89" y="24" text-anchor="middle" fill="#ABB2BF" font-family="'Outfit', 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="600">AES-256-GCM E2EE</text>
+    </g>
+    <g transform="translate(668 246)">
+      <rect width="188" height="38" rx="19" fill="#2C313A" stroke="#ABB2BF" stroke-opacity="0.2" stroke-width="1.2"/>
+      <text x="94" y="24" text-anchor="middle" fill="#ABB2BF" font-family="'Outfit', 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="600">Background Backup</text>
+    </g>
+  </g>
+</svg>
