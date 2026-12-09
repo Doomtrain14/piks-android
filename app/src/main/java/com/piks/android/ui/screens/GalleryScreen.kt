@@ -56,10 +56,12 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.AddToPhotos
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
@@ -68,6 +70,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhotoAlbum
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.RestoreFromTrash
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ViewComfy
@@ -77,8 +80,10 @@ import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -133,6 +138,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AlbumSummary
+import com.piks.android.data.api.EmptyTrashJobStatus
 import com.piks.android.data.api.MediaItem
 import com.piks.android.data.api.MemoryYearGroup
 import com.piks.android.data.prefs.GridAspect
@@ -151,8 +157,15 @@ import com.piks.android.ui.components.PiksTagEditorSection
 import com.piks.android.ui.theme.PiksThemeColors
 
 private sealed class TimelineRowItem {
-    data class DayHeader(val key: String, val label: String, val count: Int) : TimelineRowItem()
+    data class DayHeader(val key: String, val label: String, val count: Int, val itemIds: List<String>) : TimelineRowItem()
     data class MediaTile(val item: MediaItem, val flatIndex: Int) : TimelineRowItem()
+}
+
+private fun computeTrashDaysLeft(deletedAt: String?, retentionDays: Int): Int? {
+    if (deletedAt.isNullOrBlank()) return null
+    val deletedMs = runCatching { Instant.parse(deletedAt).toEpochMilli() }.getOrNull() ?: return null
+    val elapsedDays = ((System.currentTimeMillis() - deletedMs) / 86_400_000L).coerceAtLeast(0L).toInt()
+    return (retentionDays - elapsedDays).coerceAtLeast(0)
 }
 
 private data class TimelineMonthAnchor(
@@ -212,11 +225,17 @@ fun GalleryScreen(
     onClearSelection: () -> Unit,
     onBulkAction: (String) -> Unit,
     onBulkAddTag: (List<String>, String) -> Unit = { _, _ -> },
+    onBulkDownload: (List<String>) -> Unit = {},
+    onBulkShare: (List<String>) -> Unit = {},
     recentTags: List<String> = emptyList(),
     libraryTags: List<String> = emptyList(),
     onOpenAlbumPicker: (List<String>) -> Unit,
     onRemoveFromAlbum: (List<String>) -> Unit,
     onEmptyTrash: () -> Unit,
+    emptyTrashJob: EmptyTrashJobStatus? = null,
+    trashTotalCount: Int = 0,
+    trashSizeBytes: Long = 0L,
+    trashRetentionDays: Int = 30,
     onOpenVaultUnlock: () -> Unit,
     onOpenUpload: () -> Unit,
 ) {
@@ -288,6 +307,7 @@ fun GalleryScreen(
                 key = "day-$date",
                 label = FormatUtils.formatDayHeader(date),
                 count = entries.size,
+                itemIds = entries.map { it.value.id },
             )
             for ((idx, media) in entries) {
                 out += TimelineRowItem.MediaTile(media, idx)
@@ -381,7 +401,7 @@ fun GalleryScreen(
                     start = tileGap,
                     end = tileGap,
                     top = 8.dp,
-                    bottom = if (selectedIds.isNotEmpty()) 96.dp else 20.dp,
+                    bottom = if (selectedIds.isNotEmpty()) 144.dp else 20.dp,
                 ),
                 horizontalArrangement = Arrangement.spacedBy(tileGap),
                 verticalArrangement = Arrangement.spacedBy(tileGap),
@@ -534,39 +554,99 @@ fun GalleryScreen(
                     }
                 }
 
-                // Trash header with Empty Trash button
+                // Trash header with count/size summary, Empty button, and live inline progress bar
                 if (section == NavSection.TRASH) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "trash-banner") {
-                        Row(
+                        val isEmptying = emptyTrashJob?.isRunning == true
+                        val shownTrashCount = if (trashTotalCount > 0) trashTotalCount else totalCount
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(c.surface)
-                                .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                                .border(
+                                    1.dp,
+                                    if (isEmptying) c.danger.copy(alpha = 0.35f) else c.border,
+                                    RoundedCornerShape(8.dp),
+                                )
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Trash",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = c.ink,
-                                )
-                                Text(
-                                    text = "Auto-deleted after retention period",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = c.muted,
-                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Trash",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = c.ink,
+                                    )
+                                    Text(
+                                        text = if (shownTrashCount > 0) {
+                                            buildString {
+                                                append("$shownTrashCount ${if (shownTrashCount == 1) "item" else "items"}")
+                                                if (trashSizeBytes > 0L) {
+                                                    append(" · ${FormatUtils.formatBytes(trashSizeBytes)}")
+                                                }
+                                                append(" · Auto-deleted after ${trashRetentionDays}d")
+                                            }
+                                        } else {
+                                            "Auto-deleted after $trashRetentionDays days"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = c.muted,
+                                    )
+                                }
+                                if (items.isNotEmpty() || isEmptying) {
+                                    Spacer(Modifier.width(8.dp))
+                                    PiksPrimaryButton(
+                                        text = if (isEmptying && emptyTrashJob != null) {
+                                            "Emptying ${emptyTrashJob.doneCount}/${emptyTrashJob.total}"
+                                        } else {
+                                            "Empty"
+                                        },
+                                        danger = true,
+                                        enabled = !isEmptying,
+                                        onClick = { showEmptyTrashConfirm = true },
+                                    )
+                                }
                             }
-                            if (items.isNotEmpty()) {
-                                Spacer(Modifier.width(8.dp))
-                                PiksPrimaryButton(
-                                    text = "Empty",
-                                    danger = true,
-                                    onClick = { showEmptyTrashConfirm = true },
-                                )
+                            if (isEmptying && emptyTrashJob != null) {
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = emptyTrashJob.currentItemName ?: "Deleting from storage…",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.muted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "${emptyTrashJob.doneCount} / ${emptyTrashJob.total} (${emptyTrashJob.progressPct}%)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.danger,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { (emptyTrashJob.progressPct / 100f).coerceIn(0.04f, 1f) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(3.dp)),
+                                        color = c.danger,
+                                        trackColor = c.border,
+                                    )
+                                }
                             }
                         }
                     }
@@ -829,18 +909,85 @@ fun GalleryScreen(
                     )
                     when (row) {
                         is TimelineRowItem.DayHeader -> {
-                            Text(
-                                text = row.label,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = c.ink,
-                                fontWeight = FontWeight.SemiBold,
+                            val allDaySelected = row.itemIds.isNotEmpty() && row.itemIds.all { it in selectedIds }
+                            Row(
                                 modifier = itemAnimModifier
                                     .fillMaxWidth()
                                     .padding(top = 18.dp, bottom = 6.dp, start = 8.dp, end = 8.dp),
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = row.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = c.ink,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = row.count.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.subtle,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(c.surfaceSubtle)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                allDaySelected -> c.accent
+                                                selectionMode -> c.surfaceSubtle
+                                                else -> Color.Transparent
+                                            },
+                                        )
+                                        .border(
+                                            width = 1.5.dp,
+                                            color = when {
+                                                allDaySelected -> c.accent
+                                                selectionMode -> c.borderStrong
+                                                else -> c.border
+                                            },
+                                            shape = CircleShape,
+                                        )
+                                        .clickable {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            val next = if (allDaySelected) {
+                                                selectedIds - row.itemIds.toSet()
+                                            } else {
+                                                selectedIds + row.itemIds
+                                            }
+                                            onSetSelectedIds(next)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = if (allDaySelected) "Deselect day" else "Select all in day",
+                                        tint = if (allDaySelected) Color.White else c.subtle.copy(alpha = if (selectionMode) 0.7f else 0.45f),
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
                         }
                         is TimelineRowItem.MediaTile -> {
                             val selected = selectionMode && row.item.id in selectedIds
+                            val trashDaysLeft = if (section == NavSection.TRASH) {
+                                computeTrashDaysLeft(row.item.deletedAt, trashRetentionDays)
+                            } else {
+                                null
+                            }
                             MediaGridTile(
                                 item = row.item,
                                 vaultUnlocked = vaultUnlocked,
@@ -851,6 +998,7 @@ fun GalleryScreen(
                                 tileAspect = tileAspect,
                                 gridColumns = gridDensity.columns,
                                 targetTilePx = targetTilePx,
+                                trashDaysLeft = trashDaysLeft,
                                 placeholderPainter = sharedPlaceholder,
                                 imageLoader = imageLoader,
                                 modifier = itemAnimModifier,
@@ -903,7 +1051,7 @@ fun GalleryScreen(
             modifier = Modifier.align(Alignment.CenterEnd),
         )
 
-        // Floating multi-select bulk action bar with smooth slide/fade
+        // Floating multi-select bulk action bar (spacious 2-row dock with prominent Delete button)
         AnimatedVisibility(
             visible = selectedIds.isNotEmpty(),
             enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(160)),
@@ -915,96 +1063,233 @@ fun GalleryScreen(
         ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = c.surfaceRaised,
                 border = androidx.compose.foundation.BorderStroke(1.dp, c.borderStrong),
-                shadowElevation = 8.dp,
+                shadowElevation = 10.dp,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onClearSelection) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Clear selection", tint = c.muted)
+                if (section == NavSection.TRASH) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                IconButton(
+                                    onClick = onClearSelection,
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Close, contentDescription = "Clear selection", tint = c.muted)
+                                }
+                                Text(
+                                    text = "${selectedIds.size} selected",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = c.ink,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
-                        Text(
-                            text = "${selectedIds.size} selected",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = c.ink,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(c.successSoft)
+                                    .border(1.dp, c.success.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        onBulkAction("restore")
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.RestoreFromTrash,
+                                    contentDescription = "Restore",
+                                    tint = c.success,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Restore",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = c.success,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(c.danger)
+                                    .clickable {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        showBulkPermanentConfirm = true
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DeleteForever,
+                                    contentDescription = "Delete forever",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Delete forever",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (section == NavSection.TRASH) {
-                            IconButton(
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    onBulkAction("restore")
-                                },
+                } else {
+                    val selectedMedia = remember(items, selectedIds) {
+                        items.filter { it.id in selectedIds }
+                    }
+                    val allSelectedFav = selectedMedia.isNotEmpty() && selectedMedia.all { it.isFavorite }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // Top row: selection count + large, unmistakable Delete pill button
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 6.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Icon(Icons.Outlined.RestoreFromTrash, contentDescription = "Restore", tint = c.success)
+                                IconButton(
+                                    onClick = onClearSelection,
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Close, contentDescription = "Clear selection", tint = c.muted)
+                                }
+                                Text(
+                                    text = "${selectedIds.size} selected",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = c.ink,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
-                            IconButton(
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    showBulkPermanentConfirm = true
-                                },
+
+                            Row(
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(c.dangerSoft)
+                                    .border(1.dp, c.danger.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        onBulkAction("trash")
+                                    }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Icon(Icons.Outlined.DeleteForever, contentDescription = "Delete forever", tint = c.danger)
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Delete selected",
+                                    tint = c.danger,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                                Text(
+                                    text = "Delete",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = c.danger,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
-                        } else {
-                            val selectedMedia = remember(items, selectedIds) {
-                                items.filter { it.id in selectedIds }
-                            }
-                            val allSelectedFav = selectedMedia.isNotEmpty() && selectedMedia.all { it.isFavorite }
-                            IconButton(
+                        }
+
+                        HorizontalDivider(color = c.border, thickness = 1.dp)
+
+                        // Bottom row: evenly distributed secondary actions with generous tap targets
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BulkDockActionItem(
+                                icon = if (allSelectedFav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                label = if (allSelectedFav) "Unfav" else "Favorite",
+                                tint = if (allSelectedFav) Color(0xFFFF4D6D) else c.ink,
+                                modifier = Modifier.weight(1f),
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     onBulkAction(if (allSelectedFav) "unfavorite" else "favorite")
                                 },
-                            ) {
-                                Icon(
-                                    imageVector = if (allSelectedFav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = if (allSelectedFav) "Unfavorite" else "Favorite",
-                                    tint = if (allSelectedFav) Color(0xFFFF4D6D) else c.ink,
-                                )
-                            }
-                            IconButton(
+                            )
+                            BulkDockActionItem(
+                                icon = Icons.Outlined.LocalOffer,
+                                label = "Tag",
+                                tint = c.ink,
+                                modifier = Modifier.weight(1f),
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     showBulkTagSheet = true
                                 },
-                            ) {
-                                Icon(Icons.Outlined.LocalOffer, contentDescription = "Add tag", tint = c.ink)
-                            }
-                            IconButton(
+                            )
+                            BulkDockActionItem(
+                                icon = Icons.Outlined.AddToPhotos,
+                                label = "Album",
+                                tint = c.ink,
+                                modifier = Modifier.weight(1f),
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                     onOpenAlbumPicker(selectedIds.toList())
                                 },
-                            ) {
-                                Icon(Icons.Outlined.AddToPhotos, contentDescription = "Add to album", tint = c.ink)
-                            }
+                            )
+                            BulkDockActionItem(
+                                icon = Icons.Outlined.Download,
+                                label = "Save",
+                                tint = c.ink,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    onBulkDownload(selectedIds.toList())
+                                },
+                            )
+                            BulkDockActionItem(
+                                icon = Icons.Outlined.Share,
+                                label = "Share",
+                                tint = c.ink,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    onBulkShare(selectedIds.toList())
+                                },
+                            )
                             if (album != null) {
-                                IconButton(
+                                BulkDockActionItem(
+                                    icon = Icons.Outlined.Close,
+                                    label = "Remove",
+                                    tint = c.warning,
+                                    modifier = Modifier.weight(1f),
                                     onClick = {
                                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                         onRemoveFromAlbum(selectedIds.toList())
                                     },
-                                ) {
-                                    Icon(Icons.Outlined.Close, contentDescription = "Remove from album", tint = c.warning)
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    onBulkAction("trash")
-                                },
-                            ) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Move to Trash", tint = c.danger)
+                                )
                             }
                         }
                     }
@@ -1380,9 +1665,16 @@ fun GalleryScreen(
     }
 
     if (showEmptyTrashConfirm) {
+        val shownCount = if (trashTotalCount > 0) trashTotalCount else totalCount
+        val summary = if (shownCount > 0) {
+            "$shownCount ${if (shownCount == 1) "item" else "items"}" +
+                if (trashSizeBytes > 0L) " (${FormatUtils.formatBytes(trashSizeBytes)})" else ""
+        } else {
+            "all trashed photos and videos"
+        }
         PiksConfirmDialog(
             title = "Empty Trash?",
-            description = "All trashed photos and videos will be permanently removed from storage.",
+            description = "Permanently remove $summary from storage? This cannot be undone.",
             confirmLabel = "Empty Trash",
             danger = true,
             onConfirm = {
@@ -1404,6 +1696,39 @@ fun GalleryScreen(
                 onBulkAction("delete_permanent")
             },
             onDismiss = { showBulkPermanentConfirm = false },
+        )
+    }
+}
+
+@Composable
+private fun BulkDockActionItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = c.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1626,6 +1951,7 @@ private fun MediaGridTile(
     tileAspect: Float,
     gridColumns: Int,
     targetTilePx: Int,
+    trashDaysLeft: Int? = null,
     placeholderPainter: ColorPainter,
     imageLoader: ImageLoader,
     modifier: Modifier = Modifier,
@@ -1798,6 +2124,28 @@ private fun MediaGridTile(
                         )
                     }
                 }
+            }
+        }
+
+        // Trash retention countdown pill (hidden when locked)
+        if (!isLocked && trashDaysLeft != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 5.dp, bottom = 5.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(
+                        if (trashDaysLeft <= 3) c.danger.copy(alpha = 0.88f) else Color.Black.copy(alpha = 0.6f),
+                    )
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = if (trashDaysLeft <= 0) "<1d left" else "${trashDaysLeft}d left",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 11.sp),
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
             }
         }
 

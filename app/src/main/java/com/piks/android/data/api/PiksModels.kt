@@ -25,6 +25,9 @@ data class UserProfile(
     val hasVault: Boolean = false,
     val isDisabled: Boolean = false,
     val createdAt: String = "",
+    val trashCount: Int = 0,
+    val trashSizeBytes: Long = 0L,
+    val trashRetentionDays: Int = 30,
 ) {
     val isAdmin: Boolean get() = role == "admin"
 }
@@ -321,6 +324,33 @@ data class BulkActionResponse(val ok: Boolean, val affected: Int)
 
 @Serializable
 data class EmptyTrashResponse(val ok: Boolean, val deleted: Int)
+
+@Immutable
+@Serializable
+data class EmptyTrashJobStatus(
+    val jobId: String,
+    val status: String, // "running" | "completed" | "failed"
+    val total: Int = 0,
+    val deleted: Int = 0,
+    val failed: Int = 0,
+    val totalBytes: Long = 0L,
+    val freedBytes: Long = 0L,
+    val currentItemName: String? = null,
+    val error: String? = null,
+    val startedAt: String = "",
+    val completedAt: String? = null,
+) {
+    val isRunning: Boolean get() = status == "running"
+    val doneCount: Int get() = deleted + failed
+    val progressPct: Int
+        get() = if (total > 0) ((doneCount * 100) / total).coerceIn(0, 100) else 100
+}
+
+@Serializable
+data class StartEmptyTrashResponse(val ok: Boolean = true, val job: EmptyTrashJobStatus)
+
+@Serializable
+data class EmptyTrashStatusResponse(val job: EmptyTrashJobStatus? = null)
 
 @Serializable
 data class AdminUsersResponse(val users: List<AdminUserSummary>)

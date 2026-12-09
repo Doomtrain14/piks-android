@@ -24,7 +24,9 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -56,6 +58,7 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AlbumSummary
+import com.piks.android.data.prefs.AlbumSortMode
 import com.piks.android.media.PiksAlbumCoverRequest
 import com.piks.android.ui.components.EmptyStateArtwork
 import com.piks.android.ui.components.EmptyStateKind
@@ -67,6 +70,8 @@ import com.piks.android.ui.theme.PiksThemeColors
 @Composable
 fun AlbumsScreen(
     albums: List<AlbumSummary>,
+    sortMode: AlbumSortMode = AlbumSortMode.RECENT,
+    onSortModeChange: (AlbumSortMode) -> Unit = {},
     vaultStatus: VaultStatus,
     imageLoader: ImageLoader,
     onOpenAlbum: (String) -> Unit,
@@ -78,7 +83,18 @@ fun AlbumsScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     var deletingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
     val vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED
+
+    val sortedAlbums = remember(albums, sortMode) {
+        when (sortMode) {
+            AlbumSortMode.NAME_ASC -> albums.sortedBy { it.name.lowercase() }
+            AlbumSortMode.MOST_ITEMS -> albums.sortedWith(
+                compareByDescending<AlbumSummary> { it.itemCount }.thenBy { it.name.lowercase() },
+            )
+            AlbumSortMode.RECENT -> albums.sortedByDescending { it.updatedAt.ifBlank { it.createdAt } }
+        }
+    }
 
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
@@ -95,7 +111,7 @@ fun AlbumsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("Albums", style = MaterialTheme.typography.headlineSmall, color = c.ink)
                     Text(
                         "${albums.size} ${if (albums.size == 1) "album" else "albums"}",
@@ -103,10 +119,70 @@ fun AlbumsScreen(
                         color = c.muted,
                     )
                 }
-                PiksPrimaryButton(
-                    text = "New Album",
-                    onClick = { showCreateDialog = true },
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (albums.size > 1) {
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.surfaceSubtle)
+                                    .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                                    .clickable { sortMenuExpanded = true }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Sort,
+                                    contentDescription = "Sort albums",
+                                    tint = c.muted,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = when (sortMode) {
+                                        AlbumSortMode.RECENT -> "Recent"
+                                        AlbumSortMode.NAME_ASC -> "A–Z"
+                                        AlbumSortMode.MOST_ITEMS -> "Items"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.ink,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false },
+                            ) {
+                                AlbumSortMode.entries.forEach { mode ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = mode.label,
+                                                fontWeight = if (mode == sortMode) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (mode == sortMode) c.accent else c.ink,
+                                            )
+                                        },
+                                        trailingIcon = if (mode == sortMode) {
+                                            { Icon(Icons.Outlined.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp)) }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = {
+                                            sortMenuExpanded = false
+                                            onSortModeChange(mode)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    PiksPrimaryButton(
+                        text = "New Album",
+                        onClick = { showCreateDialog = true },
+                    )
+                }
             }
         }
 
@@ -129,7 +205,7 @@ fun AlbumsScreen(
                 }
             }
         } else {
-            items(albums, key = { it.id }) { album ->
+            items(sortedAlbums, key = { it.id }) { album ->
                 var menuExpanded by remember { mutableStateOf(false) }
                 Column(
                     modifier = Modifier

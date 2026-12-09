@@ -3,7 +3,11 @@ package com.piks.android.media
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 data class MediaCacheStats(
@@ -18,10 +22,10 @@ data class MediaCacheStats(
  *
  * - Lock-free concurrent reads (writes commit via atomic temp-file rename) so 20+ grid
  *   thumbnails decode in parallel with zero lock contention during fast scrolling.
- * - Tracks approximate total bytes in an AtomicLong and only sweeps/trims when usage
- *   exceeds the budget by 8%, avoiding expensive directory scans on every thumbnail write.
+ * - Supports non-blocking `putAsync(...)` backed by a write-behind RAM map so flash I/O
+ *   never stalls Coil thumbnails, Lightbox HD photo display, or ExoPlayer video reads.
  * - Isolates decrypted vault files in `vault/` so locking the Vault or signing out
- *   immediately wipes decrypted media from disk.
+ *   immediately wipes decrypted media from disk and pending RAM writes.
  */
 class PiksMediaCache(
     private val rootDir: File,
@@ -33,14 +37,29 @@ class PiksMediaCache(
     private val approxTotalBytes = AtomicLong(0L)
     private val sizeInitialized = AtomicBoolean(false)
     private val accessTimes = ConcurrentHashMap<String, Long>()
+    private val pendingWrites = ConcurrentHashMap<String, ByteArray>()
+    private val vaultClearGeneration = AtomicLong(0L)
+
+    private val asyncWriter: ExecutorService = Executors.newFixedThreadPool(
+        2,
+        object : ThreadFactory {
+            private val idx = AtomicInteger(1)
+            override fun newThread(r: Runnable): Thread = Thread(r, "piks-cache-io-${idx.getAndIncrement()}").apply {
+                isDaemon = true
+            }
+        },
+    )
 
     init {
         standardDir.mkdirs()
         vaultDir.mkdirs()
     }
 
+    private fun pendingKey(key: String, vault: Boolean): String = "${if (vault) "v" else "s"}:$key"
+
     fun contains(key: String, vault: Boolean): Boolean {
         if (maxBytesProvider() <= 0L) return false
+        if (pendingWrites.containsKey(pendingKey(key, vault))) return true
         val file = fileFor(key, vault)
         return file.exists() && file.isFile && file.length() > 0L
     }
@@ -59,6 +78,7 @@ class PiksMediaCache(
 
     fun get(key: String, vault: Boolean): ByteArray? {
         if (maxBytesProvider() <= 0L) return null
+        pendingWrites[pendingKey(key, vault)]?.let { return it }
         val file = fileFor(key, vault)
         if (!file.exists() || !file.isFile) return null
         return try {
@@ -68,6 +88,34 @@ class PiksMediaCache(
             bytes
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * Non-blocking write-behind cache insert: immediately makes `bytes` visible to `get()`
+     * and `contains()` while persisting to disk on a background I/O thread.
+     */
+    fun putAsync(key: String, bytes: ByteArray, vault: Boolean) {
+        val maxBytes = maxBytesProvider()
+        if (maxBytes <= 0L || bytes.size.toLong() > maxBytes) return
+        val pKey = pendingKey(key, vault)
+        val gen = vaultClearGeneration.get()
+        // Copy vault bytes so caller can zero its own RAM buffer without racing background flash flush
+        val safeBytes = if (vault) bytes.copyOf() else bytes
+        pendingWrites[pKey] = safeBytes
+        try {
+            asyncWriter.execute {
+                try {
+                    if (vault && vaultClearGeneration.get() != gen) return@execute
+                    put(key, safeBytes, vault)
+                } finally {
+                    pendingWrites.remove(pKey, safeBytes)
+                    if (vault) safeBytes.fill(0)
+                }
+            }
+        } catch (_: Exception) {
+            pendingWrites.remove(pKey, safeBytes)
+            if (vault) safeBytes.fill(0)
         }
     }
 
@@ -118,6 +166,14 @@ class PiksMediaCache(
     }
 
     fun clearVaultCache() = synchronized(writeLock) {
+        vaultClearGeneration.incrementAndGet()
+        val it = pendingWrites.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            if (entry.key.startsWith("v:")) {
+                it.remove()
+            }
+        }
         deleteDirContents(vaultDir)
         recomputeApproxSizeLocked()
     }
@@ -160,6 +216,8 @@ class PiksMediaCache(
     }
 
     private fun clearAllLocked() {
+        vaultClearGeneration.incrementAndGet()
+        pendingWrites.clear()
         deleteDirContents(standardDir)
         deleteDirContents(vaultDir)
         accessTimes.clear()

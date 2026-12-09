@@ -1,9 +1,11 @@
 package com.piks.android
 
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,7 +31,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.zIndex
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
@@ -54,6 +59,7 @@ import com.piks.android.ui.components.AnimatedPiksLogo
 import com.piks.android.ui.components.NavSection
 import com.piks.android.ui.components.PiksAppShell
 import com.piks.android.ui.components.PiksPasswordConfirmDialog
+import com.piks.android.ui.components.PiksToastBanner
 import com.piks.android.ui.screens.AdminScreen
 import com.piks.android.ui.screens.AlbumPickerDialog
 import com.piks.android.ui.screens.AlbumsScreen
@@ -160,6 +166,8 @@ private fun PiksRootApp(
     val themeMode by viewModel.themeMode.collectAsState()
     val mapTheme by viewModel.mapTheme.collectAsState()
     val recentTags by viewModel.recentTags.collectAsState()
+    val recentSearches by viewModel.recentSearches.collectAsState()
+    val albumSortMode by viewModel.albumSortMode.collectAsState()
     val accentColorHex by viewModel.accentColorHex.collectAsState()
     val gridDensity by viewModel.gridDensity.collectAsState()
     val roundedGridCorners by viewModel.roundedGridCorners.collectAsState()
@@ -171,7 +179,9 @@ private fun PiksRootApp(
     val appLockSettings by viewModel.appLockSettings.collectAsState()
     val isAppLocked by viewModel.isAppLocked.collectAsState()
     val vaultStatus by viewModel.vaultStatus.collectAsState()
+    val vaultAutoLockDeadlineMs by viewModel.vaultAutoLockDeadlineMs.collectAsState()
     val bgKeyPersisted by viewModel.backgroundKeyPersisted.collectAsState()
+    val context = LocalContext.current
     val metaVersion by viewModel.metaVersion.collectAsState()
     val placeNameVersion by viewModel.container.placeNameResolver.version.collectAsState()
     val uploadQueue by viewModel.uploadQueue.collectAsState()
@@ -433,10 +443,26 @@ private fun PiksRootApp(
             imageLoader = viewModel.container.imageLoader,
             section = state.section,
             albumCount = state.albums.size,
+            trashCount = user.trashCount,
             vaultStatus = vaultStatus,
+            vaultAutoLockDeadlineMs = vaultAutoLockDeadlineMs,
             pendingUploadCount = pendingUploadCount,
             activeUploadStatus = activeUploadStatus,
+            activeEmptyTrash = state.emptyTrashJob,
+            activeBulkTransfer = state.bulkTransferProgress,
+            offlineBannerState = when {
+                !state.isOnline -> "offline"
+                state.serverUnreachable -> "unreachable"
+                else -> "online"
+            },
+            onRetryConnection = viewModel::retryConnection,
             searchQuery = state.searchQuery,
+            recentSearches = recentSearches,
+            topTags = libraryTags,
+            onSelectRecentSearch = viewModel::recordRecentSearch,
+            onRemoveRecentSearch = viewModel::removeRecentSearch,
+            onClearRecentSearches = viewModel::clearRecentSearches,
+            onQuickSearchFilter = viewModel::applyQuickSearchFilter,
             showBottomBar = state.lightboxIndex == null && state.editingMedia == null,
             onSearchChange = viewModel::setSearchQuery,
             onNavigate = viewModel::navigate,
@@ -534,11 +560,50 @@ private fun PiksRootApp(
                             onClearSelection = viewModel::clearSelection,
                             onBulkAction = viewModel::runBulkAction,
                             onBulkAddTag = viewModel::bulkAddTag,
+                            onBulkDownload = viewModel::bulkDownloadItems,
+                            onBulkShare = { ids ->
+                                viewModel.bulkShareItems(ids) { prepared ->
+                                    if (prepared.size == 1) {
+                                        val p = prepared.first()
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = p.mimeType
+                                            putExtra(Intent.EXTRA_STREAM, p.uri)
+                                            putExtra(Intent.EXTRA_TITLE, p.filename)
+                                            clipData = ClipData.newUri(context.contentResolver, p.filename, p.uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Share ${p.filename}"))
+                                    } else if (prepared.size > 1) {
+                                        val allImages = prepared.all { it.mimeType.startsWith("image/") }
+                                        val allVideos = prepared.all { it.mimeType.startsWith("video/") }
+                                        val uris = ArrayList(prepared.map { it.uri })
+                                        val clip = ClipData.newUri(context.contentResolver, "Piks", uris.first())
+                                        for (idx in 1 until uris.size) {
+                                            clip.addItem(ClipData.Item(uris[idx]))
+                                        }
+                                        val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                            type = when {
+                                                allImages -> "image/*"
+                                                allVideos -> "video/*"
+                                                else -> "*/*"
+                                            }
+                                            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                                            clipData = clip
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Share ${prepared.size} items"))
+                                    }
+                                }
+                            },
                             recentTags = recentTags,
                             libraryTags = libraryTags,
                             onOpenAlbumPicker = viewModel::openAlbumPicker,
                             onRemoveFromAlbum = viewModel::removeFromCurrentAlbum,
                             onEmptyTrash = viewModel::emptyTrash,
+                            emptyTrashJob = state.emptyTrashJob,
+                            trashTotalCount = user.trashCount,
+                            trashSizeBytes = user.trashSizeBytes,
+                            trashRetentionDays = user.trashRetentionDays,
                             onOpenVaultUnlock = viewModel::openVaultUnlock,
                             onOpenUpload = viewModel::openUploadSheet,
                         )
@@ -547,6 +612,8 @@ private fun PiksRootApp(
                     targetSection == NavSection.ALBUMS -> {
                         AlbumsScreen(
                             albums = state.albums,
+                            sortMode = albumSortMode,
+                            onSortModeChange = viewModel::setAlbumSortMode,
                             vaultStatus = vaultStatus,
                             imageLoader = viewModel.container.imageLoader,
                             onOpenAlbum = viewModel::openAlbum,
@@ -732,6 +799,22 @@ private fun PiksRootApp(
                 onClose = viewModel::closePhotoEditor,
             )
         }
+
+        // Global floating toast banner with live 5s Undo countdown (works over both gallery & Lightbox)
+        val toastBottomPad = when {
+            state.lightboxIndex != null || state.editingMedia != null -> 20.dp
+            state.selectedIds.isNotEmpty() -> 182.dp
+            else -> 76.dp
+        }
+        PiksToastBanner(
+            toast = state.activeToast,
+            onDismiss = viewModel::dismissToast,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = toastBottomPad)
+                .zIndex(30f),
+        )
     }
 
     // Upload Queue & Manual Picker Bottom Sheet

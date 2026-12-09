@@ -1,12 +1,22 @@
 package com.piks.android.data
 
+import com.piks.android.crypto.Piks1Format
+import com.piks.android.crypto.PiksCryptoEngine
 import com.piks.android.crypto.PinHasher
+import com.piks.android.data.api.PiksApiClient
 import com.piks.android.data.prefs.SettingsStore
+import com.piks.android.media.PiksEncryptedDataSource
 import com.piks.android.media.PiksMediaCache
 import com.piks.android.ui.theme.PIKS_ACCENT_PRESETS
 import com.piks.android.ui.theme.PiksDarkTokens
 import com.piks.android.ui.theme.PiksLightTokens
 import com.piks.android.ui.theme.applyAccentToTokens
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,6 +26,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.util.concurrent.atomic.AtomicInteger
 
 class MediaCacheAndAppLockTest {
 
@@ -106,5 +117,88 @@ class MediaCacheAndAppLockTest {
         assertEquals(0.12f, lightEmerald.accentSoft.alpha, 0.005f)
         // Dark mode mixes toward white (brighter ink), light mode mixes toward black (darker ink)
         assertTrue(darkEmerald.accentInk.green > lightEmerald.accentInk.green)
+    }
+
+    @Test
+    fun putAsyncIsImmediatelyReadableSafeAgainstCallerZeroingAndClearsOnVaultLock() {
+        val cache = PiksMediaCache(tempFolder.newFolder("cache_async")) { 1_000_000L }
+        val secret = byteArrayOf(10, 20, 30, 40, 50)
+        val expected = secret.copyOf()
+
+        cache.putAsync("v_item", secret, vault = true)
+        // Caller immediately zeros its RAM buffer — async disk writer must still persist intact bytes
+        secret.fill(0)
+
+        assertTrue(cache.contains("v_item", vault = true))
+        assertArrayEquals(expected, cache.get("v_item", vault = true))
+
+        // Wait briefly for background disk flush and re-verify
+        Thread.sleep(120)
+        assertArrayEquals(expected, cache.get("v_item", vault = true))
+
+        cache.clearVaultCache()
+        assertFalse(cache.contains("v_item", vault = true))
+        assertNull(cache.get("v_item", vault = true))
+    }
+
+    @Test
+    fun encryptedVideoSessionCoalescesHeaderAndChunk0IntoSingleRequestAndReadsAcrossChunks() {
+        val fileKey = PiksCryptoEngine.randomBytes(32)
+        val chunkSize = 4096
+        val plaintext = ByteArray(chunkSize * 5 + 512) { ((it * 17 + 3) and 0xFF).toByte() }
+        val encrypted = PiksCryptoEngine.encryptBufferPiks1(plaintext, fileKey, chunkSize)
+
+        val requestCount = AtomicInteger(0)
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requestCount.incrementAndGet()
+                val range = request.getHeader("Range") ?: return MockResponse().setResponseCode(400)
+                val match = Regex("bytes=(\\d+)-(\\d+)").find(range)
+                    ?: return MockResponse().setResponseCode(400)
+                val start = match.groupValues[1].toInt()
+                val end = minOf(match.groupValues[2].toInt(), encrypted.size - 1)
+                val slice = encrypted.copyOfRange(start, end + 1)
+                return MockResponse()
+                    .setResponseCode(206)
+                    .addHeader("Content-Range", "bytes $start-$end/${encrypted.size}")
+                    .setBody(Buffer().write(slice))
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val api = PiksApiClient(OkHttpClient()) { baseUrl }
+            val cache = PiksMediaCache(tempFolder.newFolder("video_cache")) { 5_000_000L }
+            val session = PiksEncryptedDataSource.EncryptedVideoSession(
+                api = api,
+                mediaId = "vid_1",
+                mediaUrl = "$baseUrl/api/media/vid_1/blob",
+                fileKey = fileKey,
+                cache = cache,
+                encryptedSizeBytes = encrypted.size.toLong(),
+            )
+            try {
+                val hdr = session.ensureHeaderLoaded()
+                assertEquals(plaintext.size.toLong(), hdr.plaintextSize)
+                assertEquals("Header + chunk 0 probe should use 1 RTT", 1, requestCount.get())
+
+                // Reading chunk 0 must hit RAM immediately without issuing another request for chunk 0
+                val chunk0 = session.getChunk(hdr, 0)
+                assertArrayEquals(plaintext.copyOfRange(0, chunkSize), chunk0)
+
+                // Read remaining chunks (validating read-ahead + sequential correctness)
+                for (c in 1..5) {
+                    val expectedStart = c * chunkSize
+                    val expectedEnd = minOf(expectedStart + chunkSize, plaintext.size)
+                    val actual = session.getChunk(hdr, c)
+                    assertArrayEquals(plaintext.copyOfRange(expectedStart, expectedEnd), actual)
+                }
+            } finally {
+                session.release()
+            }
+        } finally {
+            server.shutdown()
+        }
     }
 }

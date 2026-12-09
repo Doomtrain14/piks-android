@@ -51,13 +51,17 @@ data class PiksAlbumCoverRequest(
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
-private val decryptDispatcher = Dispatchers.Default.limitedParallelism(3)
+private val decryptDispatcher = Dispatchers.Default.limitedParallelism(
+    Runtime.getRuntime().availableProcessors().coerceIn(3, 6),
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
-private val coilFetchDispatcher = Dispatchers.IO.limitedParallelism(6)
+private val coilFetchDispatcher = Dispatchers.IO.limitedParallelism(8)
 
 @OptIn(ExperimentalCoroutinesApi::class)
-private val coilDecodeDispatcher = Dispatchers.Default.limitedParallelism(3)
+private val coilDecodeDispatcher = Dispatchers.Default.limitedParallelism(
+    Runtime.getRuntime().availableProcessors().coerceIn(3, 6),
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 private val videoThumbRepairDispatcher = Dispatchers.IO.limitedParallelism(2)
@@ -184,7 +188,7 @@ class PiksImageFetcherFactory(
                 )
             }
             val bytes = api.fetchBytes(url)
-            withContext(Dispatchers.IO) { mediaCache.put(diskKey, bytes, vault = false) }
+            mediaCache.putAsync(diskKey, bytes, vault = false)
             return@Fetcher toSourceResult(bytes, if (useThumb) "image/webp" else item.mimeType, DataSource.NETWORK)
         }
 
@@ -229,7 +233,7 @@ class PiksImageFetcherFactory(
         if (useThumb) {
             vaultManager.putCachedDecryptedThumb(item.id, decrypted)
         }
-        withContext(Dispatchers.IO) { mediaCache.put(diskKey, decrypted, vault = true) }
+        mediaCache.putAsync(diskKey, decrypted, vault = true)
         toSourceResult(decrypted, null, DataSource.NETWORK)
     }
 
@@ -354,7 +358,7 @@ class PiksAlbumCoverFetcherFactory(
                 )
             }
             val bytes = api.fetchBytes(api.mediaThumbUrl(data.coverMediaId))
-            withContext(Dispatchers.IO) { mediaCache.put(diskKey, bytes, vault = false) }
+            mediaCache.putAsync(diskKey, bytes, vault = false)
             return@Fetcher SourceFetchResult(
                 source = ImageSource(Buffer().write(bytes), FileSystem.SYSTEM),
                 mimeType = "image/webp",
@@ -397,7 +401,7 @@ class PiksAlbumCoverFetcherFactory(
         }
 
         vaultManager.putCachedDecryptedThumb(data.coverMediaId, decrypted)
-        withContext(Dispatchers.IO) { mediaCache.put(diskKey, decrypted, vault = true) }
+        mediaCache.putAsync(diskKey, decrypted, vault = true)
         SourceFetchResult(
             source = ImageSource(Buffer().write(decrypted), FileSystem.SYSTEM),
             mimeType = "image/jpeg",

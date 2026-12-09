@@ -246,4 +246,28 @@ class PiksCryptoEngineTest {
         }
         assertTrue("Expected tamper detection failure", failed)
     }
+
+    @Test
+    fun parallelMultiChunkDecryptionHandlesManyChunksAndRejectsMidChunkTamper() {
+        val fileKey = PiksCryptoEngine.randomBytes(32)
+        val chunkSize = 4096
+        // 12 chunks + partial tail exercises parallel worker pool across all threads
+        val plaintext = ByteArray(chunkSize * 12 + 333) { ((it * 29 + 11) and 0xFF).toByte() }
+        val encrypted = PiksCryptoEngine.encryptBufferPiks1(plaintext, fileKey, chunkSize)
+
+        val decrypted = PiksCryptoEngine.decryptBufferPiks1(encrypted, fileKey)
+        assertArrayEquals(plaintext, decrypted)
+
+        // Flip a bit inside chunk 7 and confirm parallel decryption propagates AEAD failure
+        val tampered = encrypted.copyOf()
+        val chunk7Offset = Piks1Format.getChunkEncryptedOffset(7, chunkSize).toInt() + 100
+        tampered[chunk7Offset] = (tampered[chunk7Offset].toInt() xor 0x01).toByte()
+        var failed = false
+        try {
+            PiksCryptoEngine.decryptBufferPiks1(tampered, fileKey)
+        } catch (_: Exception) {
+            failed = true
+        }
+        assertTrue("Expected parallel chunk tamper detection", failed)
+    }
 }

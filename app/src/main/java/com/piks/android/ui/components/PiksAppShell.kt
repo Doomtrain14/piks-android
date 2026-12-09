@@ -1,6 +1,7 @@
 package com.piks.android.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -10,6 +11,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,6 +20,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -32,6 +37,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
@@ -39,17 +46,25 @@ import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -63,11 +78,14 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,13 +93,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,8 +110,12 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.piks.android.BuildConfig
 import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.api.EmptyTrashJobStatus
 import com.piks.android.data.api.UserProfile
 import com.piks.android.ui.theme.PiksThemeColors
+import com.piks.android.viewmodel.BulkTransferProgress
+import com.piks.android.viewmodel.ToastBannerState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 data class ActiveUploadStatus(
@@ -118,10 +143,22 @@ fun PiksAppShell(
     imageLoader: ImageLoader,
     section: NavSection,
     albumCount: Int,
+    trashCount: Int = 0,
     vaultStatus: VaultStatus,
+    vaultAutoLockDeadlineMs: Long? = null,
     pendingUploadCount: Int,
     activeUploadStatus: ActiveUploadStatus? = null,
+    activeEmptyTrash: EmptyTrashJobStatus? = null,
+    activeBulkTransfer: BulkTransferProgress? = null,
+    offlineBannerState: String = "online", // "online" | "offline" | "unreachable"
+    onRetryConnection: () -> Unit = {},
     searchQuery: String,
+    recentSearches: List<String> = emptyList(),
+    topTags: List<String> = emptyList(),
+    onSelectRecentSearch: (String) -> Unit = {},
+    onRemoveRecentSearch: (String) -> Unit = {},
+    onClearRecentSearches: () -> Unit = {},
+    onQuickSearchFilter: (String) -> Unit = {},
     showBottomBar: Boolean = true,
     onSearchChange: (String) -> Unit,
     onNavigate: (NavSection) -> Unit,
@@ -157,7 +194,12 @@ fun PiksAppShell(
                     imageLoader = imageLoader,
                     section = section,
                     albumCount = albumCount,
+                    trashCount = trashCount,
                     vaultStatus = vaultStatus,
+                    vaultAutoLockDeadlineMs = vaultAutoLockDeadlineMs,
+                    hasActiveBackgroundTask = activeUploadStatus != null ||
+                        activeEmptyTrash?.isRunning == true ||
+                        activeBulkTransfer != null,
                     onSelect = ::selectSection,
                     onVaultAction = onVaultAction,
                     onToggleTheme = onToggleTheme,
@@ -182,8 +224,24 @@ fun PiksAppShell(
                             onNavigate(NavSection.PHOTOS)
                         }
                     },
+                    recentSearches = recentSearches,
+                    topTags = topTags,
+                    onSelectRecentSearch = { q ->
+                        onSearchChange(q)
+                        onSelectRecentSearch(q)
+                        if (section == NavSection.SETTINGS || section == NavSection.ADMIN || section == NavSection.BACKUP) {
+                            onNavigate(NavSection.PHOTOS)
+                        }
+                    },
+                    onRemoveRecentSearch = onRemoveRecentSearch,
+                    onClearRecentSearches = onClearRecentSearches,
+                    onQuickSearchFilter = onQuickSearchFilter,
                     pendingUploadCount = pendingUploadCount,
                     activeUploadStatus = activeUploadStatus,
+                    activeEmptyTrash = activeEmptyTrash,
+                    activeBulkTransfer = activeBulkTransfer,
+                    offlineBannerState = offlineBannerState,
+                    onRetryConnection = onRetryConnection,
                     onOpenDrawer = { scope.launch { drawerState.open() } },
                     onLogoClick = { onNavigate(NavSection.PHOTOS) },
                     onOpenUpload = onOpenUpload,
@@ -209,20 +267,35 @@ fun PiksAppShell(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PiksTopBar(
     searchQuery: String,
     onSearchChange: (String) -> Unit,
+    recentSearches: List<String>,
+    topTags: List<String>,
+    onSelectRecentSearch: (String) -> Unit,
+    onRemoveRecentSearch: (String) -> Unit,
+    onClearRecentSearches: () -> Unit,
+    onQuickSearchFilter: (String) -> Unit,
     pendingUploadCount: Int,
     activeUploadStatus: ActiveUploadStatus?,
+    activeEmptyTrash: EmptyTrashJobStatus?,
+    activeBulkTransfer: BulkTransferProgress?,
+    offlineBannerState: String,
+    onRetryConnection: () -> Unit,
     onOpenDrawer: () -> Unit,
     onLogoClick: () -> Unit,
     onOpenUpload: () -> Unit,
 ) {
     val c = PiksThemeColors.current
-    var showUploadPopup by remember { mutableStateOf(false) }
-    if (activeUploadStatus == null && showUploadPopup) {
-        showUploadPopup = false
+    val focusManager = LocalFocusManager.current
+    var showActivityPopup by remember { mutableStateOf(false) }
+    var searchFocused by remember { mutableStateOf(false) }
+    val isTrashEmptying = activeEmptyTrash?.isRunning == true
+    val hasActiveTask = activeUploadStatus != null || isTrashEmptying || activeBulkTransfer != null
+    if (!hasActiveTask && showActivityPopup) {
+        showActivityPopup = false
     }
 
     Column(
@@ -247,14 +320,14 @@ private fun PiksTopBar(
                 )
             }
 
-            // App icon beside search bar: loops splash-style animation while uploading,
-            // and opens a live upload progress popup when clicked during upload
+            // App icon beside search bar: loops splash-style animation during uploads, emptying trash, or bulk transfers,
+            // and opens a live activity progress popup when clicked
             Box {
-                if (activeUploadStatus != null) {
+                if (hasActiveTask) {
                     UploadingPiksLogo(
                         modifier = Modifier
                             .size(28.dp)
-                            .clickable { showUploadPopup = !showUploadPopup },
+                            .clickable { showActivityPopup = !showActivityPopup },
                     )
                 } else {
                     PiksLogo(
@@ -265,68 +338,221 @@ private fun PiksTopBar(
                 }
 
                 DropdownMenu(
-                    expanded = showUploadPopup && activeUploadStatus != null,
-                    onDismissRequest = { showUploadPopup = false },
+                    expanded = showActivityPopup && hasActiveTask,
+                    onDismissRequest = { showActivityPopup = false },
                     containerColor = c.surfaceRaised,
                 ) {
-                    activeUploadStatus?.let { up ->
-                        Column(
-                            modifier = Modifier
-                                .width(268.dp)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = up.label,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = c.ink,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "${up.progressPct}%",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = c.accent,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            if (!up.currentFileName.isNullOrBlank()) {
-                                Text(
-                                    text = up.currentFileName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = c.muted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            LinearProgressIndicator(
-                                progress = { (up.progressPct / 100f).coerceIn(0f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(3.dp)),
-                                color = c.accent,
-                                trackColor = c.border,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
-                            ) {
-                                TextButton(
-                                    onClick = {
-                                        showUploadPopup = false
-                                        onOpenUpload()
-                                    },
+                    Column(
+                        modifier = Modifier
+                            .width(276.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (isTrashEmptying && activeEmptyTrash != null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text("View queue", color = c.accent, fontWeight = FontWeight.SemiBold)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(c.dangerSoft),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = c.danger,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Emptying Trash",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = c.ink,
+                                                maxLines = 1,
+                                            )
+                                            Text(
+                                                text = activeEmptyTrash.currentItemName ?: "Deleting from storage…",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = c.muted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "${activeEmptyTrash.progressPct}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = c.danger,
+                                        fontWeight = FontWeight.Bold,
+                                    )
                                 }
+                                LinearProgressIndicator(
+                                    progress = { (activeEmptyTrash.progressPct / 100f).coerceIn(0.04f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
+                                    color = c.danger,
+                                    trackColor = c.border,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "${activeEmptyTrash.doneCount} / ${activeEmptyTrash.total} ${if (activeEmptyTrash.total == 1) "item" else "items"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.subtle,
+                                    )
+                                    if (activeEmptyTrash.totalBytes > 0L) {
+                                        Text(
+                                            text = "${FormatUtils.formatBytes(activeEmptyTrash.freedBytes)} / ${FormatUtils.formatBytes(activeEmptyTrash.totalBytes)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.subtle,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        activeUploadStatus?.let { up ->
+                            if (isTrashEmptying) HorizontalDivider(color = c.border)
+                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = up.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = c.ink,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "${up.progressPct}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = c.accent,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                if (!up.currentFileName.isNullOrBlank()) {
+                                    Text(
+                                        text = up.currentFileName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = c.muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { (up.progressPct / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
+                                    color = c.accent,
+                                    trackColor = c.border,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            showActivityPopup = false
+                                            onOpenUpload()
+                                        },
+                                    ) {
+                                        Text("View queue", color = c.accent, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+
+                        activeBulkTransfer?.let { bt ->
+                            if (isTrashEmptying || activeUploadStatus != null) HorizontalDivider(color = c.border)
+                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(c.accentSoft),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = if (bt.isShare) Icons.Outlined.Share else Icons.Outlined.Download,
+                                                contentDescription = null,
+                                                tint = c.accent,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = bt.label,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = c.ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (!bt.currentFileName.isNullOrBlank()) {
+                                                Text(
+                                                    text = bt.currentFileName,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = c.muted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "${bt.progressPct}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = c.accent,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { (bt.progressPct / 100f).coerceIn(0.04f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
+                                    color = c.accent,
+                                    trackColor = c.border,
+                                )
+                                Text(
+                                    text = "${bt.processed} / ${bt.total} ${if (bt.total == 1) "item" else "items"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.subtle,
+                                )
                             }
                         }
                     }
@@ -340,14 +566,18 @@ private fun PiksTopBar(
                     .height(40.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(c.surfaceSubtle.copy(alpha = 0.85f))
-                    .border(1.dp, c.border, RoundedCornerShape(20.dp))
+                    .border(
+                        1.dp,
+                        if (searchFocused) c.accent.copy(alpha = 0.55f) else c.border,
+                        RoundedCornerShape(20.dp),
+                    )
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Search,
                     contentDescription = null,
-                    tint = c.subtle,
+                    tint = if (searchFocused) c.accent else c.subtle,
                     modifier = Modifier.size(17.dp),
                 )
                 Spacer(Modifier.width(8.dp))
@@ -367,7 +597,16 @@ private fun PiksTopBar(
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink),
                         cursorBrush = SolidColor(c.accent),
-                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                if (searchQuery.trim().length >= 2) onSelectRecentSearch(searchQuery.trim())
+                                focusManager.clearFocus()
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { searchFocused = it.isFocused },
                     )
                 }
                 if (searchQuery.isNotEmpty()) {
@@ -413,6 +652,213 @@ private fun PiksTopBar(
                 }
             }
         }
+
+        // Interactive search suggestions panel when focused & empty
+        if (searchFocused && searchQuery.isBlank()) {
+            HorizontalDivider(color = c.border, thickness = 1.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surfaceRaised)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "QUICK FILTERS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.subtle,
+                        letterSpacing = 0.8.sp,
+                    )
+                    Text(
+                        text = "Close",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.accent,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { focusManager.clearFocus() }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val quickChips = listOf(
+                        Triple("photo", "Photos", Icons.Outlined.Image),
+                        Triple("video", "Videos", Icons.Outlined.Videocam),
+                        Triple("favorites", "Favorites", Icons.Outlined.FavoriteBorder),
+                        Triple("encrypted", "Encrypted", Icons.Outlined.Shield),
+                    )
+                    quickChips.forEach { (id, label, icon) ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.surfaceSubtle)
+                                .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    focusManager.clearFocus()
+                                    onQuickSearchFilter(id)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(icon, contentDescription = null, tint = c.accent, modifier = Modifier.size(14.dp))
+                            Text(label, style = MaterialTheme.typography.labelMedium, color = c.ink)
+                        }
+                    }
+                }
+
+                if (recentSearches.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "RECENT SEARCHES",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.subtle,
+                            letterSpacing = 0.8.sp,
+                        )
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.subtle,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable(onClick = onClearRecentSearches)
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        recentSearches.forEach { term ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(c.surfaceSubtle)
+                                    .border(1.dp, c.border, RoundedCornerShape(16.dp))
+                                    .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.clickable {
+                                        focusManager.clearFocus()
+                                        onSelectRecentSearch(term)
+                                    },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Outlined.History, contentDescription = null, tint = c.subtle, modifier = Modifier.size(13.dp))
+                                    Text(term, style = MaterialTheme.typography.labelMedium, color = c.ink)
+                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Remove $term",
+                                    tint = c.subtle,
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clickable { onRemoveRecentSearch(term) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (topTags.isNotEmpty()) {
+                    Text(
+                        text = "TOP TAGS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.subtle,
+                        letterSpacing = 0.8.sp,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        topTags.take(8).forEach { tag ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(c.accentSoft)
+                                    .border(1.dp, c.accent.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        focusManager.clearFocus()
+                                        onSelectRecentSearch(tag)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Outlined.LocalOffer, contentDescription = null, tint = c.accent, modifier = Modifier.size(12.dp))
+                                Text("#$tag", style = MaterialTheme.typography.labelMedium, color = c.accentInk)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Slim calm offline / server-unreachable banner
+        if (offlineBannerState != "online") {
+            HorizontalDivider(color = c.warning.copy(alpha = 0.28f), thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.warningSoft)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.WifiOff,
+                        contentDescription = null,
+                        tint = c.warning,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = if (offlineBannerState == "offline") {
+                            "Offline — viewing cached items"
+                        } else {
+                            "Unable to reach Piks server"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(c.surface.copy(alpha = 0.85f))
+                        .border(1.dp, c.border, RoundedCornerShape(6.dp))
+                        .clickable(onClick = onRetryConnection)
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = null, tint = c.ink, modifier = Modifier.size(12.dp))
+                    Text("Retry", style = MaterialTheme.typography.labelSmall, color = c.ink, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
         HorizontalDivider(color = c.border, thickness = 1.dp)
     }
 }
@@ -517,13 +963,46 @@ private fun PiksDrawerContent(
     imageLoader: ImageLoader,
     section: NavSection,
     albumCount: Int,
+    trashCount: Int,
     vaultStatus: VaultStatus,
+    vaultAutoLockDeadlineMs: Long?,
+    hasActiveBackgroundTask: Boolean,
     onSelect: (NavSection) -> Unit,
     onVaultAction: () -> Unit,
     onToggleTheme: () -> Unit,
     onLogout: () -> Unit,
 ) {
     val c = PiksThemeColors.current
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(vaultStatus, vaultAutoLockDeadlineMs) {
+        if (vaultStatus != VaultStatus.UNLOCKED || vaultAutoLockDeadlineMs == null) return@LaunchedEffect
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(10_000L)
+        }
+    }
+    val remainingLockMs = remember(vaultStatus, vaultAutoLockDeadlineMs, nowMs) {
+        if (vaultStatus == VaultStatus.UNLOCKED && vaultAutoLockDeadlineMs != null) {
+            (vaultAutoLockDeadlineMs - nowMs).coerceAtLeast(0L)
+        } else {
+            null
+        }
+    }
+    val vaultCountdownLabel = remember(remainingLockMs) {
+        val rem = remainingLockMs ?: return@remember null
+        if (rem <= 0L) return@remember null
+        if (rem < 60_000L) return@remember "<1m"
+        val mins = ((rem + 59_999L) / 60_000L).toInt()
+        if (mins >= 60) {
+            val hrs = mins / 60
+            val r = mins % 60
+            if (r > 0) "${hrs}h${r}m" else "${hrs}h"
+        } else {
+            "${mins}m"
+        }
+    }
+    val vaultNearExpiry = remainingLockMs != null && remainingLockMs < 120_000L
+
     Column(
         modifier = Modifier
             .fillMaxHeight()
@@ -539,7 +1018,11 @@ private fun PiksDrawerContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PiksLogo(modifier = Modifier.size(34.dp))
+            if (hasActiveBackgroundTask) {
+                UploadingPiksLogo(modifier = Modifier.size(34.dp))
+            } else {
+                PiksLogo(modifier = Modifier.size(34.dp))
+            }
             Column {
                 Text(
                     text = "Piks",
@@ -599,6 +1082,7 @@ private fun PiksDrawerContent(
                 DrawerNavItem(
                     label = "Trash",
                     active = section == NavSection.TRASH,
+                    badge = trashCount.takeIf { it > 0 }?.toString(),
                     iconContent = { PiksIconTrash(active = section == NavSection.TRASH) },
                     onClick = { onSelect(NavSection.TRASH) },
                 )
@@ -636,27 +1120,30 @@ private fun PiksDrawerContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val vaultBg by animateColorAsState(
-                    targetValue = when (vaultStatus) {
-                        VaultStatus.UNLOCKED -> c.successSoft
-                        VaultStatus.LOCKED -> c.warningSoft
+                    targetValue = when {
+                        vaultStatus == VaultStatus.UNLOCKED && vaultNearExpiry -> c.warningSoft
+                        vaultStatus == VaultStatus.UNLOCKED -> c.successSoft
+                        vaultStatus == VaultStatus.LOCKED -> c.warningSoft
                         else -> c.surfaceSubtle
                     },
                     animationSpec = tween(220),
                     label = "drawerVaultBg",
                 )
                 val vaultBorder by animateColorAsState(
-                    targetValue = when (vaultStatus) {
-                        VaultStatus.UNLOCKED -> c.success.copy(alpha = 0.35f)
-                        VaultStatus.LOCKED -> c.warning.copy(alpha = 0.35f)
+                    targetValue = when {
+                        vaultStatus == VaultStatus.UNLOCKED && vaultNearExpiry -> c.warning.copy(alpha = 0.35f)
+                        vaultStatus == VaultStatus.UNLOCKED -> c.success.copy(alpha = 0.35f)
+                        vaultStatus == VaultStatus.LOCKED -> c.warning.copy(alpha = 0.35f)
                         else -> c.border
                     },
                     animationSpec = tween(220),
                     label = "drawerVaultBorder",
                 )
                 val vaultTextColor by animateColorAsState(
-                    targetValue = when (vaultStatus) {
-                        VaultStatus.UNLOCKED -> c.success
-                        VaultStatus.LOCKED -> c.warning
+                    targetValue = when {
+                        vaultStatus == VaultStatus.UNLOCKED && vaultNearExpiry -> c.warning
+                        vaultStatus == VaultStatus.UNLOCKED -> c.success
+                        vaultStatus == VaultStatus.LOCKED -> c.warning
                         else -> c.muted
                     },
                     animationSpec = tween(220),
@@ -670,7 +1157,7 @@ private fun PiksDrawerContent(
                         .background(vaultBg)
                         .border(1.dp, vaultBorder, RoundedCornerShape(10.dp))
                         .clickable(onClick = onVaultAction)
-                        .padding(horizontal = 10.dp),
+                        .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
@@ -688,10 +1175,10 @@ private fun PiksDrawerContent(
                             else -> PiksIconVaultShield(active = false, modifier = Modifier.size(18.dp))
                         }
                     }
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(5.dp))
                     Text(
                         text = when (vaultStatus) {
-                            VaultStatus.UNLOCKED -> "Unlocked"
+                            VaultStatus.UNLOCKED -> if (vaultCountdownLabel != null) "Unlocked · $vaultCountdownLabel" else "Unlocked"
                             VaultStatus.LOCKED -> "Locked"
                             else -> "Vault"
                         },
@@ -699,6 +1186,7 @@ private fun PiksDrawerContent(
                         color = vaultTextColor,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 
@@ -960,6 +1448,122 @@ private fun DrawerNavItem(
                     style = MaterialTheme.typography.labelSmall,
                     color = if (active) c.accentInk else c.subtle,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Floating toast banner with optional inline Undo button + live 5s countdown and progress bar.
+ */
+@Composable
+fun PiksToastBanner(
+    toast: ToastBannerState?,
+    onDismiss: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = PiksThemeColors.current
+    var remainingMs by remember(toast?.id) {
+        mutableLongStateOf(
+            if (toast != null) (toast.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L) else 0L,
+        )
+    }
+
+    LaunchedEffect(toast?.id) {
+        val current = toast ?: return@LaunchedEffect
+        if (current.undoLabel == null || current.onUndo == null) return@LaunchedEffect
+        while (true) {
+            val rem = (current.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+            remainingMs = rem
+            if (rem <= 0L) break
+            delay(80L)
+        }
+    }
+
+    AnimatedVisibility(
+        visible = toast != null,
+        enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(150)),
+        exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(130)),
+        modifier = modifier,
+    ) {
+        val current = toast ?: return@AnimatedVisibility
+        val hasUndo = current.undoLabel != null && current.onUndo != null
+        val secondsLeft = ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+        val fraction = if (current.durationMs > 0L) {
+            (remainingMs.toFloat() / current.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = c.surfaceRaised,
+            border = androidx.compose.foundation.BorderStroke(1.dp, c.borderStrong),
+            shadowElevation = 10.dp,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = current.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.ink,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (hasUndo) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.accentSoft)
+                                .border(1.dp, c.accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onDismiss(current.id)
+                                    current.onUndo?.invoke()
+                                }
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${current.undoLabel} (${secondsLeft}s)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = c.accentInk,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { onDismiss(current.id) },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Dismiss",
+                            tint = c.subtle,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (hasUndo) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp),
+                        color = c.accent,
+                        trackColor = c.surfaceSubtle,
+                    )
+                }
             }
         }
     }

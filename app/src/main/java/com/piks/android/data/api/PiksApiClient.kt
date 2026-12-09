@@ -337,6 +337,20 @@ class PiksApiClient(
         return requestJson("POST", "/api/media/trash/empty", body, EmptyTrashResponse.serializer())
     }
 
+    suspend fun startEmptyTrash(
+        password: String? = null,
+        vaultUnlocked: Boolean = false,
+    ): EmptyTrashJobStatus {
+        val body = buildJsonObject {
+            password?.let { put("password", it) }
+            if (vaultUnlocked) put("vaultUnlocked", true)
+        }
+        return requestJson("POST", "/api/media/trash/empty/start", body, StartEmptyTrashResponse.serializer()).job
+    }
+
+    suspend fun getEmptyTrashStatus(): EmptyTrashJobStatus? =
+        requestJson("GET", "/api/media/trash/empty/status", serializer = EmptyTrashStatusResponse.serializer()).job
+
     // --- Raw binary fetches (used for decryption, downloads & ExoPlayer streaming) ---
 
     suspend fun fetchBytes(url: String): ByteArray = withContext(Dispatchers.IO) {

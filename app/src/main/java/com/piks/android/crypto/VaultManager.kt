@@ -46,6 +46,9 @@ class VaultManager(
     private val _metaVersion = MutableStateFlow(0L)
     val metaVersion: StateFlow<Long> = _metaVersion.asStateFlow()
 
+    private val _autoLockDeadlineEpochMs = MutableStateFlow<Long?>(null)
+    val autoLockDeadlineEpochMs: StateFlow<Long?> = _autoLockDeadlineEpochMs.asStateFlow()
+
     @Volatile
     private var masterKey: ByteArray? = null
 
@@ -56,6 +59,7 @@ class VaultManager(
     private var autoLockJob: Job? = null
 
     private val metadataCache = ConcurrentHashMap<String, EncryptedMediaMetadata>()
+    private val fileKeyCache = ConcurrentHashMap<String, ByteArray>()
     private val decryptedThumbCache = LruCache<String, ByteArray>(120)
 
     fun isUnlocked(): Boolean = masterKey != null && _status.value == VaultStatus.UNLOCKED
@@ -211,9 +215,12 @@ class VaultManager(
 
     fun unwrapItemFileKey(item: MediaItem): ByteArray? {
         val mk = masterKey ?: return null
+        fileKeyCache[item.id]?.let { return it.copyOf() }
         val encFek = item.encryptedFileKeyB64 ?: return null
         val fekIv = item.fileKeyIvB64 ?: return null
-        return PiksCryptoEngine.unwrapFileKey(mk, encFek, fekIv)
+        val unwrapped = PiksCryptoEngine.unwrapFileKey(mk, encFek, fekIv)
+        fileKeyCache[item.id] = unwrapped.copyOf()
+        return unwrapped
     }
 
     fun getCachedMetadata(mediaId: String): EncryptedMediaMetadata? = metadataCache[mediaId]
@@ -262,10 +269,13 @@ class VaultManager(
     private fun clearRamKeys() {
         autoLockJob?.cancel()
         autoLockJob = null
+        _autoLockDeadlineEpochMs.value = null
         masterKey?.fill(0)
         masterKey = null
         dedupKey?.fill(0)
         dedupKey = null
+        fileKeyCache.values.forEach { it.fill(0) }
+        fileKeyCache.clear()
         metadataCache.clear()
         decryptedThumbCache.evictAll()
         _metaVersion.value += 1
@@ -273,9 +283,14 @@ class VaultManager(
 
     private fun scheduleAutoLock() {
         autoLockJob?.cancel()
-        if (autoLockMinutes <= 0) return
+        if (autoLockMinutes <= 0) {
+            _autoLockDeadlineEpochMs.value = null
+            return
+        }
+        val durationMs = autoLockMinutes * 60_000L
+        _autoLockDeadlineEpochMs.value = System.currentTimeMillis() + durationMs
         autoLockJob = scope.launch {
-            delay(autoLockMinutes * 60_000L)
+            delay(durationMs)
             lockVault()
         }
     }

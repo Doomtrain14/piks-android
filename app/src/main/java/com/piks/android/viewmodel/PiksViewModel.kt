@@ -1,5 +1,9 @@
 package com.piks.android.viewmodel
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -10,6 +14,7 @@ import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AdminUserSummary
 import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.api.ApiException
+import com.piks.android.data.api.EmptyTrashJobStatus
 import com.piks.android.data.api.EncryptedMediaMetadata
 import com.piks.android.data.api.MediaItem
 import com.piks.android.data.api.MemoryYearGroup
@@ -19,6 +24,7 @@ import com.piks.android.data.api.SystemSettings
 import com.piks.android.data.api.UserProfile
 import com.piks.android.data.db.BackupFolderEntity
 import com.piks.android.data.db.UploadOrigin
+import com.piks.android.data.prefs.AlbumSortMode
 import com.piks.android.data.prefs.AppLockSettings
 import com.piks.android.data.prefs.BackupSettings
 import com.piks.android.data.prefs.GridAspect
@@ -35,8 +41,11 @@ import com.piks.android.data.upload.LocalCleanupSummary
 import com.piks.android.data.upload.ReclaimableLocalItem
 import com.piks.android.media.MediaCacheStats
 import com.piks.android.media.MemoriesHelper
+import com.piks.android.media.PreparedShareFile
+import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.NavSection
 import java.io.File
+import java.io.IOException
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +67,26 @@ data class DownloadProgressState(
     val mediaId: String,
     val stage: String,
     val percent: Int?, // null = indeterminate (e.g. decrypting)
+)
+
+data class BulkTransferProgress(
+    val label: String,
+    val processed: Int,
+    val total: Int,
+    val currentFileName: String? = null,
+    val isShare: Boolean = false,
+) {
+    val progressPct: Int
+        get() = if (total > 0) ((processed * 100) / total).coerceIn(0, 100) else 0
+}
+
+data class ToastBannerState(
+    val id: Long,
+    val message: String,
+    val undoLabel: String? = null,
+    val durationMs: Long = 3400L,
+    val expiresAtMs: Long = System.currentTimeMillis() + durationMs,
+    val onUndo: (() -> Unit)? = null,
 )
 
 data class PasswordPromptRequest(
@@ -98,6 +127,11 @@ data class MainUiState(
     val customLightboxItems: List<MediaItem>? = null,
     val editingMedia: MediaItem? = null,
     val activeDownload: DownloadProgressState? = null,
+    val emptyTrashJob: EmptyTrashJobStatus? = null,
+    val bulkTransferProgress: BulkTransferProgress? = null,
+    val activeToast: ToastBannerState? = null,
+    val isOnline: Boolean = true,
+    val serverUnreachable: Boolean = false,
     val showUploadSheet: Boolean = false,
     val showVaultSetup: Boolean = false,
     val showVaultUnlock: Boolean = false,
@@ -146,6 +180,12 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     val recentTags = container.settingsStore.recentTagsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    val recentSearches = container.settingsStore.recentSearchesFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val albumSortMode = container.settingsStore.albumSortModeFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AlbumSortMode.RECENT)
+
     val gridDensity = container.settingsStore.gridDensityFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, GridDensity.COMFORTABLE)
 
@@ -177,6 +217,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     val isAppLocked: StateFlow<Boolean> = _isAppLocked.asStateFlow()
 
     val vaultStatus = container.vaultManager.status
+    val vaultAutoLockDeadlineMs = container.vaultManager.autoLockDeadlineEpochMs
     val backgroundKeyPersisted = container.vaultManager.backgroundKeyPersisted
     val metaVersion = container.vaultManager.metaVersion
 
@@ -193,8 +234,15 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private var mediaFetchJob: Job? = null
+    private var emptyTrashPollJob: Job? = null
+    private var searchRecordJob: Job? = null
+    private var toastDismissJob: Job? = null
+    private var toastIdSeq: Long = 0L
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     init {
+        registerConnectivityObserver()
         bootstrap()
         viewModelScope.launch {
             container.libraryRefreshEvents.collect {
@@ -203,6 +251,51 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        try {
+            networkCallback?.let { connectivityManager?.unregisterNetworkCallback(it) }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun registerConnectivityObserver() {
+        try {
+            val cm = container.appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return
+            connectivityManager = cm
+            val currentlyOnline = cm.activeNetwork?.let { net ->
+                cm.getNetworkCapabilities(net)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            } ?: false
+            _state.update { it.copy(isOnline = currentlyOnline) }
+
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val wasOffline = !_state.value.isOnline || _state.value.serverUnreachable
+                    _state.update { it.copy(isOnline = true, serverUnreachable = false) }
+                    if (wasOffline && _state.value.user != null) {
+                        refreshLibrary()
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    val stillOnline = cm.activeNetwork?.let { net ->
+                        cm.getNetworkCapabilities(net)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                    } ?: false
+                    _state.update { it.copy(isOnline = stillOnline) }
+                }
+            }
+            networkCallback = cb
+            cm.registerDefaultNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun retryConnection() {
+        _state.update { it.copy(serverUnreachable = false) }
+        refreshLibrary()
     }
 
     private fun bootstrap() {
@@ -241,7 +334,76 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun showToast(message: String) {
-        _toastEvents.tryEmit(message)
+        postToast(message = message, undoLabel = null, durationMs = 3400L, onUndo = null)
+    }
+
+    fun showUndoToast(
+        message: String,
+        undoLabel: String = "Undo",
+        durationMs: Long = 5000L,
+        onUndo: () -> Unit,
+    ) {
+        postToast(message = message, undoLabel = undoLabel, durationMs = durationMs, onUndo = onUndo)
+    }
+
+    fun dismissToast(id: Long) {
+        toastDismissJob?.cancel()
+        _state.update { cur ->
+            if (cur.activeToast?.id == id) cur.copy(activeToast = null) else cur
+        }
+    }
+
+    private fun postToast(
+        message: String,
+        undoLabel: String?,
+        durationMs: Long,
+        onUndo: (() -> Unit)?,
+    ) {
+        toastDismissJob?.cancel()
+        val id = ++toastIdSeq
+        val banner = ToastBannerState(
+            id = id,
+            message = message,
+            undoLabel = undoLabel,
+            durationMs = durationMs,
+            expiresAtMs = System.currentTimeMillis() + durationMs,
+            onUndo = onUndo,
+        )
+        _state.update { it.copy(activeToast = banner) }
+        toastDismissJob = viewModelScope.launch {
+            delay(durationMs)
+            _state.update { cur ->
+                if (cur.activeToast?.id == id) cur.copy(activeToast = null) else cur
+            }
+        }
+    }
+
+    private fun undoTrash(
+        ids: List<String>,
+        prevItems: List<MediaItem>? = null,
+        prevTotal: Int? = null,
+    ) {
+        if (ids.isEmpty()) return
+        if (prevItems != null && prevTotal != null && _state.value.section != NavSection.TRASH) {
+            _state.update { it.copy(items = prevItems, totalCount = prevTotal) }
+        }
+        viewModelScope.launch {
+            try {
+                container.api.bulkMediaAction(ids, "restore")
+                showToast(
+                    if (ids.size == 1) "Restored from Trash" else "Restored ${ids.size} items from Trash",
+                )
+                if (prevItems == null || _state.value.section == NavSection.TRASH) {
+                    refreshLibrary()
+                } else {
+                    loadAlbums()
+                    refreshUserProfile()
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to undo")
+                refreshLibrary()
+            }
+        }
     }
 
     // --- Server & Auth ---
@@ -349,6 +511,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         loadAlbums()
         fetchMediaPage(cursor = null)
         loadMemories()
+        checkEmptyTrashStatus()
         val bk = container.settingsStore.backupSettingsFlow.first()
         if (bk.autoBackupEnabled) {
             container.uploadScheduler.syncAutoBackupSchedules(bk)
@@ -860,7 +1023,11 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 fetchMediaPage(null)
                 loadMemories()
             }
-            NavSection.FAVORITES, NavSection.TRASH -> fetchMediaPage(null)
+            NavSection.FAVORITES -> fetchMediaPage(null)
+            NavSection.TRASH -> {
+                fetchMediaPage(null)
+                checkEmptyTrashStatus()
+            }
             NavSection.ALBUMS -> {
                 viewModelScope.launch { loadAlbums() }
                 if (_state.value.selectedAlbumId != null) fetchMediaPage(null)
@@ -888,6 +1055,79 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     fun setSearchQuery(q: String) {
         _state.update { it.copy(searchQuery = q) }
         fetchMediaPage(null, debounceMs = 220L)
+        searchRecordJob?.cancel()
+        val clean = q.trim()
+        if (clean.length >= 2) {
+            searchRecordJob = viewModelScope.launch {
+                delay(900L)
+                container.settingsStore.recordRecentSearch(clean)
+            }
+        }
+    }
+
+    fun recordRecentSearch(q: String) {
+        viewModelScope.launch { container.settingsStore.recordRecentSearch(q) }
+    }
+
+    fun removeRecentSearch(q: String) {
+        viewModelScope.launch { container.settingsStore.removeRecentSearch(q) }
+    }
+
+    fun clearRecentSearches() {
+        viewModelScope.launch { container.settingsStore.clearRecentSearches() }
+    }
+
+    fun applyQuickSearchFilter(kind: String) {
+        when (kind) {
+            "favorites" -> {
+                _state.update {
+                    it.copy(
+                        section = NavSection.FAVORITES,
+                        selectedAlbumId = null,
+                        typeFilter = "all",
+                        encFilter = "all",
+                    )
+                }
+                fetchMediaPage(null)
+            }
+            "photo" -> {
+                _state.update {
+                    it.copy(
+                        section = NavSection.PHOTOS,
+                        selectedAlbumId = null,
+                        typeFilter = "photo",
+                        encFilter = "all",
+                    )
+                }
+                fetchMediaPage(null)
+            }
+            "video" -> {
+                _state.update {
+                    it.copy(
+                        section = NavSection.PHOTOS,
+                        selectedAlbumId = null,
+                        typeFilter = "video",
+                        encFilter = "all",
+                    )
+                }
+                fetchMediaPage(null)
+            }
+            "encrypted" -> {
+                _state.update {
+                    it.copy(
+                        section = NavSection.PHOTOS,
+                        selectedAlbumId = null,
+                        typeFilter = "all",
+                        encFilter = "true",
+                    )
+                }
+                fetchMediaPage(null)
+            }
+        }
+    }
+
+    fun setAlbumSortMode(mode: AlbumSortMode) {
+        viewModelScope.launch { container.settingsStore.setAlbumSortMode(mode) }
     }
 
     fun setTypeFilter(type: String) {
@@ -1015,6 +1255,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     nextCursor = res.nextCursor,
                     totalCount = res.totalCount,
                     loadingMedia = false,
+                    serverUnreachable = false,
                 )
             }
             // If searching while vault is unlocked, prefetch encrypted metadata for search filtering
@@ -1026,8 +1267,16 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _state.update { it.copy(loadingMedia = false) }
-            showToast(e.message ?: "Failed to load media")
+            val isUnreachable = (e is ApiException && e.status >= 500) || (e is IOException && e !is ApiException)
+            _state.update {
+                it.copy(
+                    loadingMedia = false,
+                    serverUnreachable = if (isUnreachable) true else it.serverUnreachable,
+                )
+            }
+            if (!isUnreachable || _state.value.isOnline) {
+                showToast(e.message ?: "Failed to load media")
+            }
         }
     }
 
@@ -1327,6 +1576,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     private fun onItemRemoved(id: String, permanent: Boolean) {
+        val prevItems = _state.value.items
+        val prevTotal = _state.value.totalCount
         _state.update { cur ->
             val nextList = cur.items.filterNot { it.id == id }
             val nextCustom = cur.customLightboxItems?.filterNot { it.id == id }
@@ -1346,7 +1597,15 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 totalCount = maxOf(0, cur.totalCount - 1),
             )
         }
-        showToast(if (permanent) "Permanently deleted" else "Moved to Trash")
+        if (permanent) {
+            showToast("Permanently deleted")
+        } else {
+            showUndoToast(
+                message = "Moved to Trash",
+                durationMs = 5000L,
+                onUndo = { undoTrash(listOf(id), prevItems, prevTotal) },
+            )
+        }
         refreshUserProfile()
         viewModelScope.launch { loadAlbums() }
     }
@@ -1405,6 +1664,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
 
         if (isDelete && encCount > 0 && !unlocked) {
+            val prevItems = _state.value.items
+            val prevTotal = _state.value.totalCount
             _state.update {
                 it.copy(
                     passwordPrompt = PasswordPromptRequest(
@@ -1414,7 +1675,15 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         onVerify = { pw ->
                             container.api.bulkMediaAction(ids, action, pw)
                             _state.update(::applyOptimistic)
-                            showToast(toastLabel())
+                            if (action == "trash") {
+                                showUndoToast(
+                                    message = toastLabel(),
+                                    durationMs = 5000L,
+                                    onUndo = { undoTrash(ids, prevItems, prevTotal) },
+                                )
+                            } else {
+                                showToast(toastLabel())
+                            }
                             viewModelScope.launch {
                                 loadAlbums()
                                 refreshUserProfile()
@@ -1431,7 +1700,15 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         val prevItems = _state.value.items
         val prevTotal = _state.value.totalCount
         _state.update(::applyOptimistic)
-        showToast(toastLabel())
+        if (action == "trash") {
+            showUndoToast(
+                message = toastLabel(),
+                durationMs = 5000L,
+                onUndo = { undoTrash(ids, prevItems, prevTotal) },
+            )
+        } else {
+            showToast(toastLabel())
+        }
 
         viewModelScope.launch {
             try {
@@ -1447,7 +1724,71 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun checkEmptyTrashStatus() {
+        viewModelScope.launch {
+            try {
+                val job = container.api.getEmptyTrashStatus()
+                if (job != null && job.isRunning) {
+                    _state.update { it.copy(emptyTrashJob = job) }
+                    startEmptyTrashPolling()
+                }
+            } catch (_: Exception) {
+                // Older server or offline — ignore silently
+            }
+        }
+    }
+
+    private fun startEmptyTrashPolling() {
+        emptyTrashPollJob?.cancel()
+        emptyTrashPollJob = viewModelScope.launch {
+            while (true) {
+                delay(600L)
+                try {
+                    val job = container.api.getEmptyTrashStatus()
+                    if (job == null) {
+                        _state.update { it.copy(emptyTrashJob = null) }
+                        refreshLibrary()
+                        break
+                    }
+                    _state.update { it.copy(emptyTrashJob = job) }
+                    if (!job.isRunning) {
+                        if (job.status == "completed") {
+                            val freedPart = if (job.freedBytes > 0L) " · Freed ${FormatUtils.formatBytes(job.freedBytes)}" else ""
+                            showToast(
+                                if (job.failed > 0) {
+                                    "Deleted ${job.deleted} of ${job.total} items (${job.failed} failed)"
+                                } else {
+                                    "Deleted ${job.deleted} ${if (job.deleted == 1) "item" else "items"} permanently$freedPart"
+                                },
+                            )
+                        } else {
+                            showToast(job.error ?: "Failed to empty trash")
+                        }
+                        _state.update { it.copy(emptyTrashJob = null) }
+                        refreshLibrary()
+                        break
+                    }
+                } catch (_: Exception) {
+                    // Transient network error; retry on next tick
+                }
+            }
+        }
+    }
+
+    private fun handleStartedEmptyTrashJob(job: EmptyTrashJobStatus) {
+        if (job.isRunning) {
+            _state.update { it.copy(emptyTrashJob = job) }
+            startEmptyTrashPolling()
+        } else {
+            val freedPart = if (job.freedBytes > 0L) " · Freed ${FormatUtils.formatBytes(job.freedBytes)}" else ""
+            showToast("Deleted ${job.deleted} ${if (job.deleted == 1) "item" else "items"} permanently$freedPart")
+            _state.update { it.copy(emptyTrashJob = null) }
+            refreshLibrary()
+        }
+    }
+
     fun emptyTrash() {
+        if (_state.value.emptyTrashJob?.isRunning == true) return
         val hasEnc = _state.value.items.any { it.isEncrypted }
         val unlocked = container.vaultManager.isUnlocked()
         if (hasEnc && !unlocked) {
@@ -1456,12 +1797,20 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
         viewModelScope.launch {
             try {
-                val res = container.api.emptyTrash(vaultUnlocked = unlocked)
-                showToast("Deleted ${res.deleted} items permanently")
-                refreshLibrary()
+                val job = container.api.startEmptyTrash(vaultUnlocked = unlocked)
+                handleStartedEmptyTrashJob(job)
             } catch (e: ApiException) {
                 if (e.code == "PASSWORD_REQUIRED") {
                     promptEmptyTrashWithPassword()
+                } else if (e.status == 404) {
+                    // Fallback for older servers without /trash/empty/start
+                    try {
+                        val res = container.api.emptyTrash(vaultUnlocked = unlocked)
+                        showToast("Deleted ${res.deleted} items permanently")
+                        refreshLibrary()
+                    } catch (legacyErr: Exception) {
+                        showToast(legacyErr.message ?: "Failed to empty trash")
+                    }
                 } else {
                     showToast(e.message)
                 }
@@ -1472,20 +1821,149 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     private fun promptEmptyTrashWithPassword() {
+        val count = _state.value.user?.trashCount?.takeIf { it > 0 } ?: _state.value.totalCount
+        val bytes = _state.value.user?.trashSizeBytes ?: 0L
+        val summary = if (count > 0) {
+            "$count ${if (count == 1) "item" else "items"}" +
+                if (bytes > 0L) " (${FormatUtils.formatBytes(bytes)})" else ""
+        } else {
+            "all trashed items"
+        }
         _state.update {
             it.copy(
                 passwordPrompt = PasswordPromptRequest(
                     title = "Empty Trash?",
-                    description = "Trash contains encrypted items. Enter your account password to permanently erase all trashed items.",
+                    description = "Trash contains encrypted items. Enter your account password to permanently erase $summary.",
                     confirmLabel = "Empty Trash",
                     onVerify = { pw ->
-                        val res = container.api.emptyTrash(pw)
-                        showToast("Deleted ${res.deleted} items permanently")
-                        refreshLibrary()
+                        try {
+                            val job = container.api.startEmptyTrash(password = pw)
+                            handleStartedEmptyTrashJob(job)
+                        } catch (e: ApiException) {
+                            if (e.status == 404) {
+                                val res = container.api.emptyTrash(pw)
+                                showToast("Deleted ${res.deleted} items permanently")
+                                refreshLibrary()
+                            } else {
+                                throw e
+                            }
+                        }
                     },
                 ),
                 passwordPromptError = null,
             )
+        }
+    }
+
+    fun bulkDownloadItems(ids: List<String>) {
+        if (ids.isEmpty() || _state.value.bulkTransferProgress != null) return
+        val unlocked = container.vaultManager.isUnlocked()
+        val selected = _state.value.items.filter { it.id in ids }
+        val downloadable = selected.filter { !it.isEncrypted || unlocked }
+        val skippedLocked = selected.size - downloadable.size
+        if (downloadable.isEmpty()) {
+            showToast("Unlock your Vault to download encrypted items")
+            openVaultUnlock()
+            return
+        }
+        _state.update { it.copy(selectedIds = emptySet()) }
+        viewModelScope.launch {
+            var saved = 0
+            var failed = 0
+            try {
+                downloadable.forEachIndexed { idx, item ->
+                    val name = if (item.isEncrypted) {
+                        container.vaultManager.getCachedMetadata(item.id)?.filename ?: "Encrypted item"
+                    } else {
+                        item.filename ?: "Media item"
+                    }
+                    _state.update {
+                        it.copy(
+                            bulkTransferProgress = BulkTransferProgress(
+                                label = "Downloading ${downloadable.size} ${if (downloadable.size == 1) "item" else "items"}",
+                                processed = idx,
+                                total = downloadable.size,
+                                currentFileName = name,
+                                isShare = false,
+                            ),
+                        )
+                    }
+                    try {
+                        container.mediaDownloader.downloadToDevice(item)
+                        saved++
+                    } catch (_: Exception) {
+                        failed++
+                    }
+                }
+                val suffix = buildList {
+                    if (skippedLocked > 0) add("$skippedLocked locked skipped")
+                    if (failed > 0) add("$failed failed")
+                }.joinToString(", ")
+                showToast(
+                    if (saved > 0) {
+                        "Saved $saved ${if (saved == 1) "item" else "items"} to Downloads/Piks" +
+                            if (suffix.isNotEmpty()) " ($suffix)" else ""
+                    } else {
+                        "Failed to download selected items"
+                    },
+                )
+            } finally {
+                _state.update { it.copy(bulkTransferProgress = null) }
+            }
+        }
+    }
+
+    fun bulkShareItems(ids: List<String>, onPrepared: (List<PreparedShareFile>) -> Unit) {
+        if (ids.isEmpty() || _state.value.bulkTransferProgress != null) return
+        val unlocked = container.vaultManager.isUnlocked()
+        val selected = _state.value.items.filter { it.id in ids }
+        val shareable = selected.filter { !it.isEncrypted || unlocked }.take(30)
+        val skippedLocked = selected.count { it.isEncrypted && !unlocked }
+        if (shareable.isEmpty()) {
+            showToast("Unlock your Vault to share encrypted items")
+            openVaultUnlock()
+            return
+        }
+        if (selected.size > 30) {
+            showToast("Sharing first 30 selected items")
+        }
+        _state.update { it.copy(selectedIds = emptySet()) }
+        viewModelScope.launch {
+            val prepared = mutableListOf<PreparedShareFile>()
+            try {
+                shareable.forEachIndexed { idx, item ->
+                    val name = if (item.isEncrypted) {
+                        container.vaultManager.getCachedMetadata(item.id)?.filename ?: "Encrypted item"
+                    } else {
+                        item.filename ?: "Media item"
+                    }
+                    _state.update {
+                        it.copy(
+                            bulkTransferProgress = BulkTransferProgress(
+                                label = "Preparing ${shareable.size} ${if (shareable.size == 1) "item" else "items"} to share",
+                                processed = idx,
+                                total = shareable.size,
+                                currentFileName = name,
+                                isShare = true,
+                            ),
+                        )
+                    }
+                    try {
+                        prepared += container.mediaDownloader.prepareShareFile(item)
+                    } catch (_: Exception) {
+                    }
+                }
+            } finally {
+                _state.update { it.copy(bulkTransferProgress = null) }
+            }
+            if (prepared.isNotEmpty()) {
+                if (skippedLocked > 0) {
+                    showToast("Skipped $skippedLocked locked items")
+                }
+                onPrepared(prepared)
+            } else {
+                showToast("Unable to prepare selected items for sharing")
+            }
         }
     }
 

@@ -119,6 +119,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
@@ -244,26 +245,19 @@ fun LightboxScreen(
         dismissDragY = 0f
         isDismissDragging = false
 
-        // Silently warm adjacent photo HD cache so swiping left/right feels instant
-        val neighbors = listOfNotNull(
-            items.getOrNull(pagerState.currentPage + 1),
-            items.getOrNull(pagerState.currentPage - 1),
-        ).filter { !it.isVideo && (!it.isEncrypted || vaultUnlocked) }
-        for (neighbor in neighbors) {
-            if (container.hdBitmapCache.get(neighbor.id) != null) continue
-            launch(Dispatchers.IO) {
-                try {
-                    val key = PiksMediaCache.photoKey(neighbor.id)
-                    val diskBytes = container.mediaCache.get(key, vault = neighbor.isEncrypted)
-                    if (diskBytes != null) {
-                        val bmp = decodeFullResOrientedBitmap(diskBytes, maxDimension = 3840)
-                        if (bmp != null) {
-                            container.hdBitmapCache.put(neighbor.id, bmp)
-                        }
-                    }
-                } catch (_: Throwable) {
-                }
+        // Balanced neighbor prefetching: warm ±1 adjacent photos (network + decrypt + decode)
+        // and warm header + chunk 0 of the next video so swiping left/right feels instant.
+        val nextItem = items.getOrNull(pagerState.currentPage + 1)
+        val prevItem = items.getOrNull(pagerState.currentPage - 1)
+        if (nextItem != null && (!nextItem.isEncrypted || vaultUnlocked)) {
+            if (nextItem.isVideo) {
+                container.mediaPrefetcher.prefetchVideoStart(nextItem)
+            } else {
+                container.mediaPrefetcher.prefetchPhoto(nextItem)
             }
+        }
+        if (prevItem != null && !prevItem.isVideo && (!prevItem.isEncrypted || vaultUnlocked)) {
+            container.mediaPrefetcher.prefetchPhoto(prevItem)
         }
     }
 
@@ -974,72 +968,16 @@ private fun ZoomablePhotoPage(
         if (!activated) return@LaunchedEffect
         if (loadState is FullResLoadState.Ready && reloadTick == 0) return@LaunchedEffect
 
-        // 0. Instant RAM bitmap cache hit (0ms, zero Loading HD flash)
-        if (reloadTick == 0) {
-            container.hdBitmapCache.get(item.id)?.let { ramHit ->
-                loadState = FullResLoadState.Ready(ramHit, fromInstantCache = true)
-                return@LaunchedEffect
-            }
-        }
-
-        val cacheKey = PiksMediaCache.photoKey(item.id)
         try {
-            // 1. Disk cache hit — decode silently without flashing "Loading HD" pill!
-            val cachedBytes = withContext(Dispatchers.IO) {
-                container.mediaCache.get(cacheKey, vault = item.isEncrypted)
-            }
-            if (cachedBytes != null) {
-                val decoded = withContext(Dispatchers.Default) {
-                    decodeFullResOrientedBitmap(cachedBytes, maxDimension = 3840)
-                }
-                if (decoded != null) {
-                    container.hdBitmapCache.put(item.id, decoded)
-                    loadState = FullResLoadState.Ready(decoded, fromInstantCache = true)
-                    return@LaunchedEffect
-                }
+            val result = container.mediaPrefetcher.loadOrJoinPhoto(
+                item = item,
+                skipRamCache = reloadTick > 0,
+            ) { stage, pct ->
+                loadState = FullResLoadState.Loading(stage, pct)
             }
 
-            // 2. Network fetch — only now display the Loading HD progress pill
-            loadState = FullResLoadState.Loading("Loading HD", 0)
-            val expectedBytes = if (item.isEncrypted) {
-                item.encryptedSizeBytes ?: item.sizeBytes
-            } else {
-                item.sizeBytes
-            }
-            val rawBytes = container.api.fetchBytesWithProgress(
-                url = container.api.mediaBlobUrl(item.id),
-                expectedTotalBytes = expectedBytes,
-            ) { read, total ->
-                val pct = if (total > 0L) ((read * 100L) / total).toInt().coerceIn(0, 100) else null
-                loadState = FullResLoadState.Loading("Loading HD", pct)
-            }
-
-            val imageBytes = if (item.isEncrypted) {
-                loadState = FullResLoadState.Loading("Decrypting…", null)
-                withContext(Dispatchers.Default) {
-                    val fileKey = container.vaultManager.unwrapItemFileKey(item)
-                        ?: throw IllegalStateException("Vault locked")
-                    try {
-                        PiksCryptoEngine.decryptBufferPiks1(rawBytes, fileKey)
-                    } finally {
-                        fileKey.fill(0)
-                    }
-                }
-            } else {
-                rawBytes
-            }
-
-            // Persist decrypted / downloaded bytes in LRU app cache
-            withContext(Dispatchers.IO) {
-                container.mediaCache.put(cacheKey, imageBytes, vault = item.isEncrypted)
-            }
-
-            val decoded = withContext(Dispatchers.Default) {
-                decodeFullResOrientedBitmap(imageBytes, maxDimension = 3840)
-            } ?: throw IllegalStateException("Unsupported image format")
-
-            container.hdBitmapCache.put(item.id, decoded)
-            loadState = FullResLoadState.Ready(decoded, fromInstantCache = false)
+            val decoded = result.bitmap
+            loadState = FullResLoadState.Ready(decoded, fromInstantCache = result.fromInstantCache)
 
             // Backfill missing encrypted thumbnail on the server (synced from Web)
             if (item.isEncrypted && !item.hasThumb && vaultUnlocked) {
@@ -1057,7 +995,7 @@ private fun ZoomablePhotoPage(
                                 if (encThumb.size <= 2 * 1024 * 1024) {
                                     container.api.updateEncryptedThumb(item.id, encThumb)
                                     container.vaultManager.putCachedDecryptedThumb(item.id, thumbJpeg)
-                                    container.mediaCache.put(PiksMediaCache.thumbKey(item.id), thumbJpeg, vault = true)
+                                    container.mediaCache.putAsync(PiksMediaCache.thumbKey(item.id), thumbJpeg, vault = true)
                                     withContext(Dispatchers.Main) {
                                         onEncryptedThumbGenerated(item.id)
                                     }
@@ -1404,59 +1342,6 @@ private fun LightboxFilmstripRow(
     }
 }
 
-private fun decodeFullResOrientedBitmap(bytes: ByteArray, maxDimension: Int): Bitmap? {
-    var orientation = ExifInterface.ORIENTATION_NORMAL
-    try {
-        orientation = ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
-            ExifInterface.TAG_ORIENTATION,
-            ExifInterface.ORIENTATION_NORMAL,
-        )
-    } catch (_: Exception) {
-    }
-
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-    var sampleSize = 1
-    val longest = maxOf(bounds.outWidth, bounds.outHeight)
-    while (longest / (sampleSize * 2) >= maxDimension) {
-        sampleSize *= 2
-    }
-
-    val decodeOpts = BitmapFactory.Options().apply {
-        inSampleSize = sampleSize
-        inPreferredConfig = Bitmap.Config.ARGB_8888
-    }
-    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
-
-    val matrix = Matrix()
-    when (orientation) {
-        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
-        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
-        ExifInterface.ORIENTATION_TRANSPOSE -> {
-            matrix.postRotate(90f)
-            matrix.postScale(-1f, 1f)
-        }
-        ExifInterface.ORIENTATION_TRANSVERSE -> {
-            matrix.postRotate(270f)
-            matrix.postScale(-1f, 1f)
-        }
-        else -> return decoded
-    }
-
-    return try {
-        val oriented = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-        if (oriented !== decoded) decoded.recycle()
-        oriented
-    } catch (_: Exception) {
-        decoded
-    }
-}
-
 private fun encodeBitmapThumbnailJpeg(bitmap: Bitmap, maxDimension: Int): ByteArray? {
     return try {
         val longest = maxOf(bitmap.width, bitmap.height)
@@ -1480,6 +1365,13 @@ private fun encodeBitmapThumbnailJpeg(bitmap: Bitmap, maxDimension: Int): ByteAr
     }
 }
 
+private class VideoPlayerHolder(
+    val player: ExoPlayer,
+    val fileKey: ByteArray?,
+    val encryptedFactory: PiksEncryptedDataSource.Factory?,
+    val standardFactory: PiksCachedHttpDataSource.Factory?,
+)
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun VideoLightboxPage(
@@ -1497,9 +1389,20 @@ private fun VideoLightboxPage(
     var playbackError by remember(item.id, vaultUnlocked) { mutableStateOf<String?>(null) }
 
     val playerHolder = remember(item.id, vaultUnlocked) {
-        val player = ExoPlayer.Builder(context).build()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 750,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+            )
+            .build()
+        val player = ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .build()
         val fileKey = if (item.isEncrypted && vaultUnlocked) container.vaultManager.unwrapItemFileKey(item) else null
         var encryptedFactory: PiksEncryptedDataSource.Factory? = null
+        var standardFactory: PiksCachedHttpDataSource.Factory? = null
         val factory = if (item.isEncrypted && fileKey != null) {
             PiksEncryptedDataSource.Factory(
                 api = container.api,
@@ -1507,6 +1410,7 @@ private fun VideoLightboxPage(
                 mediaUrl = mediaUrl,
                 fileKey = fileKey,
                 cache = container.mediaCache,
+                encryptedSizeBytes = item.encryptedSizeBytes,
             ).also { encryptedFactory = it }
         } else if (item.sizeBytes > 0L) {
             PiksCachedHttpDataSource.Factory(
@@ -1515,7 +1419,7 @@ private fun VideoLightboxPage(
                 mediaUrl = mediaUrl,
                 totalSizeBytes = item.sizeBytes,
                 cache = container.mediaCache,
-            )
+            ).also { standardFactory = it }
         } else {
             OkHttpDataSource.Factory(container.okHttpClient)
         }
@@ -1523,7 +1427,7 @@ private fun VideoLightboxPage(
             .createMediaSource(ExoMediaItem.fromUri(Uri.parse(mediaUrl)))
         player.setMediaSource(source)
         player.prepare()
-        Triple(player, fileKey, encryptedFactory)
+        VideoPlayerHolder(player, fileKey, encryptedFactory, standardFactory)
     }
 
     DisposableEffect(item.id, vaultUnlocked) {
@@ -1545,17 +1449,18 @@ private fun VideoLightboxPage(
                 playbackError = error.localizedMessage ?: "Unable to stream video"
             }
         }
-        playerHolder.first.addListener(listener)
+        playerHolder.player.addListener(listener)
         onDispose {
-            playerHolder.first.removeListener(listener)
-            playerHolder.first.release()
-            playerHolder.third?.releaseKeys()
-            playerHolder.second?.fill(0)
+            playerHolder.player.removeListener(listener)
+            playerHolder.player.release()
+            playerHolder.encryptedFactory?.releaseKeys()
+            playerHolder.standardFactory?.release()
+            playerHolder.fileKey?.fill(0)
         }
     }
 
-    LaunchedEffect(active, playerHolder.first) {
-        playerHolder.first.playWhenReady = active
+    LaunchedEffect(active, playerHolder.player) {
+        playerHolder.player.playWhenReady = active
     }
 
     Box(
@@ -1569,7 +1474,7 @@ private fun VideoLightboxPage(
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
-                    player = playerHolder.first
+                    player = playerHolder.player
                     useController = true
                     controllerShowTimeoutMs = 3000
                     setControllerVisibilityListener(
@@ -1580,8 +1485,8 @@ private fun VideoLightboxPage(
                 }
             },
             update = { view ->
-                if (view.player !== playerHolder.first) {
-                    view.player = playerHolder.first
+                if (view.player !== playerHolder.player) {
+                    view.player = playerHolder.player
                 }
             },
             modifier = Modifier.fillMaxSize(),
@@ -1641,8 +1546,8 @@ private fun VideoLightboxPage(
                     onClick = {
                         playbackError = null
                         isBuffering = true
-                        playerHolder.first.prepare()
-                        playerHolder.first.playWhenReady = true
+                        playerHolder.player.prepare()
+                        playerHolder.player.playWhenReady = true
                     },
                 )
             }

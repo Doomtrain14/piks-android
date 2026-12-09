@@ -73,6 +73,16 @@ enum class StorageSaverTarget(val key: String) {
     }
 }
 
+enum class AlbumSortMode(val key: String, val label: String) {
+    RECENT("recent", "Recently updated"),
+    NAME_ASC("name", "Name A–Z"),
+    MOST_ITEMS("items", "Most items");
+
+    companion object {
+        fun fromKey(key: String?): AlbumSortMode = entries.firstOrNull { it.key == key } ?: RECENT
+    }
+}
+
 data class BackupSettings(
     val autoBackupEnabled: Boolean = false,
     val wifiOnly: Boolean = true,
@@ -123,6 +133,20 @@ class SettingsStore(private val context: Context) {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
+    }
+
+    val recentSearchesFlow: Flow<List<String>> = context.piksDataStore.data.map { prefs ->
+        prefs[KEY_RECENT_SEARCHES]
+            .orEmpty()
+            .split("\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(6)
+    }
+
+    val albumSortModeFlow: Flow<AlbumSortMode> = context.piksDataStore.data.map { prefs ->
+        AlbumSortMode.fromKey(prefs[KEY_ALBUM_SORT])
     }
 
     val gridDensityFlow: Flow<GridDensity> = context.piksDataStore.data.map { prefs ->
@@ -294,6 +318,38 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun recordRecentSearch(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        context.piksDataStore.edit { prefs ->
+            val existing = prefs[KEY_RECENT_SEARCHES]
+                .orEmpty()
+                .split("\n")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(clean, ignoreCase = true) }
+            prefs[KEY_RECENT_SEARCHES] = (listOf(clean) + existing).take(6).joinToString("\n")
+        }
+    }
+
+    suspend fun removeRecentSearch(query: String) {
+        context.piksDataStore.edit { prefs ->
+            val next = prefs[KEY_RECENT_SEARCHES]
+                .orEmpty()
+                .split("\n")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(query, ignoreCase = true) }
+            prefs[KEY_RECENT_SEARCHES] = next.joinToString("\n")
+        }
+    }
+
+    suspend fun clearRecentSearches() {
+        context.piksDataStore.edit { it.remove(KEY_RECENT_SEARCHES) }
+    }
+
+    suspend fun setAlbumSortMode(mode: AlbumSortMode) {
+        context.piksDataStore.edit { it[KEY_ALBUM_SORT] = mode.key }
+    }
+
     companion object {
         private val KEY_SERVER_URL = stringPreferencesKey("server_url")
         private val KEY_LAST_ACCOUNT_KEY = stringPreferencesKey("last_account_key")
@@ -320,6 +376,8 @@ class SettingsStore(private val context: Context) {
         private val KEY_APP_LOCK_LINK_VAULT = booleanPreferencesKey("app_lock_link_vault")
         private val KEY_APP_LOCK_TIMEOUT_SEC = intPreferencesKey("app_lock_timeout_sec")
         private val KEY_RECENT_TAGS = stringPreferencesKey("recent_tags")
+        private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
+        private val KEY_ALBUM_SORT = stringPreferencesKey("album_sort")
 
         const val DEFAULT_MAX_CACHE_MB = 512
         const val DEFAULT_ACCENT_COLOR_HEX = "#448AFF"

@@ -13,6 +13,12 @@ import java.io.OutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
@@ -35,6 +41,23 @@ object PiksCryptoEngine {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
+
+    private val aesGcmCipher: ThreadLocal<Cipher> = ThreadLocal.withInitial {
+        Cipher.getInstance("AES/GCM/NoPadding")
+    }
+
+    private val cryptoWorkerCount: Int =
+        Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+
+    private val cryptoPool: ExecutorService = Executors.newFixedThreadPool(
+        cryptoWorkerCount,
+        object : ThreadFactory {
+            private val idx = AtomicInteger(1)
+            override fun newThread(r: Runnable): Thread = Thread(r, "piks-crypto-${idx.getAndIncrement()}").apply {
+                isDaemon = true
+            }
+        },
+    )
 
     fun randomBytes(length: Int): ByteArray = ByteArray(length).also { secureRandom.nextBytes(it) }
 
@@ -69,31 +92,65 @@ object PiksCryptoEngine {
         return bytesToHex(digest.digest(bytes))
     }
 
+    fun newAesKeySpec(keyBytes: ByteArray): SecretKeySpec = SecretKeySpec(keyBytes, "AES")
+
+    fun aesGcmEncryptWithKey(
+        secretKey: SecretKeySpec,
+        nonce: ByteArray,
+        plaintext: ByteArray,
+        offset: Int = 0,
+        length: Int = plaintext.size,
+        aad: ByteArray? = null,
+    ): ByteArray {
+        val cipher = aesGcmCipher.get() ?: Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(128, nonce))
+        if (aad != null) cipher.updateAAD(aad)
+        return cipher.doFinal(plaintext, offset, length)
+    }
+
+    fun aesGcmDecryptWithKey(
+        secretKey: SecretKeySpec,
+        nonce: ByteArray,
+        ciphertext: ByteArray,
+        offset: Int = 0,
+        length: Int = ciphertext.size,
+        aad: ByteArray? = null,
+    ): ByteArray {
+        val cipher = aesGcmCipher.get() ?: Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, nonce))
+        if (aad != null) cipher.updateAAD(aad)
+        return cipher.doFinal(ciphertext, offset, length)
+    }
+
+    fun aesGcmDecryptInto(
+        secretKey: SecretKeySpec,
+        nonce: ByteArray,
+        input: ByteArray,
+        inputOffset: Int,
+        inputLength: Int,
+        output: ByteArray,
+        outputOffset: Int,
+        aad: ByteArray? = null,
+    ): Int {
+        val cipher = aesGcmCipher.get() ?: Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, nonce))
+        if (aad != null) cipher.updateAAD(aad)
+        return cipher.doFinal(input, inputOffset, inputLength, output, outputOffset)
+    }
+
     fun aesGcmEncrypt(
         keyBytes: ByteArray,
         nonce: ByteArray,
         plaintext: ByteArray,
         aad: ByteArray? = null,
-    ): ByteArray {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        val spec = GCMParameterSpec(128, nonce)
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), spec)
-        if (aad != null) cipher.updateAAD(aad)
-        return cipher.doFinal(plaintext)
-    }
+    ): ByteArray = aesGcmEncryptWithKey(newAesKeySpec(keyBytes), nonce, plaintext, 0, plaintext.size, aad)
 
     fun aesGcmDecrypt(
         keyBytes: ByteArray,
         nonce: ByteArray,
         ciphertext: ByteArray,
         aad: ByteArray? = null,
-    ): ByteArray {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        val spec = GCMParameterSpec(128, nonce)
-        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), spec)
-        if (aad != null) cipher.updateAAD(aad)
-        return cipher.doFinal(ciphertext)
-    }
+    ): ByteArray = aesGcmDecryptWithKey(newAesKeySpec(keyBytes), nonce, ciphertext, 0, ciphertext.size, aad)
 
     fun deriveKekFromPassphrase(
         passphrase: String,
@@ -427,17 +484,17 @@ object PiksCryptoEngine {
         val totalChunks = Piks1Format.getTotalChunks(header.plaintextSize, header.chunkSize)
         val maxEncChunk = header.chunkSize + Piks1Format.AUTH_TAG_SIZE
         val encBuffer = ByteArray(maxEncChunk)
+        val secretKey = newAesKeySpec(fileKey)
 
         var totalWritten = 0L
         for (i in 0 until totalChunks) {
             val plainLen = Piks1Format.getChunkPlaintextLength(header.plaintextSize, header.chunkSize, i)
             val encLen = plainLen + Piks1Format.AUTH_TAG_SIZE
             readFully(input, encBuffer, encLen)
-            val encSlice = if (encLen == encBuffer.size) encBuffer else encBuffer.copyOfRange(0, encLen)
             val isFinal = i == totalChunks - 1
             val nonce = Piks1Format.buildChunkNonce(header.noncePrefix, i)
             val aad = Piks1Format.buildChunkAad(header.cipherId, i, isFinal)
-            val plainChunk = aesGcmDecrypt(fileKey, nonce, encSlice, aad)
+            val plainChunk = aesGcmDecryptWithKey(secretKey, nonce, encBuffer, 0, encLen, aad)
             if (plainChunk.isNotEmpty()) {
                 output.write(plainChunk)
                 totalWritten += plainChunk.size.toLong()
@@ -467,21 +524,54 @@ object PiksCryptoEngine {
         }
         val totalChunks = Piks1Format.getTotalChunks(header.plaintextSize, header.chunkSize)
         val output = ByteArray(header.plaintextSize.toInt())
+        val secretKey = newAesKeySpec(fileKey)
 
-        var readOffset = Piks1Format.HEADER_SIZE
-        var writeOffset = 0
-        for (i in 0 until totalChunks) {
-            val plainLen = Piks1Format.getChunkPlaintextLength(header.plaintextSize, header.chunkSize, i)
+        if (totalChunks == 1) {
+            val plainLen = Piks1Format.getChunkPlaintextLength(header.plaintextSize, header.chunkSize, 0)
             val encLen = plainLen + Piks1Format.AUTH_TAG_SIZE
-            val encChunk = ciphertext.copyOfRange(readOffset, readOffset + encLen)
-            val isFinal = i == totalChunks - 1
-            val nonce = Piks1Format.buildChunkNonce(header.noncePrefix, i)
-            val aad = Piks1Format.buildChunkAad(header.cipherId, i, isFinal)
-            val plainChunk = aesGcmDecrypt(fileKey, nonce, encChunk, aad)
-            System.arraycopy(plainChunk, 0, output, writeOffset, plainChunk.size)
-            readOffset += encLen
-            writeOffset += plainChunk.size
+            val nonce = Piks1Format.buildChunkNonce(header.noncePrefix, 0)
+            val aad = Piks1Format.buildChunkAad(header.cipherId, 0, true)
+            aesGcmDecryptInto(secretKey, nonce, ciphertext, Piks1Format.HEADER_SIZE, encLen, output, 0, aad)
+            return output
         }
+
+        // Parallel zero-copy decryption across CPU cores directly into disjoint output slices
+        val encStride = header.chunkSize + Piks1Format.AUTH_TAG_SIZE
+        val futures = Array(totalChunks) { i ->
+            cryptoPool.submit(
+                Callable {
+                    val plainLen = Piks1Format.getChunkPlaintextLength(header.plaintextSize, header.chunkSize, i)
+                    val encLen = plainLen + Piks1Format.AUTH_TAG_SIZE
+                    val readOffset = Piks1Format.HEADER_SIZE + i * encStride
+                    val writeOffset = i * header.chunkSize
+                    val isFinal = i == totalChunks - 1
+                    val nonce = Piks1Format.buildChunkNonce(header.noncePrefix, i)
+                    val aad = Piks1Format.buildChunkAad(header.cipherId, i, isFinal)
+                    aesGcmDecryptInto(
+                        secretKey = secretKey,
+                        nonce = nonce,
+                        input = ciphertext,
+                        inputOffset = readOffset,
+                        inputLength = encLen,
+                        output = output,
+                        outputOffset = writeOffset,
+                        aad = aad,
+                    )
+                },
+            )
+        }
+
+        var firstError: Throwable? = null
+        for (f in futures) {
+            try {
+                f.get()
+            } catch (e: ExecutionException) {
+                if (firstError == null) firstError = e.cause ?: e
+            } catch (e: Throwable) {
+                if (firstError == null) firstError = e
+            }
+        }
+        firstError?.let { throw it }
         return output
     }
 

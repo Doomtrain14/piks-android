@@ -16,6 +16,7 @@ import com.piks.android.data.upload.DeviceMediaScanner
 import com.piks.android.data.upload.LocalSpaceCleaner
 import com.piks.android.data.upload.UploadPipeline
 import com.piks.android.media.MediaDownloader
+import com.piks.android.media.MediaPrefetcher
 import com.piks.android.media.PiksMediaCache
 import com.piks.android.media.PlaceNameResolver
 import com.piks.android.media.buildPiksImageLoader
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.io.File
@@ -90,6 +92,7 @@ class AppContainer(context: Context) {
     }
 
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
         .dispatcher(
             Dispatcher().apply {
                 maxRequests = 64
@@ -119,6 +122,7 @@ class AppContainer(context: Context) {
     val uploadPipeline = UploadPipeline(appContext, api, vaultManager, database)
     val uploadScheduler = BackgroundUploadScheduler(appContext, database, settingsStore)
     val mediaDownloader = MediaDownloader(appContext, api, vaultManager, mediaCache)
+    val mediaPrefetcher = MediaPrefetcher(api, vaultManager, mediaCache, hdBitmapCache)
     val placeNameResolver = PlaceNameResolver(appContext, api)
     val imageLoader: ImageLoader = buildPiksImageLoader(appContext, api, vaultManager, mediaCache)
 
