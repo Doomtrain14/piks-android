@@ -1,6 +1,7 @@
 package com.piks.android.crypto
 
 import android.util.LruCache
+import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.api.EncryptedMediaMetadata
 import com.piks.android.data.api.MediaItem
 import com.piks.android.data.api.PiksApiClient
@@ -43,8 +44,14 @@ class VaultManager(
     private val _backgroundKeyPersisted = MutableStateFlow(keyStore.contains(KEY_BACKGROUND_MK))
     val backgroundKeyPersisted: StateFlow<Boolean> = _backgroundKeyPersisted.asStateFlow()
 
+    private val _biometricVaultEnabled = MutableStateFlow(keyStore.contains(KEY_BIOMETRIC_VAULT_MK))
+    val biometricVaultEnabled: StateFlow<Boolean> = _biometricVaultEnabled.asStateFlow()
+
     private val _metaVersion = MutableStateFlow(0L)
     val metaVersion: StateFlow<Long> = _metaVersion.asStateFlow()
+
+    private val _shareKeyVersion = MutableStateFlow(0L)
+    val shareKeyVersion: StateFlow<Long> = _shareKeyVersion.asStateFlow()
 
     private val _autoLockDeadlineEpochMs = MutableStateFlow<Long?>(null)
     val autoLockDeadlineEpochMs: StateFlow<Long?> = _autoLockDeadlineEpochMs.asStateFlow()
@@ -60,7 +67,11 @@ class VaultManager(
 
     private val metadataCache = ConcurrentHashMap<String, EncryptedMediaMetadata>()
     private val fileKeyCache = ConcurrentHashMap<String, ByteArray>()
+    private val albumShareKeyCache = ConcurrentHashMap<String, ByteArray>()
     private val decryptedThumbCache = LruCache<String, ByteArray>(120)
+
+    @Volatile
+    private var shareKeypair: PiksCryptoEngine.ShareKeypair? = null
 
     fun isUnlocked(): Boolean = masterKey != null && _status.value == VaultStatus.UNLOCKED
 
@@ -115,6 +126,7 @@ class VaultManager(
         val savedBundle = api.setupVault(created.setupPayload)
         _bundle.value = savedBundle
         setRamKeys(created.masterKey)
+        ensureShareKeypairLoaded(created.masterKey, savedBundle)
         _status.value = VaultStatus.UNLOCKED
         scheduleAutoLock()
         created.recoveryKeyText
@@ -125,6 +137,7 @@ class VaultManager(
             ?: throw IllegalStateException("Vault has not been initialized yet")
         val mk = PiksCryptoEngine.unwrapMasterKeyWithPassphrase(currentBundle, passphrase)
         setRamKeys(mk)
+        ensureShareKeypairLoaded(mk, currentBundle)
         _status.value = VaultStatus.UNLOCKED
         scheduleAutoLock()
     }
@@ -134,6 +147,7 @@ class VaultManager(
             ?: throw IllegalStateException("Vault has not been initialized yet")
         val mk = PiksCryptoEngine.unwrapMasterKeyWithRecovery(currentBundle, recoveryKeyText)
         setRamKeys(mk)
+        ensureShareKeypairLoaded(mk, currentBundle)
         _status.value = VaultStatus.UNLOCKED
         scheduleAutoLock()
     }
@@ -172,6 +186,41 @@ class VaultManager(
         keyStore.remove(KEY_APPLOCK_MK)
     }
 
+    /**
+     * Standalone hardware-Keystore-wrapped copy of the Vault Master Key gated by BiometricPrompt,
+     * allowing 1-tap fingerprint/face Vault unlock even without App Lock enabled.
+     */
+    fun hasBiometricVaultUnlock(): Boolean = keyStore.contains(KEY_BIOMETRIC_VAULT_MK)
+
+    fun enableBiometricVaultUnlock(): Boolean {
+        val mk = masterKey ?: return false
+        keyStore.putBytes(KEY_BIOMETRIC_VAULT_MK, mk)
+        _biometricVaultEnabled.value = true
+        return true
+    }
+
+    fun disableBiometricVaultUnlock() {
+        keyStore.remove(KEY_BIOMETRIC_VAULT_MK)
+        _biometricVaultEnabled.value = false
+    }
+
+    suspend fun unlockFromBiometricVault(): Boolean {
+        if (masterKey != null) {
+            _status.value = VaultStatus.UNLOCKED
+            scheduleAutoLock()
+            return true
+        }
+        val persistedMk = keyStore.getBytes(KEY_BIOMETRIC_VAULT_MK)
+            ?: keyStore.getBytes(KEY_APPLOCK_MK)
+            ?: return false
+        setRamKeys(persistedMk)
+        val b = _bundle.value ?: runCatching { api.getVaultKeyBundle() }.getOrNull()?.also { _bundle.value = it }
+        if (b != null) ensureShareKeypairLoaded(persistedMk, b)
+        _status.value = VaultStatus.UNLOCKED
+        scheduleAutoLock()
+        return true
+    }
+
     fun unlockFromAppLockLink(): Boolean {
         if (masterKey != null) {
             _status.value = VaultStatus.UNLOCKED
@@ -182,6 +231,10 @@ class VaultManager(
         setRamKeys(persistedMk)
         _status.value = VaultStatus.UNLOCKED
         scheduleAutoLock()
+        scope.launch {
+            val b = _bundle.value ?: runCatching { api.getVaultKeyBundle() }.getOrNull()?.also { _bundle.value = it }
+            if (b != null) ensureShareKeypairLoaded(persistedMk, b)
+        }
         return true
     }
 
@@ -209,18 +262,144 @@ class VaultManager(
         onClearVaultDiskCache()
         disableBackgroundKeyPersistence()
         disableAppLockVaultLink()
+        disableBiometricVaultUnlock()
         _bundle.value = null
         _status.value = VaultStatus.LOADING
     }
 
+    fun registerAlbumShareKey(albumId: String, ask: ByteArray) {
+        albumShareKeyCache[albumId]?.fill(0)
+        albumShareKeyCache[albumId] = ask.copyOf()
+        _shareKeyVersion.value += 1
+        _metaVersion.value += 1
+    }
+
+    fun getCachedAlbumShareKey(albumId: String): ByteArray? = albumShareKeyCache[albumId]?.copyOf()
+
+    suspend fun resolveAlbumShareKey(album: AlbumSummary): ByteArray? = withContext(Dispatchers.Default) {
+        albumShareKeyCache[album.id]?.let { return@withContext it.copyOf() }
+        val mk = masterKey ?: return@withContext null
+
+        if (!album.isSharedWithMe && !album.ownerWrappedAskB64.isNullOrBlank() && !album.ownerAskIvB64.isNullOrBlank()) {
+            return@withContext try {
+                val ask = PiksCryptoEngine.unwrapAlbumShareKeyForOwner(
+                    mk,
+                    album.ownerWrappedAskB64,
+                    album.ownerAskIvB64,
+                )
+                albumShareKeyCache[album.id] = ask.copyOf()
+                _shareKeyVersion.value += 1
+                _metaVersion.value += 1
+                ask
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        val recipWrap = album.recipientWrappedAsk
+        if (album.isSharedWithMe && recipWrap != null) {
+            if (shareKeypair == null) {
+                val b = _bundle.value ?: runCatching { api.getVaultKeyBundle() }.getOrNull()?.also { _bundle.value = it }
+                if (b != null) ensureShareKeypairLoaded(mk, b)
+            }
+            val kp = shareKeypair ?: return@withContext null
+            return@withContext try {
+                val ask = PiksCryptoEngine.unwrapAlbumShareKeyForRecipient(
+                    kp.privateKey,
+                    kp.publicKey,
+                    recipWrap.wrappedAskB64,
+                    recipWrap.askIvB64,
+                    recipWrap.ephemeralPubB64,
+                )
+                albumShareKeyCache[album.id] = ask.copyOf()
+                _shareKeyVersion.value += 1
+                _metaVersion.value += 1
+                ask
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        null
+    }
+
+    private suspend fun ensureShareKeypairLoaded(mk: ByteArray, currentBundle: VaultKeyBundle) {
+        if (
+            !currentBundle.sharePublicKeyB64.isNullOrBlank() &&
+            !currentBundle.wrappedSharePrivateKeyB64.isNullOrBlank() &&
+            !currentBundle.sharePrivateKeyIvB64.isNullOrBlank()
+        ) {
+            runCatching {
+                val priv = PiksCryptoEngine.unwrapSharePrivateKey(
+                    mk,
+                    currentBundle.wrappedSharePrivateKeyB64,
+                    currentBundle.sharePrivateKeyIvB64,
+                )
+                shareKeypair = PiksCryptoEngine.ShareKeypair(
+                    publicKey = PiksCryptoEngine.fromBase64(currentBundle.sharePublicKeyB64),
+                    privateKey = priv,
+                )
+            }.onSuccess { return }
+        }
+        // Seamless one-time backfill for existing Vault accounts
+        runCatching {
+            val kp = PiksCryptoEngine.generateShareKeypair()
+            val (wrappedPriv, privIv) = PiksCryptoEngine.wrapSharePrivateKey(mk, kp.privateKey)
+            val saved = api.putVaultShareKeypair(
+                sharePublicKeyB64 = PiksCryptoEngine.toBase64(kp.publicKey),
+                wrappedSharePrivateKeyB64 = wrappedPriv,
+                sharePrivateKeyIvB64 = privIv,
+            )
+            _bundle.value = saved
+            if (
+                !saved.sharePublicKeyB64.isNullOrBlank() &&
+                !saved.wrappedSharePrivateKeyB64.isNullOrBlank() &&
+                !saved.sharePrivateKeyIvB64.isNullOrBlank()
+            ) {
+                val priv = PiksCryptoEngine.unwrapSharePrivateKey(
+                    mk,
+                    saved.wrappedSharePrivateKeyB64,
+                    saved.sharePrivateKeyIvB64,
+                )
+                shareKeypair = PiksCryptoEngine.ShareKeypair(
+                    publicKey = PiksCryptoEngine.fromBase64(saved.sharePublicKeyB64),
+                    privateKey = priv,
+                )
+                kp.privateKey.fill(0)
+            } else {
+                shareKeypair = kp
+            }
+        }
+    }
+
     fun unwrapItemFileKey(item: MediaItem): ByteArray? {
-        val mk = masterKey ?: return null
         fileKeyCache[item.id]?.let { return it.copyOf() }
-        val encFek = item.encryptedFileKeyB64 ?: return null
-        val fekIv = item.fileKeyIvB64 ?: return null
-        val unwrapped = PiksCryptoEngine.unwrapFileKey(mk, encFek, fekIv)
-        fileKeyCache[item.id] = unwrapped.copyOf()
-        return unwrapped
+        val mk = masterKey
+        val encFek = item.encryptedFileKeyB64
+        val fekIv = item.fileKeyIvB64
+        if (mk != null && !encFek.isNullOrBlank() && !fekIv.isNullOrBlank()) {
+            val unwrapped = PiksCryptoEngine.unwrapFileKey(mk, encFek, fekIv)
+            fileKeyCache[item.id] = unwrapped.copyOf()
+            return unwrapped
+        }
+        val sharedFek = item.sharedEncryptedFileKeyB64
+        val sharedIv = item.sharedFileKeyIvB64
+        if (!sharedFek.isNullOrBlank() && !sharedIv.isNullOrBlank()) {
+            val candidates = buildList {
+                item.albumIds?.forEach { aid -> albumShareKeyCache[aid]?.let { add(it) } }
+                albumShareKeyCache.values.forEach { add(it) }
+            }
+            for (ask in candidates) {
+                try {
+                    val unwrapped = PiksCryptoEngine.unwrapFileKeyForAlbum(ask, sharedFek, sharedIv)
+                    fileKeyCache[item.id] = unwrapped.copyOf()
+                    return unwrapped
+                } catch (_: Exception) {
+                    // try next album share key
+                }
+            }
+        }
+        return null
     }
 
     fun getCachedMetadata(mediaId: String): EncryptedMediaMetadata? = metadataCache[mediaId]
@@ -233,14 +412,11 @@ class VaultManager(
     suspend fun getDecryptedMetadata(item: MediaItem): EncryptedMediaMetadata? {
         if (!item.isEncrypted) return null
         metadataCache[item.id]?.let { return it }
-        val mk = masterKey ?: return null
-        val encFek = item.encryptedFileKeyB64 ?: return null
-        val fekIv = item.fileKeyIvB64 ?: return null
         val encMeta = item.encryptedMetadataB64 ?: return null
         val metaIv = item.metadataIvB64 ?: return null
 
         return withContext(Dispatchers.Default) {
-            val fek = PiksCryptoEngine.unwrapFileKey(mk, encFek, fekIv)
+            val fek = unwrapItemFileKey(item) ?: return@withContext null
             try {
                 val meta = PiksCryptoEngine.decryptMetadata(fek, encMeta, metaIv)
                 metadataCache[item.id] = meta
@@ -276,6 +452,10 @@ class VaultManager(
         dedupKey = null
         fileKeyCache.values.forEach { it.fill(0) }
         fileKeyCache.clear()
+        albumShareKeyCache.values.forEach { it.fill(0) }
+        albumShareKeyCache.clear()
+        shareKeypair?.privateKey?.fill(0)
+        shareKeypair = null
         metadataCache.clear()
         decryptedThumbCache.evictAll()
         _metaVersion.value += 1
@@ -298,5 +478,6 @@ class VaultManager(
     companion object {
         private const val KEY_BACKGROUND_MK = "vault_bg_master_key"
         private const val KEY_APPLOCK_MK = "vault_applock_master_key"
+        private const val KEY_BIOMETRIC_VAULT_MK = "vault_biometric_master_key"
     }
 }

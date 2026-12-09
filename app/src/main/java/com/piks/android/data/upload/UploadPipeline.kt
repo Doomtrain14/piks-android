@@ -273,6 +273,17 @@ class UploadPipeline(
             val (encMetaB64, metaIvB64) = PiksCryptoEngine.encryptMetadata(fileKey, meta)
             val encryptedTotalSize = Piks1Format.getEncryptedTotalSize(actualSize, Piks1Format.DEFAULT_CHUNK_SIZE)
 
+            val targetAlbumId = task.albumId?.takeIf { it.isNotBlank() }
+            val sharedWrap = targetAlbumId?.let { aid ->
+                vaultManager.getCachedAlbumShareKey(aid)?.let { ask ->
+                    try {
+                        PiksCryptoEngine.wrapFileKeyForAlbum(ask, fileKey)
+                    } finally {
+                        ask.fill(0)
+                    }
+                }
+            }
+
             val initRes = api.initUpload(
                 InitUploadPayload(
                     isEncrypted = true,
@@ -289,8 +300,10 @@ class UploadPipeline(
                     encryptedMetadataB64 = encMetaB64,
                     metadataIvB64 = metaIvB64,
                     cryptoVersion = Piks1Format.CRYPTO_VERSION,
-                    albumId = task.albumId?.takeIf { it.isNotBlank() },
+                    albumId = targetAlbumId,
                     uploadQuality = uploadQuality,
+                    sharedEncryptedFileKeyB64 = sharedWrap?.first,
+                    sharedFileKeyIvB64 = sharedWrap?.second,
                 ),
             )
             uploadId = initRes.uploadId

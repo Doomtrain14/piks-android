@@ -71,8 +71,9 @@ fun AdminScreen(
     onRefresh: () -> Unit,
     onRetrySync: () -> Unit,
     onUpdateSettings: (allowRegistration: Boolean?, defaultQuotaBytes: Long?, trashRetentionDays: Int?) -> Unit,
-    onCreateUser: (username: String, displayName: String?, password: String, role: String, quotaBytes: Long) -> Unit,
+    onCreateUser: (username: String, displayName: String?, password: String, role: String, quotaBytes: Long, hideFromShareSearch: Boolean) -> Unit,
     onToggleDisabled: (AdminUserSummary) -> Unit,
+    onToggleShareHidden: (AdminUserSummary) -> Unit = {},
     onDeleteUser: (AdminUserSummary) -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -352,23 +353,45 @@ fun AdminScreen(
                                 if (user.isDisabled) {
                                     Text("DISABLED", style = MaterialTheme.typography.labelSmall, color = c.danger)
                                 }
+                                if (user.hideFromShareSearch) {
+                                    Text("HIDDEN", style = MaterialTheme.typography.labelSmall, color = c.muted)
+                                }
                             }
                             Text(
                                 text = "@${user.username} · ${user.mediaCount} items (${user.encryptedCount} encrypted) · ${FormatUtils.formatBytes(user.usedBytes)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.subtle,
                             )
-                        }
-                        if (!isSelf) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { onToggleDisabled(user) }) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                TextButton(onClick = { onToggleShareHidden(user) }) {
                                     Text(
-                                        text = if (user.isDisabled) "Enable" else "Disable",
-                                        color = if (user.isDisabled) c.success else c.warning,
+                                        text = if (user.hideFromShareSearch) "Show in share" else "Hide from share",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.accent,
                                     )
                                 }
-                                IconButton(onClick = { deletingUser = user }) {
-                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete user", tint = c.danger)
+                                if (!isSelf) {
+                                    TextButton(onClick = { onToggleDisabled(user) }) {
+                                        Text(
+                                            text = if (user.isDisabled) "Enable" else "Disable",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (user.isDisabled) c.success else c.warning,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { deletingUser = user },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.DeleteOutline,
+                                            contentDescription = "Delete user",
+                                            tint = c.danger,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -382,9 +405,9 @@ fun AdminScreen(
 
     if (showCreateUser) {
         CreateUserDialog(
-            onCreate = { u, d, pw, role, quota ->
+            onCreate = { u, d, pw, role, quota, hideShare ->
                 showCreateUser = false
-                onCreateUser(u, d, pw, role, quota)
+                onCreateUser(u, d, pw, role, quota, hideShare)
             },
             onDismiss = { showCreateUser = false },
         )
@@ -465,7 +488,7 @@ private fun AdminStatCard(
 
 @Composable
 private fun CreateUserDialog(
-    onCreate: (username: String, displayName: String?, password: String, role: String, quotaBytes: Long) -> Unit,
+    onCreate: (username: String, displayName: String?, password: String, role: String, quotaBytes: Long, hideFromShareSearch: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -474,6 +497,7 @@ private fun CreateUserDialog(
     var password by remember { mutableStateOf("") }
     var role by remember { mutableStateOf("user") }
     var quotaGb by remember { mutableStateOf("0") }
+    var hideFromShareSearch by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -502,6 +526,22 @@ private fun CreateUserDialog(
                     label = "Storage quota GB (0 = unlimited)",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Exclude from share search",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = hideFromShareSearch,
+                        onCheckedChange = { hideFromShareSearch = it },
+                    )
+                }
             }
         },
         confirmButton = {
@@ -510,7 +550,7 @@ private fun CreateUserDialog(
                 enabled = username.trim().length >= 3 && password.length >= 8,
                 onClick = {
                     val qBytes = (quotaGb.toLongOrNull() ?: 0L) * 1024L * 1024L * 1024L
-                    onCreate(username.trim(), displayName.trim().ifBlank { null }, password, role, qBytes)
+                    onCreate(username.trim(), displayName.trim().ifBlank { null }, password, role, qBytes, hideFromShareSearch)
                 },
             )
         },

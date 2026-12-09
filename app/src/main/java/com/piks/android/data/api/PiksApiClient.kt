@@ -153,6 +153,20 @@ class PiksApiClient(
             ?: throw ApiException(500, "Missing vault bundle in response")
     }
 
+    suspend fun putVaultShareKeypair(
+        sharePublicKeyB64: String,
+        wrappedSharePrivateKeyB64: String,
+        sharePrivateKeyIvB64: String,
+    ): VaultKeyBundle {
+        val body = buildJsonObject {
+            put("sharePublicKeyB64", sharePublicKeyB64)
+            put("wrappedSharePrivateKeyB64", wrappedSharePrivateKeyB64)
+            put("sharePrivateKeyIvB64", sharePrivateKeyIvB64)
+        }
+        return requestJson("PUT", "/api/vault/share-keypair", body, VaultBundleResponse.serializer()).bundle
+            ?: throw ApiException(500, "Server returned empty vault bundle")
+    }
+
     // --- Uploads ---
 
     suspend fun checkDuplicate(contentHash: String): DuplicateMatch? {
@@ -402,13 +416,20 @@ class PiksApiClient(
         val req = Request.Builder()
             .url(url)
             .header("Range", "bytes=$start-$end")
+            .header("Accept-Encoding", "identity")
             .get()
             .build()
         okHttpClient.newCall(req).execute().use { resp ->
             if (resp.code != 206 && resp.code != 200) {
                 throw ApiException(resp.code, "HTTP ${resp.code} fetching byte range $start-$end")
             }
-            return resp.body?.bytes() ?: ByteArray(0)
+            val bytes = resp.body?.bytes() ?: ByteArray(0)
+            if (resp.code == 200 && bytes.size.toLong() > (end - start + 1L)) {
+                val safeStart = start.toInt().coerceIn(0, bytes.size)
+                val safeEndExclusive = (end + 1L).toInt().coerceIn(safeStart, bytes.size)
+                return bytes.copyOfRange(safeStart, safeEndExclusive)
+            }
+            return bytes
         }
     }
 
@@ -416,6 +437,178 @@ class PiksApiClient(
 
     suspend fun listAlbums(): List<AlbumSummary> =
         requestJson("GET", "/api/albums", serializer = AlbumsResponse.serializer()).albums
+
+    suspend fun listAlbumsWithShared(): AlbumsResponse =
+        requestJson("GET", "/api/albums", serializer = AlbumsResponse.serializer())
+
+    suspend fun leaveSharedAlbum(albumId: String) {
+        requestJson("DELETE", "/api/albums/${encodeSegment(albumId)}/leave", serializer = OkResponse.serializer())
+    }
+
+    // --- Album Sharing ---
+
+    suspend fun searchShareableUsers(query: String = ""): List<ShareableUser> {
+        val base = "${baseUrl()}/api/users/shareable".toHttpUrlOrNull()
+            ?: throw ApiException(0, "Invalid server URL")
+        val url = if (query.isNotBlank()) {
+            base.newBuilder().addQueryParameter("q", query.trim()).build()
+        } else {
+            base
+        }
+        val req = Request.Builder().url(url).get().build()
+        return withContext(Dispatchers.IO) { executeAndParse(req, ShareableUsersResponse.serializer()) }.users
+    }
+
+    suspend fun getAlbumShares(albumId: String): AlbumShareDetails =
+        requestJson(
+            "GET",
+            "/api/albums/${encodeSegment(albumId)}/shares",
+            serializer = AlbumShareDetailsResponse.serializer(),
+        ).shares
+
+    suspend fun putAlbumShareKey(
+        albumId: String,
+        ownerWrappedAskB64: String? = null,
+        ownerAskIvB64: String? = null,
+        rotate: Boolean = false,
+        itemKeys: List<Triple<String, String, String>> = emptyList(), // (mediaId, wrappedFekB64, fekIvB64)
+        recipientKeys: List<Pair<String, com.piks.android.crypto.PiksCryptoEngine.RecipientWrappedAsk>> = emptyList(),
+    ): AlbumShareDetails {
+        val body = buildJsonObject {
+            ownerWrappedAskB64?.let { put("ownerWrappedAskB64", it) }
+            ownerAskIvB64?.let { put("ownerAskIvB64", it) }
+            if (rotate) put("rotate", true)
+            if (itemKeys.isNotEmpty()) {
+                put(
+                    "itemKeys",
+                    buildJsonArray {
+                        itemKeys.forEach { (mid, wf, iv) ->
+                            add(
+                                buildJsonObject {
+                                    put("mediaId", mid)
+                                    put("wrappedFekB64", wf)
+                                    put("fekIvB64", iv)
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+            if (recipientKeys.isNotEmpty()) {
+                put(
+                    "recipientKeys",
+                    buildJsonArray {
+                        recipientKeys.forEach { (uid, rk) ->
+                            add(
+                                buildJsonObject {
+                                    put("userId", uid)
+                                    put("wrappedAskB64", rk.wrappedAskB64)
+                                    put("askIvB64", rk.askIvB64)
+                                    put("ephemeralPubB64", rk.ephemeralPubB64)
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+        }
+        return requestJson(
+            "PUT",
+            "/api/albums/${encodeSegment(albumId)}/share-key",
+            body,
+            AlbumShareDetailsResponse.serializer(),
+        ).shares
+    }
+
+    suspend fun upsertAlbumUserShare(
+        albumId: String,
+        userId: String,
+        canUpload: Boolean,
+        allowDownload: Boolean,
+        includeEncrypted: Boolean,
+        wrappedAsk: com.piks.android.crypto.PiksCryptoEngine.RecipientWrappedAsk? = null,
+    ): AlbumShareDetails {
+        val body = buildJsonObject {
+            put("userId", userId)
+            put("canUpload", canUpload)
+            put("allowDownload", allowDownload)
+            put("includeEncrypted", includeEncrypted)
+            wrappedAsk?.let {
+                put("wrappedAskB64", it.wrappedAskB64)
+                put("askIvB64", it.askIvB64)
+                put("ephemeralPubB64", it.ephemeralPubB64)
+            }
+        }
+        return requestJson(
+            "POST",
+            "/api/albums/${encodeSegment(albumId)}/shares/users",
+            body,
+            AlbumShareDetailsResponse.serializer(),
+        ).shares
+    }
+
+    suspend fun updateAlbumUserShare(
+        albumId: String,
+        targetUserId: String,
+        canUpload: Boolean? = null,
+        allowDownload: Boolean? = null,
+        includeEncrypted: Boolean? = null,
+        wrappedAsk: com.piks.android.crypto.PiksCryptoEngine.RecipientWrappedAsk? = null,
+    ): AlbumShareDetails {
+        val body = buildJsonObject {
+            canUpload?.let { put("canUpload", it) }
+            allowDownload?.let { put("allowDownload", it) }
+            includeEncrypted?.let { put("includeEncrypted", it) }
+            wrappedAsk?.let {
+                put("wrappedAskB64", it.wrappedAskB64)
+                put("askIvB64", it.askIvB64)
+                put("ephemeralPubB64", it.ephemeralPubB64)
+            }
+        }
+        return requestJson(
+            "PATCH",
+            "/api/albums/${encodeSegment(albumId)}/shares/users/${encodeSegment(targetUserId)}",
+            body,
+            AlbumShareDetailsResponse.serializer(),
+        ).shares
+    }
+
+    suspend fun removeAlbumUserShare(albumId: String, targetUserId: String): AlbumShareDetails =
+        requestJson(
+            "DELETE",
+            "/api/albums/${encodeSegment(albumId)}/shares/users/${encodeSegment(targetUserId)}",
+            serializer = AlbumShareDetailsResponse.serializer(),
+        ).shares
+
+    suspend fun createAlbumPublicLink(
+        albumId: String,
+        label: String? = null,
+        password: String? = null,
+        expiresAt: String? = null,
+        allowDownload: Boolean = true,
+        includeEncrypted: Boolean = false,
+    ): CreatePublicLinkResponse {
+        val body = buildJsonObject {
+            if (!label.isNullOrBlank()) put("label", label.trim())
+            if (!password.isNullOrBlank()) put("password", password)
+            if (!expiresAt.isNullOrBlank()) put("expiresAt", expiresAt)
+            put("allowDownload", allowDownload)
+            put("includeEncrypted", includeEncrypted)
+        }
+        return requestJson(
+            "POST",
+            "/api/albums/${encodeSegment(albumId)}/shares/public",
+            body,
+            CreatePublicLinkResponse.serializer(),
+        )
+    }
+
+    suspend fun deleteAlbumPublicLink(albumId: String, linkId: String): AlbumShareDetails =
+        requestJson(
+            "DELETE",
+            "/api/albums/${encodeSegment(albumId)}/shares/public/${encodeSegment(linkId)}",
+            serializer = AlbumShareDetailsResponse.serializer(),
+        ).shares
 
     suspend fun getAlbum(id: String): AlbumSummary =
         requestJson("GET", "/api/albums/${encodeSegment(id)}", serializer = AlbumResponse.serializer()).album
@@ -458,9 +651,29 @@ class PiksApiClient(
         requestJson("DELETE", "/api/albums/${encodeSegment(id)}", serializer = OkResponse.serializer())
     }
 
-    suspend fun addAlbumItems(albumId: String, mediaIds: List<String>): AlbumSummary {
+    suspend fun addAlbumItems(
+        albumId: String,
+        mediaIds: List<String>,
+        sharedKeys: List<Triple<String, String, String>> = emptyList(),
+    ): AlbumSummary {
         val body = buildJsonObject {
             put("mediaIds", buildJsonArray { mediaIds.forEach { add(JsonPrimitive(it)) } })
+            if (sharedKeys.isNotEmpty()) {
+                put(
+                    "sharedKeys",
+                    buildJsonArray {
+                        sharedKeys.forEach { (mid, wf, iv) ->
+                            add(
+                                buildJsonObject {
+                                    put("mediaId", mid)
+                                    put("wrappedFekB64", wf)
+                                    put("fekIvB64", iv)
+                                },
+                            )
+                        }
+                    },
+                )
+            }
         }
         return requestJson("POST", "/api/albums/${encodeSegment(albumId)}/items", body, AlbumResponse.serializer()).album
     }
@@ -483,6 +696,7 @@ class PiksApiClient(
         password: String,
         role: String,
         quotaBytes: Long,
+        hideFromShareSearch: Boolean = false,
     ): AdminUserSummary {
         val body = buildJsonObject {
             put("username", username)
@@ -490,6 +704,7 @@ class PiksApiClient(
             put("password", password)
             put("role", role)
             put("quotaBytes", quotaBytes)
+            if (hideFromShareSearch) put("hideFromShareSearch", true)
         }
         return requestJson("POST", "/api/admin/users", body, AdminUserResponse.serializer()).user
     }
@@ -500,6 +715,7 @@ class PiksApiClient(
         role: String? = null,
         quotaBytes: Long? = null,
         isDisabled: Boolean? = null,
+        hideFromShareSearch: Boolean? = null,
         newPassword: String? = null,
     ) {
         val body = buildJsonObject {
@@ -507,6 +723,7 @@ class PiksApiClient(
             role?.let { put("role", it) }
             quotaBytes?.let { put("quotaBytes", it) }
             isDisabled?.let { put("isDisabled", it) }
+            hideFromShareSearch?.let { put("hideFromShareSearch", it) }
             if (!newPassword.isNullOrEmpty()) put("newPassword", newPassword)
         }
         requestJson("PATCH", "/api/admin/users/${encodeSegment(id)}", body, OkResponse.serializer())

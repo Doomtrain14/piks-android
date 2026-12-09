@@ -24,6 +24,7 @@ data class UserProfile(
     val avatarUpdatedAt: String? = null,
     val hasVault: Boolean = false,
     val isDisabled: Boolean = false,
+    val hideFromShareSearch: Boolean = false,
     val createdAt: String = "",
     val trashCount: Int = 0,
     val trashSizeBytes: Long = 0L,
@@ -49,6 +50,9 @@ data class VaultKeyBundle(
     val wrapIvB64: String,
     val recoveryWrappedMkB64: String? = null,
     val recoveryWrapIvB64: String? = null,
+    val sharePublicKeyB64: String? = null,
+    val wrappedSharePrivateKeyB64: String? = null,
+    val sharePrivateKeyIvB64: String? = null,
     val updatedAt: String = "",
 )
 
@@ -60,6 +64,9 @@ data class VaultSetupPayload(
     val wrapIvB64: String,
     val recoveryWrappedMkB64: String,
     val recoveryWrapIvB64: String,
+    val sharePublicKeyB64: String? = null,
+    val wrappedSharePrivateKeyB64: String? = null,
+    val sharePrivateKeyIvB64: String? = null,
 )
 
 @Serializable
@@ -129,6 +136,10 @@ data class MediaItem(
     val cryptoVersion: Int? = null,
     val albumIds: List<String>? = null,
     val placeName: String? = null,
+    val sharedEncryptedFileKeyB64: String? = null,
+    val sharedFileKeyIvB64: String? = null,
+    val ownerDisplayName: String? = null,
+    val ownerUsername: String? = null,
 ) {
     val isVideo: Boolean get() = mediaType == "video"
 }
@@ -153,6 +164,15 @@ data class TimelineBucketsResponse(
 
 @Immutable
 @Serializable
+data class WrappedAlbumShareKey(
+    val wrappedAskB64: String,
+    val askIvB64: String,
+    val ephemeralPubB64: String,
+    val askVersion: Int = 1,
+)
+
+@Immutable
+@Serializable
 data class AlbumSummary(
     val id: String,
     val name: String,
@@ -162,7 +182,93 @@ data class AlbumSummary(
     val itemCount: Int = 0,
     val createdAt: String = "",
     val updatedAt: String = "",
+    val isShared: Boolean = false,
+    val shareCount: Int = 0,
+    val hasPublicLink: Boolean = false,
+    val isSharedWithMe: Boolean = false,
+    val ownerId: String? = null,
+    val ownerUsername: String? = null,
+    val ownerDisplayName: String? = null,
+    val canUpload: Boolean = true,
+    val allowDownload: Boolean = true,
+    val includeEncrypted: Boolean = true,
+    val ownerWrappedAskB64: String? = null,
+    val ownerAskIvB64: String? = null,
+    val askVersion: Int = 0,
+    val needsKeySync: Boolean = false,
+    val recipientWrappedAsk: WrappedAlbumShareKey? = null,
 )
+
+@Immutable
+@Serializable
+data class ShareableUser(
+    val id: String,
+    val username: String,
+    val displayName: String,
+    val hasAvatar: Boolean = false,
+    val avatarUpdatedAt: String? = null,
+    val hasVault: Boolean = false,
+    val sharePublicKeyB64: String? = null,
+)
+
+@Immutable
+@Serializable
+data class AlbumShareRecipient(
+    val id: String,
+    val albumId: String,
+    val userId: String,
+    val username: String,
+    val displayName: String,
+    val hasAvatar: Boolean = false,
+    val avatarUpdatedAt: String? = null,
+    val hasVault: Boolean = false,
+    val sharePublicKeyB64: String? = null,
+    val canUpload: Boolean = false,
+    val allowDownload: Boolean = true,
+    val includeEncrypted: Boolean = false,
+    val hasWrappedAsk: Boolean = false,
+    val askVersion: Int = 0,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class AlbumPublicLink(
+    val id: String,
+    val albumId: String,
+    val token: String,
+    val label: String = "",
+    val hasPassword: Boolean = false,
+    val expiresAt: String? = null,
+    val allowDownload: Boolean = true,
+    val includeEncrypted: Boolean = false,
+    val isActive: Boolean = true,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class AlbumShareDetails(
+    val albumId: String,
+    val ownerWrappedAskB64: String? = null,
+    val ownerAskIvB64: String? = null,
+    val askVersion: Int = 0,
+    val encryptedItemCount: Int = 0,
+    val wrappedItemCount: Int = 0,
+    val recipients: List<AlbumShareRecipient> = emptyList(),
+    val publicLinks: List<AlbumPublicLink> = emptyList(),
+)
+
+@Serializable
+data class ShareableUsersResponse(val users: List<ShareableUser> = emptyList())
+
+@Serializable
+data class AlbumShareDetailsResponse(val shares: AlbumShareDetails)
+
+@Serializable
+data class CreatePublicLinkResponse(val link: AlbumPublicLink, val shares: AlbumShareDetails)
 
 @Serializable
 data class DuplicateMatch(
@@ -197,6 +303,9 @@ data class InitUploadPayload(
     val cryptoVersion: Int? = null,
     val albumId: String? = null,
     val uploadQuality: String? = null,
+    val sharedEncryptedFileKeyB64: String? = null,
+    val sharedFileKeyIvB64: String? = null,
+    val sharedAskVersion: Int? = null,
 )
 
 @Serializable
@@ -272,6 +381,7 @@ data class AdminUserSummary(
     val autoLockMinutes: Int = 30,
     val hasVault: Boolean = false,
     val isDisabled: Boolean = false,
+    val hideFromShareSearch: Boolean = false,
     val createdAt: String = "",
     val mediaCount: Int = 0,
     val encryptedCount: Int = 0,
@@ -308,7 +418,10 @@ data class VaultBundleResponse(val bundle: VaultKeyBundle? = null)
 data class MediaItemResponse(val item: MediaItem)
 
 @Serializable
-data class AlbumsResponse(val albums: List<AlbumSummary>)
+data class AlbumsResponse(
+    val albums: List<AlbumSummary> = emptyList(),
+    val sharedAlbums: List<AlbumSummary> = emptyList(),
+)
 
 @Serializable
 data class AlbumResponse(val album: AlbumSummary)

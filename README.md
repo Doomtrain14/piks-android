@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.0.31-448AFF?style=for-the-badge" alt="Version v0.0.31" />
+  <img src="https://img.shields.io/badge/version-v0.0.37-448AFF?style=for-the-badge" alt="Version v0.0.37" />
   <img src="https://img.shields.io/badge/Android-8.0%2B-34A853?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin & Jetpack Compose" />
   <img src="https://img.shields.io/badge/Encryption-PIKS1%20AES--256--GCM-FBBC04?style=for-the-badge&logo=letsencrypt&logoColor=black" alt="PIKS1 AES-256-GCM" />
@@ -26,7 +26,7 @@
   - **Bulk Download &amp; Bulk Multi-Share**: Save multiple selected items (decrypting on-device into `Downloads/Piks`) or share multiple photos/videos natively (`ACTION_SEND_MULTIPLE`) with live progress
   - Cinema-minimal full-screen Lightbox with pinch/double-tap zoom, swipe-down dismiss, bottom mini thumbnail filmstrip scroller (for both photos and videos), progressive low-res → full-res HD loading, EXIF details, and native Share sheet
   - **Quick Tagging &amp; Bulk Tagging**: 1-tap Tag button in the Lightbox top bar and floating multi-select dock with **Recently used** tags and smart **Suggested** tag chips
-  - **Albums**: Create &amp; manage albums, pick or reset **custom album covers** directly inside the album view, and sort with persisted **Album Sorting** (**Recently updated**, **Name A–Z**, **Most items**)
+  - **Albums &amp; Zero-Knowledge Album Sharing**: Create &amp; manage albums, pick or reset **custom album covers** directly inside the album view, and sort with persisted **Album Sorting** (**Recently updated**, **Name A–Z**, **Most items**). Share albums with other Piks users (fine-grained **Can upload**, **Allow download**, and **Include encrypted** permissions with E2EE per-recipient album share keys, automatic/one-tap key sync &amp; rotation, and a dedicated **Shared with me** section) or generate **Public Share Links** (optional label, password, expiry, download toggle, and URL-fragment zero-knowledge key `#k=...` that never touches the server)
   - **Smart Search &amp; Interactive Suggestions**: Search-focus panel with **Quick filters** (`Photos`, `Videos`, `Favorites`, `Encrypted`), removable **Recent searches**, and **Top tags** — matching filenames, cameras, lenses, tags, albums, and resolved place names (including unlocked encrypted items client-side)
   - **On This Day** Memories carousel and **Places** interactive map (minimalist Esri World Gray Canvas + detailed OpenStreetMap toggle, server-synced Light/Dark map style, and reverse-geocoded place names)
   - **In-App Photo Editor**: Crop, aspect presets, rotate, flip, brightness/contrast/saturation/warmth adjustments, and Save Copy to Piks / Save to Device / Share
@@ -50,7 +50,7 @@
   - **Free Up Device Space**: Local device cleaner for already-backed-up media with scan preview, batched cleanup progress, and summary reporting
   - **Offline / Server-Unreachable Banner**: Real-time `ConnectivityManager` monitoring with a calm status banner, **Retry** button, and automatic refresh on reconnect
 - **Appearance, Admin &amp; Sync**
-  - **Daylight** light theme &amp; **One Dark** dark theme, 8 accent color presets + custom hex, profile avatars synced across Android and Web, and built-in **Administrator dashboard** for admin accounts
+  - **Daylight** light theme &amp; **One Dark** dark theme, 8 accent color presets + custom hex, profile avatars synced across Android and Web, and built-in **Administrator dashboard** for admin accounts (including per-user **Hide from share / Exclude from share search** privacy controls)
 
 ---
 

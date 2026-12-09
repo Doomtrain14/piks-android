@@ -51,6 +51,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.AddToPhotos
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
@@ -204,12 +206,15 @@ fun GalleryScreen(
     gridAspect: GridAspect = GridAspect.SQUARE,
     gridSpacing: GridSpacing = GridSpacing.NORMAL,
     vaultStatus: VaultStatus,
+    shareKeyVersion: Long = 0L,
     selectedIds: Set<String>,
     memories: List<MemoryYearGroup> = emptyList(),
     matchingAlbums: List<AlbumSummary> = emptyList(),
     imageLoader: ImageLoader,
     onBackFromAlbum: () -> Unit,
     onSetAlbumCover: (albumId: String, coverMediaId: String?) -> Unit = { _, _ -> },
+    onShareAlbum: (AlbumSummary) -> Unit = {},
+    onLeaveSharedAlbum: (String) -> Unit = {},
     onOpenAlbumFromSearch: (String) -> Unit = {},
     onTypeFilterChange: (String) -> Unit,
     onEncFilterChange: (String) -> Unit,
@@ -250,6 +255,7 @@ fun GalleryScreen(
     var draftTo by remember(dateTo) { mutableStateOf(dateTo) }
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
     var showBulkPermanentConfirm by remember { mutableStateOf(false) }
+    var showLeaveSharedConfirm by remember(album?.id) { mutableStateOf(false) }
     val activeFilterCount = (if (typeFilter != "all") 1 else 0) +
         (if (encFilter != "all") 1 else 0) +
         (if (dateFrom.isNotBlank() || dateTo.isNotBlank()) 1 else 0)
@@ -358,7 +364,7 @@ fun GalleryScreen(
                         if (item.isEncrypted && !vaultUnlocked) continue
                         if (prefetchedIds.add(item.id)) {
                             val req = ImageRequest.Builder(context)
-                                .data(PiksImageRequest(item = item, fullSize = false, vaultUnlocked = vaultUnlocked))
+                                .data(PiksImageRequest(item = item, fullSize = false, vaultUnlocked = vaultUnlocked, shareKeyVersion = shareKeyVersion))
                                 .size(targetTilePx, targetTilePx)
                                 .precision(Precision.INEXACT)
                                 .memoryCachePolicy(CachePolicy.ENABLED)
@@ -513,40 +519,146 @@ fun GalleryScreen(
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = album.name,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = c.ink,
-                                )
-                                if (album.description.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
                                     Text(
-                                        text = album.description,
+                                        text = album.name,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = c.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (album.isSharedWithMe) {
+                                        Text(
+                                            text = if (album.canUpload) "Can upload" else "View only",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.accentInk,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(c.accentSoft)
+                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                val subtitle = if (album.isSharedWithMe) {
+                                    val ownerText = album.ownerDisplayName ?: album.ownerUsername ?: "user"
+                                    buildString {
+                                        append("Shared by $ownerText")
+                                        if (album.description.isNotBlank()) append(" · ${album.description}")
+                                    }
+                                } else {
+                                    album.description
+                                }
+                                if (subtitle.isNotBlank()) {
+                                    Text(
+                                        text = subtitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = c.muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
-                            if (items.isNotEmpty()) {
+                            if (!album.isSharedWithMe) {
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(c.surfaceSubtle)
-                                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
-                                        .clickable { showCoverPickerSheet = true }
+                                        .background(if (album.isShared) c.accentSoft else c.surfaceSubtle)
+                                        .border(
+                                            1.dp,
+                                            if (album.isShared) c.accent.copy(alpha = 0.45f) else c.border,
+                                            RoundedCornerShape(8.dp),
+                                        )
+                                        .clickable { onShareAlbum(album) }
                                         .padding(horizontal = 10.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Image,
-                                        contentDescription = "Change cover",
-                                        tint = c.muted,
+                                        imageVector = Icons.Outlined.Share,
+                                        contentDescription = "Share album",
+                                        tint = if (album.isShared) c.accentInk else c.muted,
                                         modifier = Modifier.size(15.dp),
                                     )
                                     Text(
-                                        text = "Cover",
+                                        text = if (album.isShared) "Shared" else "Share",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = c.ink,
+                                        color = if (album.isShared) c.accentInk else c.ink,
+                                    )
+                                }
+                                if (items.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(c.surfaceSubtle)
+                                            .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                                            .clickable { showCoverPickerSheet = true }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Image,
+                                            contentDescription = "Change cover",
+                                            tint = c.muted,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = "Cover",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = c.ink,
+                                        )
+                                    }
+                                }
+                            } else {
+                                if (album.canUpload) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(c.accentSoft)
+                                            .border(1.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                            .clickable { onOpenUpload() }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CloudUpload,
+                                            contentDescription = "Upload to shared album",
+                                            tint = c.accentInk,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                        Text(
+                                            text = "Upload",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = c.accentInk,
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(c.surfaceSubtle)
+                                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                                        .clickable { showLeaveSharedConfirm = true }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.Logout,
+                                        contentDescription = "Leave shared album",
+                                        tint = c.danger,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = "Leave",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = c.danger,
                                     )
                                 }
                             }
@@ -991,6 +1103,7 @@ fun GalleryScreen(
                             MediaGridTile(
                                 item = row.item,
                                 vaultUnlocked = vaultUnlocked,
+                                shareKeyVersion = shareKeyVersion,
                                 selected = selected,
                                 selectionMode = selectionMode,
                                 showAlbumBadge = showAlbumBadge,
@@ -1191,32 +1304,34 @@ fun GalleryScreen(
                                 )
                             }
 
-                            Row(
-                                modifier = Modifier
-                                    .height(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(c.dangerSoft)
-                                    .border(1.dp, c.danger.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        onBulkAction("trash")
-                                    }
-                                    .padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = "Delete selected",
-                                    tint = c.danger,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                                Text(
-                                    text = "Delete",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = c.danger,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                            if (album?.isSharedWithMe != true) {
+                                Row(
+                                    modifier = Modifier
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(c.dangerSoft)
+                                        .border(1.dp, c.danger.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                            onBulkAction("trash")
+                                        }
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = "Delete selected",
+                                        tint = c.danger,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                    Text(
+                                        text = "Delete",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = c.danger,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                             }
                         }
 
@@ -1279,7 +1394,7 @@ fun GalleryScreen(
                                     onBulkShare(selectedIds.toList())
                                 },
                             )
-                            if (album != null) {
+                            if (album != null && !album.isSharedWithMe) {
                                 BulkDockActionItem(
                                     icon = Icons.Outlined.Close,
                                     label = "Remove",
@@ -1517,7 +1632,7 @@ fun GalleryScreen(
                             } else {
                                 val coverReq = remember(media.id, vaultUnlocked) {
                                     ImageRequest.Builder(context)
-                                        .data(PiksImageRequest(item = media, fullSize = false, vaultUnlocked = vaultUnlocked))
+                                        .data(PiksImageRequest(item = media, fullSize = false, vaultUnlocked = vaultUnlocked, shareKeyVersion = shareKeyVersion))
                                         .size(320, 320)
                                         .memoryCachePolicy(CachePolicy.ENABLED)
                                         .build()
@@ -1696,6 +1811,20 @@ fun GalleryScreen(
                 onBulkAction("delete_permanent")
             },
             onDismiss = { showBulkPermanentConfirm = false },
+        )
+    }
+
+    if (showLeaveSharedConfirm && album != null && album.isSharedWithMe) {
+        PiksConfirmDialog(
+            title = "Leave \"${album.name}\"?",
+            description = "You will no longer see this shared album. Any photos you uploaded remain in your own library.",
+            confirmLabel = "Leave album",
+            danger = true,
+            onConfirm = {
+                showLeaveSharedConfirm = false
+                onLeaveSharedAlbum(album.id)
+            },
+            onDismiss = { showLeaveSharedConfirm = false },
         )
     }
 }
@@ -1944,6 +2073,7 @@ private fun TimelineScrubberOverlay(
 private fun MediaGridTile(
     item: MediaItem,
     vaultUnlocked: Boolean,
+    shareKeyVersion: Long = 0L,
     selected: Boolean,
     selectionMode: Boolean,
     showAlbumBadge: Boolean,
@@ -2013,9 +2143,9 @@ private fun MediaGridTile(
             }
         } else {
             val targetTileHeightPx = if (tileAspect < 1f) (targetTilePx / tileAspect).toInt() else targetTilePx
-            val imageRequest = remember(item.id, item.hasThumb, vaultUnlocked, targetTilePx, targetTileHeightPx) {
+            val imageRequest = remember(item.id, item.hasThumb, vaultUnlocked, shareKeyVersion, targetTilePx, targetTileHeightPx) {
                 ImageRequest.Builder(context)
-                    .data(PiksImageRequest(item = item, fullSize = false, vaultUnlocked = vaultUnlocked))
+                    .data(PiksImageRequest(item = item, fullSize = false, vaultUnlocked = vaultUnlocked, shareKeyVersion = shareKeyVersion))
                     .size(targetTilePx, targetTileHeightPx)
                     .precision(Precision.INEXACT)
                     .memoryCachePolicy(CachePolicy.ENABLED)

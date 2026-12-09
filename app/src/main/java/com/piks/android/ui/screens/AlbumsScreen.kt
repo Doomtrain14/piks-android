@@ -32,6 +32,9 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -70,19 +73,24 @@ import com.piks.android.ui.theme.PiksThemeColors
 @Composable
 fun AlbumsScreen(
     albums: List<AlbumSummary>,
+    sharedAlbums: List<AlbumSummary> = emptyList(),
     sortMode: AlbumSortMode = AlbumSortMode.RECENT,
     onSortModeChange: (AlbumSortMode) -> Unit = {},
     vaultStatus: VaultStatus,
+    shareKeyVersion: Long = 0L,
     imageLoader: ImageLoader,
     onOpenAlbum: (String) -> Unit,
     onCreateAlbum: (name: String, description: String) -> Unit,
     onRenameAlbum: (id: String, name: String, description: String) -> Unit,
     onDeleteAlbum: (String) -> Unit,
+    onShareAlbum: (AlbumSummary) -> Unit = {},
+    onLeaveSharedAlbum: (String) -> Unit = {},
 ) {
     val c = PiksThemeColors.current
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     var deletingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
+    var leavingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     val vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED
 
@@ -93,6 +101,16 @@ fun AlbumsScreen(
                 compareByDescending<AlbumSummary> { it.itemCount }.thenBy { it.name.lowercase() },
             )
             AlbumSortMode.RECENT -> albums.sortedByDescending { it.updatedAt.ifBlank { it.createdAt } }
+        }
+    }
+
+    val sortedSharedAlbums = remember(sharedAlbums, sortMode) {
+        when (sortMode) {
+            AlbumSortMode.NAME_ASC -> sharedAlbums.sortedBy { it.name.lowercase() }
+            AlbumSortMode.MOST_ITEMS -> sharedAlbums.sortedWith(
+                compareByDescending<AlbumSummary> { it.itemCount }.thenBy { it.name.lowercase() },
+            )
+            AlbumSortMode.RECENT -> sharedAlbums.sortedByDescending { it.updatedAt.ifBlank { it.createdAt } }
         }
     }
 
@@ -113,8 +131,14 @@ fun AlbumsScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Albums", style = MaterialTheme.typography.headlineSmall, color = c.ink)
+                    val subtitle = buildString {
+                        append("${albums.size} ${if (albums.size == 1) "album" else "albums"}")
+                        if (sharedAlbums.isNotEmpty()) {
+                            append(" · ${sharedAlbums.size} shared")
+                        }
+                    }
                     Text(
-                        "${albums.size} ${if (albums.size == 1) "album" else "albums"}",
+                        subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = c.muted,
                     )
@@ -123,7 +147,7 @@ fun AlbumsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (albums.size > 1) {
+                    if (albums.size + sharedAlbums.size > 1) {
                         Box {
                             Row(
                                 modifier = Modifier
@@ -186,7 +210,7 @@ fun AlbumsScreen(
             }
         }
 
-        if (albums.isEmpty()) {
+        if (albums.isEmpty() && sharedAlbums.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(
                     modifier = Modifier
@@ -238,12 +262,36 @@ fun AlbumsScreen(
                             )
                         } else {
                             AsyncImage(
-                                model = PiksAlbumCoverRequest(coverId, album.coverIsEncrypted, vaultUnlocked),
+                                model = PiksAlbumCoverRequest(coverId, album.coverIsEncrypted, vaultUnlocked, shareKeyVersion),
                                 contentDescription = album.name,
                                 imageLoader = imageLoader,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
+                        }
+                        if (album.isShared) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.65f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (album.hasPublicLink) Icons.Outlined.Public else Icons.Outlined.People,
+                                    contentDescription = "Shared",
+                                    tint = androidx.compose.ui.graphics.Color.White,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                                Text(
+                                    text = "Shared",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = androidx.compose.ui.graphics.Color.White,
+                                )
+                            }
                         }
                     }
                     Row(
@@ -283,6 +331,14 @@ fun AlbumsScreen(
                                 onDismissRequest = { menuExpanded = false },
                             ) {
                                 DropdownMenuItem(
+                                    text = { Text("Share") },
+                                    leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onShareAlbum(album)
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Rename") },
                                     leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                                     onClick = {
@@ -303,7 +359,152 @@ fun AlbumsScreen(
                     }
                 }
             }
+
+            if (sortedSharedAlbums.isNotEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "shared-albums-header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.People,
+                            contentDescription = null,
+                            tint = c.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Shared with me (${sortedSharedAlbums.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = c.ink,
+                        )
+                    }
+                }
+
+                items(sortedSharedAlbums, key = { "shared-${it.id}" }) { album ->
+                    var menuExpanded by remember { mutableStateOf(false) }
+                    Column(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.surface)
+                            .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                            .clickable { onOpenAlbum(album.id) },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(4f / 3f)
+                                .background(c.surfaceSubtle),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val coverId = album.coverMediaId
+                            if (coverId == null) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Collections,
+                                    contentDescription = null,
+                                    tint = c.subtle,
+                                    modifier = Modifier.size(32.dp),
+                                )
+                            } else if (album.coverIsEncrypted && !vaultUnlocked) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = "Locked cover",
+                                    tint = c.warning,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            } else {
+                                AsyncImage(
+                                    model = PiksAlbumCoverRequest(coverId, album.coverIsEncrypted, vaultUnlocked, shareKeyVersion),
+                                    contentDescription = album.name,
+                                    imageLoader = imageLoader,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.65f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = if (album.canUpload) "Can upload" else "View only",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = androidx.compose.ui.graphics.Color.White,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = album.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "By ${album.ownerDisplayName ?: album.ownerUsername ?: "user"} · ${album.itemCount} ${if (album.itemCount == 1) "item" else "items"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.subtle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.MoreVert,
+                                        contentDescription = "Shared album options",
+                                        tint = c.muted,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Leave album", color = c.danger) },
+                                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = c.danger) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            leavingAlbum = album
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    leavingAlbum?.let { album ->
+        PiksConfirmDialog(
+            title = "Leave \"${album.name}\"?",
+            description = "You will no longer see this shared album. Any photos you uploaded stay in your own library.",
+            confirmLabel = "Leave",
+            danger = true,
+            onConfirm = {
+                leavingAlbum = null
+                onLeaveSharedAlbum(album.id)
+            },
+            onDismiss = { leavingAlbum = null },
+        )
     }
 
     if (showCreateDialog) {

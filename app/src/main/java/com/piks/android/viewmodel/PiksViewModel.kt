@@ -12,6 +12,8 @@ import com.piks.android.AppContainer
 import com.piks.android.crypto.PiksCryptoEngine
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AdminUserSummary
+import com.piks.android.data.api.AlbumPublicLink
+import com.piks.android.data.api.AlbumShareDetails
 import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.api.ApiException
 import com.piks.android.data.api.EmptyTrashJobStatus
@@ -19,6 +21,7 @@ import com.piks.android.data.api.EncryptedMediaMetadata
 import com.piks.android.data.api.MediaItem
 import com.piks.android.data.api.MemoryYearGroup
 import com.piks.android.data.api.SetupStatusResponse
+import com.piks.android.data.api.ShareableUser
 import com.piks.android.data.api.StorageHealthInfo
 import com.piks.android.data.api.SystemSettings
 import com.piks.android.data.api.UserProfile
@@ -121,6 +124,7 @@ data class MainUiState(
     val loadingMedia: Boolean = false,
     val refreshing: Boolean = false,
     val albums: List<AlbumSummary> = emptyList(),
+    val sharedAlbums: List<AlbumSummary> = emptyList(),
     val selectedIds: Set<String> = emptySet(),
 
     val lightboxIndex: Int? = null,
@@ -219,7 +223,12 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     val vaultStatus = container.vaultManager.status
     val vaultAutoLockDeadlineMs = container.vaultManager.autoLockDeadlineEpochMs
     val backgroundKeyPersisted = container.vaultManager.backgroundKeyPersisted
+    val biometricVaultEnabled = container.vaultManager.biometricVaultEnabled
     val metaVersion = container.vaultManager.metaVersion
+    val shareKeyVersion = container.vaultManager.shareKeyVersion
+
+    private val autoSyncingAlbumIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private var pendingEnableBiometricVault: Boolean = false
 
     val uploadQueue = container.database.uploadQueueDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -894,6 +903,46 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     fun hasAppLockVaultLink(): Boolean = container.vaultManager.hasAppLockVaultLink()
 
+    fun hasBiometricVaultUnlock(): Boolean =
+        container.vaultManager.hasBiometricVaultUnlock() || container.vaultManager.hasAppLockVaultLink()
+
+    fun setBiometricVaultUnlock(enabled: Boolean) {
+        viewModelScope.launch {
+            if (enabled) {
+                if (container.vaultManager.isUnlocked()) {
+                    if (container.vaultManager.enableBiometricVaultUnlock()) {
+                        showToast("Biometric Vault unlock enabled")
+                    }
+                } else {
+                    pendingEnableBiometricVault = true
+                    _state.update { it.copy(showVaultUnlock = true) }
+                    showToast("Unlock your Vault once to enable biometric unlock")
+                }
+            } else {
+                pendingEnableBiometricVault = false
+                container.vaultManager.disableBiometricVaultUnlock()
+                showToast("Biometric Vault unlock disabled")
+            }
+        }
+    }
+
+    fun unlockVaultWithBiometrics() {
+        viewModelScope.launch {
+            if (container.vaultManager.unlockFromBiometricVault()) {
+                _state.update { it.copy(showVaultUnlock = false) }
+                resolveAllAlbumShareKeys()
+                autoSyncSharedAlbumKeys()
+                container.uploadScheduler.resumeVaultPausedIfUnlocked()
+                if (_state.value.section == NavSection.PLACES) {
+                    loadPlaces()
+                }
+                showToast("Vault unlocked")
+            } else {
+                showToast("Unlock Vault with passphrase once to refresh biometrics")
+            }
+        }
+    }
+
     fun verifyAppLockPin(pin: String): Boolean = container.appLockManager.verifyPin(pin)
 
     fun enableAppLockWithPin(pin: String) {
@@ -955,6 +1004,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             if (container.vaultManager.unlockFromAppLockLink()) {
                 _state.update { it.copy(showVaultUnlock = false) }
+                resolveAllAlbumShareKeys()
+                autoSyncSharedAlbumKeys()
                 container.uploadScheduler.resumeVaultPausedIfUnlocked()
                 if (_state.value.section == NavSection.PLACES) {
                     loadPlaces()
@@ -984,6 +1035,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         if (cfg.linkVaultUnlock && container.vaultManager.hasAppLockVaultLink() && !container.vaultManager.isUnlocked()) {
             viewModelScope.launch {
                 if (container.vaultManager.unlockFromAppLockLink()) {
+                    resolveAllAlbumShareKeys()
+                    autoSyncSharedAlbumKeys()
                     container.uploadScheduler.resumeVaultPausedIfUnlocked()
                     if (_state.value.section == NavSection.PLACES) {
                         loadPlaces()
@@ -1044,7 +1097,15 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     fun openAlbum(albumId: String) {
         _state.update { it.copy(section = NavSection.ALBUMS, selectedAlbumId = albumId, selectedIds = emptySet()) }
-        fetchMediaPage(null)
+        viewModelScope.launch {
+            val target = (_state.value.albums + _state.value.sharedAlbums).firstOrNull { it.id == albumId }
+            if (target != null && container.vaultManager.isUnlocked() &&
+                (!target.ownerWrappedAskB64.isNullOrBlank() || target.recipientWrappedAsk != null)
+            ) {
+                container.vaultManager.resolveAlbumShareKey(target)
+            }
+            fetchMediaPage(null)
+        }
     }
 
     fun closeAlbum() {
@@ -1999,10 +2060,289 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     suspend fun loadAlbums() {
         try {
-            val albums = container.api.listAlbums()
-            _state.update { it.copy(albums = albums) }
+            val res = container.api.listAlbumsWithShared()
+            _state.update { it.copy(albums = res.albums, sharedAlbums = res.sharedAlbums) }
+            if (container.vaultManager.isUnlocked()) {
+                resolveAllAlbumShareKeys(res.albums + res.sharedAlbums)
+                autoSyncSharedAlbumKeys(res.albums)
+            }
         } catch (_: Exception) {
         }
+    }
+
+    private fun autoSyncSharedAlbumKeys(ownedAlbums: List<AlbumSummary> = _state.value.albums) {
+        if (!container.vaultManager.isUnlocked()) return
+        val pending = ownedAlbums.filter { it.needsKeySync && autoSyncingAlbumIds.add(it.id) }
+        if (pending.isEmpty()) return
+        viewModelScope.launch {
+            var anySynced = false
+            for (album in pending) {
+                try {
+                    val synced = ensureAskAndWrapAlbumItems(album.id, rotate = false, reloadAfter = false)
+                    if (synced != null) {
+                        synced.first.fill(0)
+                        anySynced = true
+                    }
+                } catch (_: Exception) {
+                    // non-fatal background sync
+                } finally {
+                    autoSyncingAlbumIds.remove(album.id)
+                }
+            }
+            if (anySynced) {
+                loadAlbums()
+            }
+        }
+    }
+
+    private fun resolveAllAlbumShareKeys(allAlbums: List<AlbumSummary> = _state.value.albums + _state.value.sharedAlbums) {
+        if (!container.vaultManager.isUnlocked()) return
+        val withAsk = allAlbums.filter { !it.ownerWrappedAskB64.isNullOrBlank() || it.recipientWrappedAsk != null }
+        if (withAsk.isEmpty()) return
+        viewModelScope.launch {
+            withAsk.forEach { album ->
+                container.vaultManager.resolveAlbumShareKey(album)
+            }
+        }
+    }
+
+    fun leaveSharedAlbum(albumId: String) {
+        viewModelScope.launch {
+            try {
+                container.api.leaveSharedAlbum(albumId)
+                if (_state.value.selectedAlbumId == albumId) {
+                    _state.update { it.copy(selectedAlbumId = null) }
+                }
+                loadAlbums()
+                showToast("Left shared album")
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to leave shared album")
+            }
+        }
+    }
+
+    // --- Album Sharing ---
+
+    suspend fun searchShareableUsers(query: String): List<ShareableUser> =
+        container.api.searchShareableUsers(query)
+
+    suspend fun getAlbumShares(albumId: String): AlbumShareDetails =
+        container.api.getAlbumShares(albumId)
+
+    /**
+     * Ensures an Album Share Key (ASK) exists in RAM & on the server, wraps all encrypted items
+     * in the album under ASK, and optionally rotates ASK.
+     */
+    suspend fun ensureAskAndWrapAlbumItems(
+        albumId: String,
+        rotate: Boolean = false,
+        reloadAfter: Boolean = true,
+    ): Pair<ByteArray, AlbumShareDetails>? {
+        val mk = container.vaultManager.getMasterKeyCopy()
+        if (mk == null) {
+            showToast("Unlock your Vault first to share encrypted items")
+            openVaultUnlock()
+            return null
+        }
+        return try {
+            val current = container.api.getAlbumShares(albumId)
+            var ownerWrapped = current.ownerWrappedAskB64
+            var ownerIv = current.ownerAskIvB64
+            var needOwnerWrite = false
+
+            val ask = if (!rotate && !ownerWrapped.isNullOrBlank() && !ownerIv.isNullOrBlank() && current.askVersion > 0) {
+                withContext(Dispatchers.Default) {
+                    PiksCryptoEngine.unwrapAlbumShareKeyForOwner(mk, ownerWrapped!!, ownerIv!!)
+                }
+            } else {
+                val freshAsk = PiksCryptoEngine.generateAlbumShareKey()
+                val (w, iv) = withContext(Dispatchers.Default) {
+                    PiksCryptoEngine.wrapAlbumShareKeyForOwner(mk, freshAsk)
+                }
+                ownerWrapped = w
+                ownerIv = iv
+                needOwnerWrite = true
+                freshAsk
+            }
+
+            // Collect & wrap FEKs of encrypted items in this album
+            val itemKeys = mutableListOf<Triple<String, String, String>>()
+            var cursor: String? = null
+            for (page in 0 until 10) {
+                val res = container.api.listMedia(cursor = cursor, limit = 300, albumId = albumId)
+                withContext(Dispatchers.Default) {
+                    for (item in res.items) {
+                        if (!item.isEncrypted) continue
+                        val fek = container.vaultManager.unwrapItemFileKey(item) ?: continue
+                        try {
+                            val (wf, iv) = PiksCryptoEngine.wrapFileKeyForAlbum(ask, fek)
+                            itemKeys.add(Triple(item.id, wf, iv))
+                        } finally {
+                            fek.fill(0)
+                        }
+                    }
+                }
+                cursor = res.nextCursor
+                if (cursor.isNullOrBlank()) break
+            }
+
+            // Re-wrap ASK for existing recipients who have includeEncrypted enabled
+            val recipientKeys = withContext(Dispatchers.Default) {
+                current.recipients.mapNotNull { r ->
+                    if (r.includeEncrypted && !r.sharePublicKeyB64.isNullOrBlank() && (rotate || !r.hasWrappedAsk)) {
+                        r.userId to PiksCryptoEngine.wrapAlbumShareKeyForRecipient(r.sharePublicKeyB64, ask)
+                    } else {
+                        null
+                    }
+                }
+            }
+
+            val updatedDetails = if (needOwnerWrite || itemKeys.isNotEmpty() || recipientKeys.isNotEmpty()) {
+                container.api.putAlbumShareKey(
+                    albumId = albumId,
+                    ownerWrappedAskB64 = if (needOwnerWrite) ownerWrapped else null,
+                    ownerAskIvB64 = if (needOwnerWrite) ownerIv else null,
+                    rotate = rotate,
+                    itemKeys = itemKeys,
+                    recipientKeys = recipientKeys,
+                )
+            } else {
+                current
+            }
+
+            container.vaultManager.registerAlbumShareKey(albumId, ask)
+            if (reloadAfter) loadAlbums()
+            ask to updatedDetails
+        } finally {
+            mk.fill(0)
+        }
+    }
+
+    suspend fun upsertAlbumUserShare(
+        albumId: String,
+        user: ShareableUser,
+        canUpload: Boolean,
+        allowDownload: Boolean,
+        includeEncrypted: Boolean,
+    ): AlbumShareDetails? {
+        var wrappedAsk: PiksCryptoEngine.RecipientWrappedAsk? = null
+        if (includeEncrypted) {
+            if (user.sharePublicKeyB64.isNullOrBlank()) {
+                showToast("${user.displayName} hasn't set up/unlocked Vault yet — sharing standard items first")
+            } else {
+                val prepared = ensureAskAndWrapAlbumItems(albumId, rotate = false) ?: return null
+                wrappedAsk = withContext(Dispatchers.Default) {
+                    PiksCryptoEngine.wrapAlbumShareKeyForRecipient(user.sharePublicKeyB64, prepared.first)
+                }
+                prepared.first.fill(0)
+            }
+        }
+        val details = container.api.upsertAlbumUserShare(
+            albumId = albumId,
+            userId = user.id,
+            canUpload = canUpload,
+            allowDownload = allowDownload,
+            includeEncrypted = includeEncrypted,
+            wrappedAsk = wrappedAsk,
+        )
+        loadAlbums()
+        showToast("Shared with ${user.displayName}")
+        return details
+    }
+
+    suspend fun updateAlbumUserShare(
+        albumId: String,
+        targetUserId: String,
+        targetDisplayName: String,
+        targetSharePublicKeyB64: String?,
+        canUpload: Boolean? = null,
+        allowDownload: Boolean? = null,
+        includeEncrypted: Boolean? = null,
+        syncKeyOnly: Boolean = false,
+    ): AlbumShareDetails? {
+        var wrappedAsk: PiksCryptoEngine.RecipientWrappedAsk? = null
+        if (includeEncrypted == true || syncKeyOnly) {
+            if (targetSharePublicKeyB64.isNullOrBlank()) {
+                showToast("$targetDisplayName needs to enable & unlock their Vault first")
+            } else {
+                val prepared = ensureAskAndWrapAlbumItems(albumId, rotate = false) ?: return null
+                wrappedAsk = withContext(Dispatchers.Default) {
+                    PiksCryptoEngine.wrapAlbumShareKeyForRecipient(targetSharePublicKeyB64, prepared.first)
+                }
+                prepared.first.fill(0)
+            }
+        }
+        val details = container.api.updateAlbumUserShare(
+            albumId = albumId,
+            targetUserId = targetUserId,
+            canUpload = canUpload,
+            allowDownload = allowDownload,
+            includeEncrypted = if (syncKeyOnly) true else includeEncrypted,
+            wrappedAsk = wrappedAsk,
+        )
+        loadAlbums()
+        if (syncKeyOnly) showToast("Synced encrypted key to $targetDisplayName")
+        return details
+    }
+
+    suspend fun removeAlbumUserShare(albumId: String, targetUserId: String, displayName: String): AlbumShareDetails {
+        val details = container.api.removeAlbumUserShare(albumId, targetUserId)
+        loadAlbums()
+        showToast("Removed $displayName from album")
+        return details
+    }
+
+    suspend fun createAlbumPublicLink(
+        albumId: String,
+        label: String?,
+        password: String?,
+        expiresAt: String?,
+        allowDownload: Boolean,
+        includeEncrypted: Boolean,
+    ): Pair<String, AlbumShareDetails>? {
+        var preparedAsk: ByteArray? = null
+        if (includeEncrypted) {
+            val prepared = ensureAskAndWrapAlbumItems(albumId, rotate = false) ?: return null
+            preparedAsk = prepared.first
+        }
+        return try {
+            val res = container.api.createAlbumPublicLink(
+                albumId = albumId,
+                label = label,
+                password = password,
+                expiresAt = expiresAt,
+                allowDownload = allowDownload,
+                includeEncrypted = includeEncrypted,
+            )
+            loadAlbums()
+            val base = container.api.baseUrl()
+            val url = if (includeEncrypted && preparedAsk != null) {
+                "$base/s/${res.link.token}#k=${PiksCryptoEngine.toBase64Url(preparedAsk)}"
+            } else {
+                "$base/s/${res.link.token}"
+            }
+            url to res.shares
+        } finally {
+            preparedAsk?.fill(0)
+        }
+    }
+
+    suspend fun buildPublicLinkUrl(albumId: String, link: AlbumPublicLink): String? {
+        val base = container.api.baseUrl()
+        if (!link.includeEncrypted) return "$base/s/${link.token}"
+        val prepared = ensureAskAndWrapAlbumItems(albumId, rotate = false) ?: return null
+        return try {
+            "$base/s/${link.token}#k=${PiksCryptoEngine.toBase64Url(prepared.first)}"
+        } finally {
+            prepared.first.fill(0)
+        }
+    }
+
+    suspend fun deleteAlbumPublicLink(albumId: String, linkId: String): AlbumShareDetails {
+        val details = container.api.deleteAlbumPublicLink(albumId, linkId)
+        loadAlbums()
+        showToast("Public link revoked")
+        return details
     }
 
     fun createAlbum(name: String, description: String = "", mediaIds: List<String> = emptyList()) {
@@ -2096,7 +2436,32 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
         viewModelScope.launch {
             try {
-                container.api.addAlbumItems(albumId, mediaIds)
+                val targetAlbum = (_state.value.albums + _state.value.sharedAlbums).firstOrNull { it.id == albumId }
+                val sharedKeys = mutableListOf<Triple<String, String, String>>()
+                if (targetAlbum != null && targetAlbum.askVersion > 0 && container.vaultManager.isUnlocked()) {
+                    val ask = container.vaultManager.resolveAlbumShareKey(targetAlbum)
+                    if (ask != null) {
+                        try {
+                            val byId = (prevItems + prevCustom.orEmpty()).associateBy { it.id }
+                            withContext(Dispatchers.Default) {
+                                for (mid in mediaIds) {
+                                    val m = byId[mid] ?: continue
+                                    if (!m.isEncrypted) continue
+                                    val fek = container.vaultManager.unwrapItemFileKey(m) ?: continue
+                                    try {
+                                        val (wf, iv) = PiksCryptoEngine.wrapFileKeyForAlbum(ask, fek)
+                                        sharedKeys.add(Triple(mid, wf, iv))
+                                    } finally {
+                                        fek.fill(0)
+                                    }
+                                }
+                            }
+                        } finally {
+                            ask.fill(0)
+                        }
+                    }
+                }
+                container.api.addAlbumItems(albumId, mediaIds, sharedKeys)
                 loadAlbums()
             } catch (e: Exception) {
                 _state.update { it.copy(items = prevItems, customLightboxItems = prevCustom) }
@@ -2107,6 +2472,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     fun removeFromCurrentAlbum(mediaIds: List<String>) {
         val albumId = _state.value.selectedAlbumId ?: return
+        if (_state.value.sharedAlbums.any { it.id == albumId }) {
+            showToast("Removing items is not allowed on a shared album")
+            return
+        }
         val idSet = mediaIds.toSet()
         val prevItems = _state.value.items
         val prevTotal = _state.value.totalCount
@@ -2159,10 +2528,14 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         return recoveryKey
     }
 
-    suspend fun unlockVaultWithPassphrase(passphrase: String) {
+    suspend fun unlockVaultWithPassphrase(passphrase: String, enableBiometrics: Boolean = false) {
         container.vaultManager.unlockWithPassphrase(passphrase)
         if (backgroundKeyPersisted.value) {
             container.vaultManager.enableBackgroundKeyPersistence()
+        }
+        if (enableBiometrics || pendingEnableBiometricVault || biometricVaultEnabled.value) {
+            pendingEnableBiometricVault = false
+            container.vaultManager.enableBiometricVaultUnlock()
         }
         if (pendingEnableVaultAppLockLink || appLockSettings.value.linkVaultUnlock) {
             pendingEnableVaultAppLockLink = false
@@ -2171,11 +2544,13 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             }
         }
         _state.update { it.copy(showVaultUnlock = false) }
+        resolveAllAlbumShareKeys()
+        autoSyncSharedAlbumKeys()
         container.uploadScheduler.resumeVaultPausedIfUnlocked()
         if (_state.value.section == NavSection.PLACES) {
             loadPlaces()
         }
-        showToast("Vault unlocked")
+        showToast(if (enableBiometrics) "Vault unlocked · Biometrics enabled" else "Vault unlocked")
     }
 
     suspend fun unlockVaultWithRecovery(recoveryKey: String) {
@@ -2183,6 +2558,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         if (backgroundKeyPersisted.value) {
             container.vaultManager.enableBackgroundKeyPersistence()
         }
+        if (pendingEnableBiometricVault || biometricVaultEnabled.value) {
+            pendingEnableBiometricVault = false
+            container.vaultManager.enableBiometricVaultUnlock()
+        }
         if (pendingEnableVaultAppLockLink || appLockSettings.value.linkVaultUnlock) {
             pendingEnableVaultAppLockLink = false
             if (container.vaultManager.enableAppLockVaultLink()) {
@@ -2190,6 +2569,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             }
         }
         _state.update { it.copy(showVaultUnlock = false) }
+        resolveAllAlbumShareKeys()
+        autoSyncSharedAlbumKeys()
         container.uploadScheduler.resumeVaultPausedIfUnlocked()
         if (_state.value.section == NavSection.PLACES) {
             loadPlaces()
@@ -2394,14 +2775,37 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun adminCreateUser(username: String, displayName: String?, password: String, role: String, quotaBytes: Long) {
+    fun adminCreateUser(
+        username: String,
+        displayName: String?,
+        password: String,
+        role: String,
+        quotaBytes: Long,
+        hideFromShareSearch: Boolean = false,
+    ) {
         viewModelScope.launch {
             try {
-                container.api.adminCreateUser(username, displayName, password, role, quotaBytes)
+                container.api.adminCreateUser(username, displayName, password, role, quotaBytes, hideFromShareSearch)
                 showToast("Created user @$username")
                 loadAdminData()
             } catch (e: Exception) {
                 showToast(e.message ?: "Failed to create user")
+            }
+        }
+    }
+
+    fun adminToggleUserShareHidden(user: AdminUserSummary) {
+        viewModelScope.launch {
+            try {
+                val next = !user.hideFromShareSearch
+                container.api.adminUpdateUser(user.id, hideFromShareSearch = next)
+                showToast(
+                    if (next) "Hidden @${user.username} from album share search"
+                    else "@${user.username} is now visible in album share search",
+                )
+                loadAdminData()
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update user")
             }
         }
     }

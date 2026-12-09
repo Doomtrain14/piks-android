@@ -152,6 +152,8 @@ fun SettingsScreen(
     onDisableAppLock: () -> Unit,
     onSetBiometricUnlock: (Boolean) -> Unit,
     onSetLinkVaultUnlock: (Boolean) -> Unit,
+    biometricVaultEnabled: Boolean = false,
+    onSetBiometricVaultUnlock: (Boolean) -> Unit = {},
     onSetAppLockTimeout: (Int) -> Unit,
     onLockAppNow: () -> Unit,
     onUpdateProfile: (displayName: String?, encryptByDefault: Boolean?, autoLockMinutes: Int?) -> Unit,
@@ -836,6 +838,15 @@ fun SettingsScreen(
                 }
 
                 HorizontalDivider(color = c.border)
+                if (canUseBiometrics && vaultStatus != VaultStatus.NOT_SETUP) {
+                    SettingsSwitchRow(
+                        title = "Biometric Vault Unlock",
+                        subtitle = "Unlock your Encryption Vault directly with fingerprint or face",
+                        checked = biometricVaultEnabled,
+                        onCheckedChange = onSetBiometricVaultUnlock,
+                    )
+                    HorizontalDivider(color = c.border)
+                }
                 SettingsSwitchRow(
                     title = "Encrypt uploads by default",
                     subtitle = "Use PIKS1 encryption for manual uploads",

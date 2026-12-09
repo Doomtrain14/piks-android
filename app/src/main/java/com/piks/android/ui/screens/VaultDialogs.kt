@@ -206,8 +206,9 @@ fun VaultSetupDialog(
 @Composable
 fun VaultUnlockDialog(
     canQuickBiometricUnlock: Boolean = false,
+    canEnrollBiometricUnlock: Boolean = false,
     onUnlockWithBiometrics: () -> Unit = {},
-    onUnlockWithPassphrase: suspend (passphrase: String) -> Unit,
+    onUnlockWithPassphrase: suspend (passphrase: String, enableBiometrics: Boolean) -> Unit,
     onUnlockWithRecovery: suspend (recoveryKey: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -219,6 +220,7 @@ fun VaultUnlockDialog(
     var mode by remember { mutableStateOf("passphrase") }
     var passphrase by remember { mutableStateOf("") }
     var recoveryInput by remember { mutableStateOf("") }
+    var enableBiometricsAfter by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -278,6 +280,23 @@ fun VaultUnlockDialog(
                         isPassword = true,
                         enabled = !submitting,
                     )
+                    if (canEnrollBiometricUnlock && !canQuickBiometricUnlock) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Checkbox(
+                                checked = enableBiometricsAfter,
+                                onCheckedChange = { enableBiometricsAfter = it },
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Enable Biometric Vault Unlock on this device",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.muted,
+                            )
+                        }
+                    }
                 } else {
                     PiksTextField(
                         value = recoveryInput,
@@ -305,7 +324,7 @@ fun VaultUnlockDialog(
                     scope.launch {
                         try {
                             if (mode == "passphrase") {
-                                onUnlockWithPassphrase(passphrase)
+                                onUnlockWithPassphrase(passphrase, enableBiometricsAfter && canEnrollBiometricUnlock)
                             } else {
                                 onUnlockWithRecovery(recoveryInput.trim())
                             }

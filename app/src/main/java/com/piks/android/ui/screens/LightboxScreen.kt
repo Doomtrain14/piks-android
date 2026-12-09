@@ -161,6 +161,9 @@ fun LightboxScreen(
     initialIndex: Int,
     albums: List<AlbumSummary> = emptyList(),
     isTrashView: Boolean,
+    allowDelete: Boolean = true,
+    currentUserId: String? = null,
+    shareKeyVersion: Long = 0L,
     vaultStatus: VaultStatus,
     activeDownload: DownloadProgressState?,
     container: AppContainer,
@@ -187,6 +190,7 @@ fun LightboxScreen(
     val safeInitial = initialIndex.coerceIn(0, maxOf(0, items.lastIndex))
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { items.size })
     val currentItem = items.getOrNull(pagerState.currentPage)
+    val isOwnItem = currentUserId == null || currentItem == null || currentItem.userId == currentUserId
     val vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED
 
     var showChrome by remember { mutableStateOf(true) }
@@ -313,6 +317,7 @@ fun LightboxScreen(
                     item = item,
                     active = isCurrentPage,
                     vaultUnlocked = vaultUnlocked,
+                    shareKeyVersion = shareKeyVersion,
                     reserveFilmstripSpace = items.size > 1,
                     container = container,
                     onControllerVisibilityChanged = { visible ->
@@ -407,7 +412,7 @@ fun LightboxScreen(
 
                     // Videos keep actions in top-right menu so ExoPlayer bottom seekbar stays 100% clear
                     if (currentItem.isVideo) {
-                        if (!isTrashView) {
+                        if (!isTrashView && isOwnItem) {
                             IconButton(
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -421,7 +426,7 @@ fun LightboxScreen(
                                 )
                             }
                         }
-                        if (!isTrashView && (!currentItem.isEncrypted || vaultUnlocked)) {
+                        if (!isTrashView && isOwnItem && (!currentItem.isEncrypted || vaultUnlocked)) {
                             val hasTags = (if (currentItem.isEncrypted) decryptedMeta?.tags else currentItem.tags).orEmpty().isNotEmpty()
                             IconButton(onClick = { showTagSheet = true }) {
                                 Icon(
@@ -484,19 +489,21 @@ fun LightboxScreen(
                                             onDownload(currentItem)
                                         },
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text("Move to Trash", color = Color(0xFFE11D48)) },
-                                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = Color(0xFFE11D48)) },
-                                        onClick = {
-                                            showVideoMenu = false
-                                            onDelete(currentItem, false)
-                                        },
-                                    )
+                                    if (allowDelete) {
+                                        DropdownMenuItem(
+                                            text = { Text("Move to Trash", color = Color(0xFFE11D48)) },
+                                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = Color(0xFFE11D48)) },
+                                            onClick = {
+                                                showVideoMenu = false
+                                                onDelete(currentItem, false)
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
                     } else {
-                        if (!isTrashView && (!currentItem.isEncrypted || vaultUnlocked)) {
+                        if (!isTrashView && isOwnItem && (!currentItem.isEncrypted || vaultUnlocked)) {
                             val hasTags = (if (currentItem.isEncrypted) decryptedMeta?.tags else currentItem.tags).orEmpty().isNotEmpty()
                             IconButton(onClick = { showTagSheet = true }) {
                                 Icon(
@@ -635,22 +642,24 @@ fun LightboxScreen(
                                 Icon(Icons.Outlined.DeleteForever, contentDescription = "Delete forever", tint = Color(0xFFFB7185))
                             }
                         } else {
-                            IconButton(
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    onToggleFavorite(currentItem)
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = if (currentItem.isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = "Favorite",
-                                    tint = if (currentItem.isFavorite) Color(0xFFFF4D6D) else Color.White,
-                                )
+                            if (isOwnItem) {
+                                IconButton(
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        onToggleFavorite(currentItem)
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = if (currentItem.isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                        contentDescription = "Favorite",
+                                        tint = if (currentItem.isFavorite) Color(0xFFFF4D6D) else Color.White,
+                                    )
+                                }
                             }
                             IconButton(onClick = { shareCurrentItem(currentItem) }) {
                                 Icon(Icons.Outlined.Share, contentDescription = "Share", tint = Color.White)
                             }
-                            if (!currentItem.isEncrypted || vaultUnlocked) {
+                            if (isOwnItem && (!currentItem.isEncrypted || vaultUnlocked)) {
                                 IconButton(onClick = { onEditPhoto(currentItem) }) {
                                     Icon(Icons.Outlined.Edit, contentDescription = "Edit photo", tint = Color.White)
                                 }
@@ -661,8 +670,10 @@ fun LightboxScreen(
                             IconButton(onClick = { onDownload(currentItem) }) {
                                 Icon(Icons.Outlined.Download, contentDescription = "Download", tint = Color.White)
                             }
-                            IconButton(onClick = { onDelete(currentItem, false) }) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Move to Trash", tint = Color(0xFFFB7185))
+                            if (allowDelete) {
+                                IconButton(onClick = { onDelete(currentItem, false) }) {
+                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Move to Trash", tint = Color(0xFFFB7185))
+                                }
                             }
                         }
                     }
@@ -1378,17 +1389,18 @@ private fun VideoLightboxPage(
     item: MediaItem,
     active: Boolean,
     vaultUnlocked: Boolean,
+    shareKeyVersion: Long = 0L,
     reserveFilmstripSpace: Boolean,
     container: AppContainer,
     onControllerVisibilityChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val mediaUrl = remember(item.id) { container.api.mediaBlobUrl(item.id) }
-    var isBuffering by remember(item.id, vaultUnlocked) { mutableStateOf(true) }
-    var firstFrameRendered by remember(item.id, vaultUnlocked) { mutableStateOf(false) }
-    var playbackError by remember(item.id, vaultUnlocked) { mutableStateOf<String?>(null) }
+    var isBuffering by remember(item.id, vaultUnlocked, shareKeyVersion) { mutableStateOf(true) }
+    var firstFrameRendered by remember(item.id, vaultUnlocked, shareKeyVersion) { mutableStateOf(false) }
+    var playbackError by remember(item.id, vaultUnlocked, shareKeyVersion) { mutableStateOf<String?>(null) }
 
-    val playerHolder = remember(item.id, vaultUnlocked) {
+    val playerHolder = remember(item.id, vaultUnlocked, shareKeyVersion) {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 15_000,
@@ -1403,34 +1415,39 @@ private fun VideoLightboxPage(
         val fileKey = if (item.isEncrypted && vaultUnlocked) container.vaultManager.unwrapItemFileKey(item) else null
         var encryptedFactory: PiksEncryptedDataSource.Factory? = null
         var standardFactory: PiksCachedHttpDataSource.Factory? = null
-        val factory = if (item.isEncrypted && fileKey != null) {
-            PiksEncryptedDataSource.Factory(
-                api = container.api,
-                mediaId = item.id,
-                mediaUrl = mediaUrl,
-                fileKey = fileKey,
-                cache = container.mediaCache,
-                encryptedSizeBytes = item.encryptedSizeBytes,
-            ).also { encryptedFactory = it }
-        } else if (item.sizeBytes > 0L) {
-            PiksCachedHttpDataSource.Factory(
-                api = container.api,
-                mediaId = item.id,
-                mediaUrl = mediaUrl,
-                totalSizeBytes = item.sizeBytes,
-                cache = container.mediaCache,
-            ).also { standardFactory = it }
+        if (item.isEncrypted && fileKey == null) {
+            isBuffering = false
+            playbackError = "Unable to unwrap decryption key for this shared video"
         } else {
-            OkHttpDataSource.Factory(container.okHttpClient)
+            val factory = if (item.isEncrypted && fileKey != null) {
+                PiksEncryptedDataSource.Factory(
+                    api = container.api,
+                    mediaId = item.id,
+                    mediaUrl = mediaUrl,
+                    fileKey = fileKey,
+                    cache = container.mediaCache,
+                    encryptedSizeBytes = item.encryptedSizeBytes,
+                ).also { encryptedFactory = it }
+            } else if (item.sizeBytes > 0L) {
+                PiksCachedHttpDataSource.Factory(
+                    api = container.api,
+                    mediaId = item.id,
+                    mediaUrl = mediaUrl,
+                    totalSizeBytes = item.sizeBytes,
+                    cache = container.mediaCache,
+                ).also { standardFactory = it }
+            } else {
+                OkHttpDataSource.Factory(container.okHttpClient)
+            }
+            val source = ProgressiveMediaSource.Factory(factory)
+                .createMediaSource(ExoMediaItem.fromUri(Uri.parse(mediaUrl)))
+            player.setMediaSource(source)
+            player.prepare()
         }
-        val source = ProgressiveMediaSource.Factory(factory)
-            .createMediaSource(ExoMediaItem.fromUri(Uri.parse(mediaUrl)))
-        player.setMediaSource(source)
-        player.prepare()
         VideoPlayerHolder(player, fileKey, encryptedFactory, standardFactory)
     }
 
-    DisposableEffect(item.id, vaultUnlocked) {
+    DisposableEffect(item.id, vaultUnlocked, shareKeyVersion) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE

@@ -248,6 +248,48 @@ class PiksCryptoEngineTest {
     }
 
     @Test
+    fun albumShareKeyAndX25519WrappingRoundTrips() {
+        val aliceMk = PiksCryptoEngine.randomBytes(32)
+        val bobMk = PiksCryptoEngine.randomBytes(32)
+        val bobKp = PiksCryptoEngine.generateShareKeypair()
+
+        // Bob wraps & unwraps his X25519 private key with his MK
+        val (wrappedPriv, privIv) = PiksCryptoEngine.wrapSharePrivateKey(bobMk, bobKp.privateKey)
+        val unwrappedPriv = PiksCryptoEngine.unwrapSharePrivateKey(bobMk, wrappedPriv, privIv)
+        assertArrayEquals(bobKp.privateKey, unwrappedPriv)
+
+        // Alice generates ASK, wraps for herself & encodes #k fragment
+        val ask = PiksCryptoEngine.generateAlbumShareKey()
+        val (ownerWrap, ownerIv) = PiksCryptoEngine.wrapAlbumShareKeyForOwner(aliceMk, ask)
+        val ownerUnwrapped = PiksCryptoEngine.unwrapAlbumShareKeyForOwner(aliceMk, ownerWrap, ownerIv)
+        assertArrayEquals(ask, ownerUnwrapped)
+
+        val fragment = PiksCryptoEngine.toBase64Url(ask)
+        assertTrue(!fragment.contains("+") && !fragment.contains("/") && !fragment.contains("="))
+        assertArrayEquals(ask, PiksCryptoEngine.fromBase64Url(fragment))
+
+        // Alice wraps ASK for Bob's X25519 public key
+        val recipWrap = PiksCryptoEngine.wrapAlbumShareKeyForRecipient(
+            PiksCryptoEngine.toBase64(bobKp.publicKey),
+            ask,
+        )
+        val bobAsk = PiksCryptoEngine.unwrapAlbumShareKeyForRecipient(
+            bobKp.privateKey,
+            bobKp.publicKey,
+            recipWrap.wrappedAskB64,
+            recipWrap.askIvB64,
+            recipWrap.ephemeralPubB64,
+        )
+        assertArrayEquals(ask, bobAsk)
+
+        // Per-album FEK wrapped with ASK can be unwrapped by Bob
+        val fek = PiksCryptoEngine.randomBytes(32)
+        val (wrappedFek, fekIv) = PiksCryptoEngine.wrapFileKeyForAlbum(ask, fek)
+        val bobFek = PiksCryptoEngine.unwrapFileKeyForAlbum(bobAsk, wrappedFek, fekIv)
+        assertArrayEquals(fek, bobFek)
+    }
+
+    @Test
     fun parallelMultiChunkDecryptionHandlesManyChunksAndRejectsMidChunkTamper() {
         val fileKey = PiksCryptoEngine.randomBytes(32)
         val chunkSize = 4096

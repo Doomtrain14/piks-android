@@ -41,6 +41,7 @@ data class PiksImageRequest(
     val item: MediaItem,
     val fullSize: Boolean = false,
     val vaultUnlocked: Boolean = false,
+    val shareKeyVersion: Long = 0L,
 )
 
 @Immutable
@@ -48,6 +49,7 @@ data class PiksAlbumCoverRequest(
     val coverMediaId: String,
     val isEncrypted: Boolean,
     val vaultUnlocked: Boolean,
+    val shareKeyVersion: Long = 0L,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -149,12 +151,20 @@ private class PiksEncryptedMediaDataSource(
 
 class PiksImageKeyer : Keyer<PiksImageRequest> {
     override fun key(data: PiksImageRequest, options: Options): String =
-        "piks:${data.item.id}:${if (data.fullSize) "full" else "thumb"}:${data.item.isEncrypted}:${data.vaultUnlocked}"
+        if (data.item.isEncrypted && data.item.sharedEncryptedFileKeyB64 != null) {
+            "piks:${data.item.id}:${if (data.fullSize) "full" else "thumb"}:true:${data.vaultUnlocked}:sk${data.shareKeyVersion}"
+        } else {
+            "piks:${data.item.id}:${if (data.fullSize) "full" else "thumb"}:${data.item.isEncrypted}:${data.vaultUnlocked}"
+        }
 }
 
 class PiksAlbumCoverKeyer : Keyer<PiksAlbumCoverRequest> {
     override fun key(data: PiksAlbumCoverRequest, options: Options): String =
-        "piks-cover:${data.coverMediaId}:${data.isEncrypted}:${data.vaultUnlocked}"
+        if (data.isEncrypted) {
+            "piks-cover:${data.coverMediaId}:true:${data.vaultUnlocked}:sk${data.shareKeyVersion}"
+        } else {
+            "piks-cover:${data.coverMediaId}:false:${data.vaultUnlocked}"
+        }
 }
 
 class PiksImageFetcherFactory(

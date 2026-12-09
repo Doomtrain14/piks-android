@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.db.UploadOrigin
 import com.piks.android.data.prefs.StorageSaverTarget
 import com.piks.android.data.prefs.UploadQuality
@@ -71,6 +72,7 @@ import com.piks.android.ui.screens.LightboxScreen
 import com.piks.android.ui.screens.PhotoEditorScreen
 import com.piks.android.ui.screens.PlacesScreen
 import com.piks.android.ui.screens.SettingsScreen
+import com.piks.android.ui.screens.ShareAlbumSheet
 import com.piks.android.ui.screens.UploadQueueSheet
 import com.piks.android.ui.screens.VaultRotatePassphraseDialog
 import com.piks.android.ui.screens.VaultSetupDialog
@@ -181,8 +183,10 @@ private fun PiksRootApp(
     val vaultStatus by viewModel.vaultStatus.collectAsState()
     val vaultAutoLockDeadlineMs by viewModel.vaultAutoLockDeadlineMs.collectAsState()
     val bgKeyPersisted by viewModel.backgroundKeyPersisted.collectAsState()
+    val biometricVaultEnabled by viewModel.biometricVaultEnabled.collectAsState()
     val context = LocalContext.current
     val metaVersion by viewModel.metaVersion.collectAsState()
+    val shareKeyVersion by viewModel.shareKeyVersion.collectAsState()
     val placeNameVersion by viewModel.container.placeNameResolver.version.collectAsState()
     val uploadQueue by viewModel.uploadQueue.collectAsState()
     val pendingUploadCount by viewModel.pendingUploadCount.collectAsState()
@@ -436,6 +440,11 @@ private fun PiksRootApp(
         }
     }
 
+    var sharingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
+    val uploadableAlbums = remember(state.albums, state.sharedAlbums) {
+        state.albums + state.sharedAlbums.filter { it.canUpload }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         PiksAppShell(
             user = user,
@@ -511,8 +520,9 @@ private fun PiksRootApp(
                 },
                 label = "mainTabTransition",
             ) { (targetSection, targetAlbumId) ->
-                val targetAlbum = remember(state.albums, targetAlbumId) {
+                val targetAlbum = remember(state.albums, state.sharedAlbums, targetAlbumId) {
                     state.albums.firstOrNull { it.id == targetAlbumId }
+                        ?: state.sharedAlbums.firstOrNull { it.id == targetAlbumId }
                 }
                 when {
                     targetSection == NavSection.PHOTOS ||
@@ -536,12 +546,15 @@ private fun PiksRootApp(
                             gridAspect = gridAspect,
                             gridSpacing = gridSpacing,
                             vaultStatus = vaultStatus,
+                            shareKeyVersion = shareKeyVersion,
                             selectedIds = state.selectedIds,
                             memories = state.memories,
                             matchingAlbums = matchingAlbums,
                             imageLoader = viewModel.container.imageLoader,
                             onBackFromAlbum = viewModel::closeAlbum,
                             onSetAlbumCover = viewModel::setAlbumCover,
+                            onShareAlbum = { sharingAlbum = it },
+                            onLeaveSharedAlbum = viewModel::leaveSharedAlbum,
                             onOpenAlbumFromSearch = { albumId ->
                                 viewModel.setSearchQuery("")
                                 viewModel.openAlbum(albumId)
@@ -612,14 +625,18 @@ private fun PiksRootApp(
                     targetSection == NavSection.ALBUMS -> {
                         AlbumsScreen(
                             albums = state.albums,
+                            sharedAlbums = state.sharedAlbums,
                             sortMode = albumSortMode,
                             onSortModeChange = viewModel::setAlbumSortMode,
                             vaultStatus = vaultStatus,
+                            shareKeyVersion = shareKeyVersion,
                             imageLoader = viewModel.container.imageLoader,
                             onOpenAlbum = viewModel::openAlbum,
                             onCreateAlbum = { name, desc -> viewModel.createAlbum(name, desc) },
                             onRenameAlbum = viewModel::renameAlbum,
                             onDeleteAlbum = viewModel::deleteAlbum,
+                            onShareAlbum = { sharingAlbum = it },
+                            onLeaveSharedAlbum = viewModel::leaveSharedAlbum,
                         )
                     }
 
@@ -696,6 +713,8 @@ private fun PiksRootApp(
                             onDisableAppLock = viewModel::disableAppLock,
                             onSetBiometricUnlock = viewModel::setBiometricUnlock,
                             onSetLinkVaultUnlock = viewModel::setLinkVaultUnlock,
+                            biometricVaultEnabled = biometricVaultEnabled,
+                            onSetBiometricVaultUnlock = viewModel::setBiometricVaultUnlock,
                             onSetAppLockTimeout = viewModel::setAppLockTimeout,
                             onLockAppNow = viewModel::lockAppNow,
                             onUpdateProfile = viewModel::updateProfile,
@@ -743,6 +762,7 @@ private fun PiksRootApp(
                             onUpdateSettings = viewModel::adminUpdateSettings,
                             onCreateUser = viewModel::adminCreateUser,
                             onToggleDisabled = viewModel::adminToggleUserDisabled,
+                            onToggleShareHidden = viewModel::adminToggleUserShareHidden,
                             onDeleteUser = viewModel::adminDeleteUser,
                         )
                     }
@@ -765,11 +785,17 @@ private fun PiksRootApp(
                 scaleOut(targetScale = 0.95f, animationSpec = tween(150, easing = FastOutSlowInEasing)),
         ) {
             if (activeLightboxItems.isNotEmpty()) {
+                val isViewingSharedAlbum = state.section == NavSection.ALBUMS &&
+                    state.selectedAlbumId != null &&
+                    state.sharedAlbums.any { it.id == state.selectedAlbumId }
                 LightboxScreen(
                     items = activeLightboxItems,
                     initialIndex = lastLightboxIndex.coerceIn(0, activeLightboxItems.lastIndex),
                     albums = state.albums,
                     isTrashView = state.section == NavSection.TRASH && state.customLightboxItems == null,
+                    allowDelete = !isViewingSharedAlbum,
+                    currentUserId = user.id,
+                    shareKeyVersion = shareKeyVersion,
                     vaultStatus = vaultStatus,
                     activeDownload = state.activeDownload,
                     container = viewModel.container,
@@ -821,7 +847,7 @@ private fun PiksRootApp(
     if (state.showUploadSheet) {
         UploadQueueSheet(
             tasks = uploadQueue,
-            albums = state.albums,
+            albums = uploadableAlbums,
             imageLoader = viewModel.container.imageLoader,
             defaultEncrypt = user.encryptByDefault,
             defaultQuality = backupSettings.uploadQuality,
@@ -874,15 +900,16 @@ private fun PiksRootApp(
     }
 
     if (state.showVaultUnlock) {
-        val canQuickBio = appLockSettings.enabled &&
-            appLockSettings.linkVaultUnlock &&
-            appLockSettings.biometricEnabled &&
-            viewModel.canUseBiometrics() &&
-            viewModel.hasAppLockVaultLink()
+        val deviceHasBiometrics = viewModel.canUseBiometrics()
+        val canQuickBio = deviceHasBiometrics && (
+            biometricVaultEnabled ||
+                (appLockSettings.enabled && appLockSettings.linkVaultUnlock && appLockSettings.biometricEnabled && viewModel.hasAppLockVaultLink())
+            ) && viewModel.hasBiometricVaultUnlock()
         VaultUnlockDialog(
             canQuickBiometricUnlock = canQuickBio,
-            onUnlockWithBiometrics = viewModel::unlockVaultFromAppLockLink,
-            onUnlockWithPassphrase = { pw -> viewModel.unlockVaultWithPassphrase(pw) },
+            canEnrollBiometricUnlock = deviceHasBiometrics && !biometricVaultEnabled,
+            onUnlockWithBiometrics = viewModel::unlockVaultWithBiometrics,
+            onUnlockWithPassphrase = { pw, enableBio -> viewModel.unlockVaultWithPassphrase(pw, enableBio) },
             onUnlockWithRecovery = { rk -> viewModel.unlockVaultWithRecovery(rk) },
             onDismiss = viewModel::closeVaultUnlock,
         )
@@ -898,7 +925,7 @@ private fun PiksRootApp(
     // Album Picker Dialog
     state.albumPickerTargetIds?.let { targetIds ->
         AlbumPickerDialog(
-            albums = state.albums,
+            albums = uploadableAlbums,
             itemCount = targetIds.size,
             onSelectAlbum = { albumId -> viewModel.addItemsToAlbum(albumId, targetIds) },
             onCreateAndAdd = { name ->
@@ -906,6 +933,33 @@ private fun PiksRootApp(
                 viewModel.closeAlbumPicker()
             },
             onDismiss = viewModel::closeAlbumPicker,
+        )
+    }
+
+    // Album Sharing Bottom Sheet
+    sharingAlbum?.let { target ->
+        ShareAlbumSheet(
+            album = target,
+            vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED,
+            imageLoader = viewModel.container.imageLoader,
+            avatarUrlFor = { userId, updatedAt ->
+                if (state.serverUrl.isNotBlank()) {
+                    viewModel.container.api.userAvatarUrl(userId, updatedAt)
+                } else {
+                    null
+                }
+            },
+            onSearchUsers = viewModel::searchShareableUsers,
+            onLoadShares = viewModel::getAlbumShares,
+            onSyncOrRotateKey = viewModel::ensureAskAndWrapAlbumItems,
+            onUpsertUserShare = viewModel::upsertAlbumUserShare,
+            onUpdateUserShare = viewModel::updateAlbumUserShare,
+            onRemoveUserShare = viewModel::removeAlbumUserShare,
+            onCreatePublicLink = viewModel::createAlbumPublicLink,
+            onBuildPublicLinkUrl = viewModel::buildPublicLinkUrl,
+            onDeletePublicLink = viewModel::deleteAlbumPublicLink,
+            onShowToast = viewModel::showToast,
+            onDismiss = { sharingAlbum = null },
         )
     }
 

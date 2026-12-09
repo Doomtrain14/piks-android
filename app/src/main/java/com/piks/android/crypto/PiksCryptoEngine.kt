@@ -8,6 +8,7 @@ import com.piks.android.data.api.VaultSetupPayload
 import kotlinx.serialization.json.Json
 import org.bouncycastle.crypto.generators.Argon2BytesGenerator
 import org.bouncycastle.crypto.params.Argon2Parameters
+import org.bouncycastle.math.ec.rfc7748.X25519
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
@@ -64,6 +65,12 @@ object PiksCryptoEngine {
     fun toBase64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
 
     fun fromBase64(b64: String): ByteArray = Base64.getDecoder().decode(b64.trim())
+
+    fun toBase64Url(bytes: ByteArray): String =
+        Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+
+    fun fromBase64Url(b64u: String): ByteArray =
+        Base64.getUrlDecoder().decode(b64u.trim())
 
     fun bytesToHex(bytes: ByteArray): String {
         val hex = CharArray(bytes.size * 2)
@@ -266,6 +273,10 @@ object PiksCryptoEngine {
         val recoveryKeyText = encodeRecoveryKey(recoveryRaw)
         recoveryRaw.fill(0)
 
+        val shareKp = generateShareKeypair()
+        val (wrappedSharePriv, sharePrivIv) = wrapSharePrivateKey(masterKey, shareKp.privateKey)
+        shareKp.privateKey.fill(0)
+
         return CreatedVault(
             masterKey = masterKey,
             recoveryKeyText = recoveryKeyText,
@@ -276,6 +287,9 @@ object PiksCryptoEngine {
                 wrapIvB64 = toBase64(wrapIv),
                 recoveryWrappedMkB64 = toBase64(recoveryWrappedMk),
                 recoveryWrapIvB64 = toBase64(recoveryWrapIv),
+                sharePublicKeyB64 = toBase64(shareKp.publicKey),
+                wrappedSharePrivateKeyB64 = wrappedSharePriv,
+                sharePrivateKeyIvB64 = sharePrivIv,
             ),
         )
     }
@@ -611,4 +625,163 @@ object PiksCryptoEngine {
         }
         return out
     }
+
+    // ==================== ALBUM SHARING ZERO-KNOWLEDGE CRYPTO (X25519 + ASK) ====================
+
+    data class ShareKeypair(
+        val publicKey: ByteArray,
+        val privateKey: ByteArray,
+    )
+
+    data class RecipientWrappedAsk(
+        val wrappedAskB64: String,
+        val askIvB64: String,
+        val ephemeralPubB64: String,
+    )
+
+    private fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray): ByteArray {
+        val prk = hmacSha256(salt, ikm)
+        val t1Input = ByteArray(info.size + 1)
+        System.arraycopy(info, 0, t1Input, 0, info.size)
+        t1Input[info.size] = 0x01
+        return hmacSha256(prk, t1Input)
+    }
+
+    fun generateShareKeypair(): ShareKeypair {
+        val priv = ByteArray(X25519.SCALAR_SIZE)
+        X25519.generatePrivateKey(secureRandom, priv)
+        val pub = ByteArray(X25519.POINT_SIZE)
+        X25519.generatePublicKey(priv, 0, pub, 0)
+        return ShareKeypair(publicKey = pub, privateKey = priv)
+    }
+
+    fun wrapSharePrivateKey(masterKey: ByteArray, privateKey: ByteArray): Pair<String, String> {
+        val iv = randomBytes(12)
+        val wrapped = aesGcmEncrypt(
+            masterKey,
+            iv,
+            privateKey,
+            "piks-share-priv-v1".toByteArray(Charsets.UTF_8),
+        )
+        return toBase64(wrapped) to toBase64(iv)
+    }
+
+    fun unwrapSharePrivateKey(
+        masterKey: ByteArray,
+        wrappedSharePrivateKeyB64: String,
+        sharePrivateKeyIvB64: String,
+    ): ByteArray = aesGcmDecrypt(
+        masterKey,
+        fromBase64(sharePrivateKeyIvB64),
+        fromBase64(wrappedSharePrivateKeyB64),
+        "piks-share-priv-v1".toByteArray(Charsets.UTF_8),
+    )
+
+    fun generateAlbumShareKey(): ByteArray = randomBytes(32)
+
+    fun wrapAlbumShareKeyForOwner(masterKey: ByteArray, albumShareKey: ByteArray): Pair<String, String> {
+        val iv = randomBytes(12)
+        val wrapped = aesGcmEncrypt(
+            masterKey,
+            iv,
+            albumShareKey,
+            "piks-owner-ask-v1".toByteArray(Charsets.UTF_8),
+        )
+        return toBase64(wrapped) to toBase64(iv)
+    }
+
+    fun unwrapAlbumShareKeyForOwner(
+        masterKey: ByteArray,
+        ownerWrappedAskB64: String,
+        ownerAskIvB64: String,
+    ): ByteArray = aesGcmDecrypt(
+        masterKey,
+        fromBase64(ownerAskIvB64),
+        fromBase64(ownerWrappedAskB64),
+        "piks-owner-ask-v1".toByteArray(Charsets.UTF_8),
+    )
+
+    fun wrapAlbumShareKeyForRecipient(
+        recipientPublicKeyB64: String,
+        albumShareKey: ByteArray,
+    ): RecipientWrappedAsk {
+        val recipientPub = fromBase64(recipientPublicKeyB64)
+        require(recipientPub.size == X25519.POINT_SIZE) { "Invalid recipient X25519 public key length" }
+        val eph = generateShareKeypair()
+        val sharedSecret = ByteArray(X25519.POINT_SIZE)
+        val ok = X25519.calculateAgreement(eph.privateKey, 0, recipientPub, 0, sharedSecret, 0)
+        eph.privateKey.fill(0)
+        require(ok) { "Invalid X25519 key agreement" }
+
+        val salt = ByteArray(eph.publicKey.size + recipientPub.size)
+        System.arraycopy(eph.publicKey, 0, salt, 0, eph.publicKey.size)
+        System.arraycopy(recipientPub, 0, salt, eph.publicKey.size, recipientPub.size)
+
+        val aad = "piks-ask-recipient-v1".toByteArray(Charsets.UTF_8)
+        val wrapKey = hkdfSha256(sharedSecret, salt, aad)
+        sharedSecret.fill(0)
+
+        val iv = randomBytes(12)
+        val wrapped = try {
+            aesGcmEncrypt(wrapKey, iv, albumShareKey, aad)
+        } finally {
+            wrapKey.fill(0)
+        }
+
+        return RecipientWrappedAsk(
+            wrappedAskB64 = toBase64(wrapped),
+            askIvB64 = toBase64(iv),
+            ephemeralPubB64 = toBase64(eph.publicKey),
+        )
+    }
+
+    fun unwrapAlbumShareKeyForRecipient(
+        myPrivateKey: ByteArray,
+        myPublicKey: ByteArray,
+        wrappedAskB64: String,
+        askIvB64: String,
+        ephemeralPubB64: String,
+    ): ByteArray {
+        val ephPub = fromBase64(ephemeralPubB64)
+        require(ephPub.size == X25519.POINT_SIZE) { "Invalid ephemeral X25519 public key length" }
+        val sharedSecret = ByteArray(X25519.POINT_SIZE)
+        val ok = X25519.calculateAgreement(myPrivateKey, 0, ephPub, 0, sharedSecret, 0)
+        require(ok) { "Invalid X25519 key agreement" }
+
+        val salt = ByteArray(ephPub.size + myPublicKey.size)
+        System.arraycopy(ephPub, 0, salt, 0, ephPub.size)
+        System.arraycopy(myPublicKey, 0, salt, ephPub.size, myPublicKey.size)
+
+        val aad = "piks-ask-recipient-v1".toByteArray(Charsets.UTF_8)
+        val wrapKey = hkdfSha256(sharedSecret, salt, aad)
+        sharedSecret.fill(0)
+
+        return try {
+            aesGcmDecrypt(wrapKey, fromBase64(askIvB64), fromBase64(wrappedAskB64), aad)
+        } finally {
+            wrapKey.fill(0)
+        }
+    }
+
+    fun wrapFileKeyForAlbum(albumShareKey: ByteArray, fileKey: ByteArray): Pair<String, String> {
+        val iv = randomBytes(12)
+        val wrapped = aesGcmEncrypt(
+            albumShareKey,
+            iv,
+            fileKey,
+            "piks-album-fek-v1".toByteArray(Charsets.UTF_8),
+        )
+        return toBase64(wrapped) to toBase64(iv)
+    }
+
+    fun unwrapFileKeyForAlbum(
+        albumShareKey: ByteArray,
+        wrappedFekB64: String,
+        fekIvB64: String,
+    ): ByteArray = aesGcmDecrypt(
+        albumShareKey,
+        fromBase64(fekIvB64),
+        fromBase64(wrappedFekB64),
+        "piks-album-fek-v1".toByteArray(Charsets.UTF_8),
+    )
 }
