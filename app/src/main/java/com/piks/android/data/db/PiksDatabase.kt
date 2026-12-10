@@ -25,6 +25,29 @@ object UploadTaskStatus {
     const val DUPLICATE = "DUPLICATE"
     const val FAILED = "FAILED"
     const val CANCELLED = "CANCELLED"
+
+    fun isFinished(status: String): Boolean =
+        status == DONE || status == DUPLICATE || status == CANCELLED
+}
+
+/**
+ * Pure upload queue display ordering:
+ * keeps uploading, queued, paused, and failed tasks in their existing order at the top,
+ * while moving finished items (DONE / DUPLICATE / CANCELLED) to the bottom.
+ */
+object UploadQueueOrdering {
+    fun sortForDisplay(tasks: List<UploadTaskEntity>): List<UploadTaskEntity> {
+        val activeOrPending = ArrayList<UploadTaskEntity>(tasks.size)
+        val finished = ArrayList<UploadTaskEntity>()
+        for (task in tasks) {
+            if (UploadTaskStatus.isFinished(task.status)) {
+                finished.add(task)
+            } else {
+                activeOrPending.add(task)
+            }
+        }
+        return activeOrPending + finished
+    }
 }
 
 object UploadOrigin {
@@ -89,7 +112,16 @@ data class MediaUploadMetaEntity(
 
 @Dao
 interface UploadQueueDao {
-    @Query("SELECT * FROM upload_queue ORDER BY createdAtMs DESC LIMIT 200")
+    @Query(
+        """
+        SELECT * FROM upload_queue
+        ORDER BY
+            CASE WHEN status IN ('DONE', 'DUPLICATE', 'CANCELLED') THEN 1 ELSE 0 END ASC,
+            CASE WHEN status IN ('DONE', 'DUPLICATE', 'CANCELLED') THEN updatedAtMs ELSE createdAtMs END DESC,
+            id ASC
+        LIMIT 200
+        """,
+    )
     fun observeAll(): Flow<List<UploadTaskEntity>>
 
     @Query("SELECT COUNT(*) FROM upload_queue WHERE status IN ('QUEUED', 'HASHING', 'COMPRESSING', 'ENCRYPTING', 'UPLOADING')")

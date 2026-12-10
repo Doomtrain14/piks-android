@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.piks.android.AppContainer
 import com.piks.android.crypto.PiksCryptoEngine
 import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.api.AdminOverview
 import com.piks.android.data.api.AdminUserSummary
 import com.piks.android.data.api.AlbumPublicLink
 import com.piks.android.data.api.AlbumShareDetails
@@ -99,6 +100,21 @@ data class PasswordPromptRequest(
     val onVerify: suspend (password: String) -> Unit,
 )
 
+data class InitialSetupConfig(
+    val encryptByDefault: Boolean,
+    val autoBackupEnabled: Boolean,
+    val wifiOnly: Boolean,
+    val includeVideos: Boolean,
+    val encryptAutoBackup: Boolean,
+    val uploadQuality: UploadQuality,
+    val storageSaverTarget: StorageSaverTarget,
+    val appLockEnabled: Boolean,
+    val appLockPin: String?,
+    val biometricEnabled: Boolean,
+    val linkVaultUnlock: Boolean,
+    val biometricVaultUnlock: Boolean,
+)
+
 data class MainUiState(
     val booting: Boolean = true,
     val serverUrl: String = "",
@@ -109,6 +125,7 @@ data class MainUiState(
     val authSubmitting: Boolean = false,
     val authError: String? = null,
     val user: UserProfile? = null,
+    val showInitialSetupWizard: Boolean = false,
 
     val section: NavSection = NavSection.PHOTOS,
     val selectedAlbumId: String? = null,
@@ -161,6 +178,7 @@ data class MainUiState(
     val uploadingAvatar: Boolean = false,
 
     // Admin data
+    val adminOverview: AdminOverview? = null,
     val adminUsers: List<AdminUserSummary> = emptyList(),
     val adminStorage: StorageHealthInfo? = null,
     val adminSettings: SystemSettings? = null,
@@ -459,7 +477,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 container.updateCachedServerUrl(normalized)
                 val user = container.api.login(username, password)
                 _state.update { it.copy(serverUrl = normalized, serverConnected = true, authSubmitting = false) }
-                onAuthenticatedInternal(user)
+                onAuthenticatedInternal(user, fromInteractiveAuth = true)
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
@@ -480,7 +498,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 container.updateCachedServerUrl(normalized)
                 val user = container.api.register(username, displayName.ifBlank { null }, password)
                 _state.update { it.copy(serverUrl = normalized, serverConnected = true, authSubmitting = false) }
-                onAuthenticatedInternal(user)
+                onAuthenticatedInternal(user, fromInteractiveAuth = true)
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
@@ -492,7 +510,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    private suspend fun onAuthenticatedInternal(user: UserProfile) {
+    private suspend fun onAuthenticatedInternal(
+        user: UserProfile,
+        fromInteractiveAuth: Boolean = false,
+    ) {
         // Isolate local Room backup/upload tables and media cache if signing into a different account or server
         val newAccountKey = "${container.api.baseUrl().trimEnd('/')}|${user.id}"
         val prevAccountKey = container.settingsStore.getLastAccountKey()
@@ -514,7 +535,18 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
         container.settingsStore.setLastAccountKey(newAccountKey)
 
-        _state.update { it.copy(user = user, authError = null) }
+        val needsWizard = when (user.setupWizardCompleted) {
+            false -> true
+            true -> false
+            null -> fromInteractiveAuth && !container.settingsStore.hasCompletedOnboarding(newAccountKey)
+        }
+        _state.update {
+            it.copy(
+                user = user,
+                authError = null,
+                showInitialSetupWizard = needsWizard,
+            )
+        }
         applyServerUserPrefs(user)
         container.vaultManager.refreshFromServer(user.autoLockMinutes)
         loadAlbums()
@@ -524,6 +556,131 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         val bk = container.settingsStore.backupSettingsFlow.first()
         if (bk.autoBackupEnabled) {
             container.uploadScheduler.syncAutoBackupSchedules(bk)
+        }
+    }
+
+    fun skipInitialSetup() {
+        viewModelScope.launch {
+            val user = _state.value.user
+            if (user != null) {
+                val accountKey = "${container.api.baseUrl().trimEnd('/')}|${user.id}"
+                container.settingsStore.markOnboardingCompleted(accountKey)
+                try {
+                    val updatedUser = container.api.updateProfile(setupWizardCompleted = true)
+                    _state.update { it.copy(user = updatedUser) }
+                } catch (_: Exception) {
+                }
+            }
+            _state.update { it.copy(showInitialSetupWizard = false) }
+        }
+    }
+
+    fun completeInitialSetup(config: InitialSetupConfig) {
+        viewModelScope.launch {
+            val user = _state.value.user
+            // 1. Encryption default & wizard completion flag on user profile
+            if (user != null) {
+                try {
+                    val updatedUser = container.api.updateProfile(
+                        encryptByDefault = if (user.encryptByDefault != config.encryptByDefault) {
+                            config.encryptByDefault
+                        } else {
+                            null
+                        },
+                        setupWizardCompleted = true,
+                    )
+                    _state.update { it.copy(user = updatedUser) }
+                } catch (_: Exception) {
+                }
+            }
+
+            // 2. Auto-backup & Storage Quality settings
+            container.settingsStore.updateBackupSettings { current ->
+                current.copy(
+                    autoBackupEnabled = config.autoBackupEnabled,
+                    wifiOnly = config.wifiOnly,
+                    includeVideos = config.includeVideos,
+                    encryptAutoBackup = config.encryptAutoBackup,
+                    uploadQuality = config.uploadQuality,
+                    storageSaverTarget = config.storageSaverTarget,
+                )
+            }
+
+            if (config.autoBackupEnabled) {
+                if (config.encryptAutoBackup && container.vaultManager.isUnlocked()) {
+                    container.vaultManager.enableBackgroundKeyPersistence()
+                }
+                // Auto-select Camera folder (or first available folder) if none selected yet
+                withContext(Dispatchers.IO) {
+                    val existingBuckets = container.database.backupFolderDao().getEnabledBucketIds()
+                    if (existingBuckets.isEmpty()) {
+                        val folders = container.mediaScanner.listDeviceFolders()
+                        val defaultFolder = folders.firstOrNull {
+                            it.displayName.equals("Camera", ignoreCase = true)
+                        } ?: folders.firstOrNull()
+                        if (defaultFolder != null) {
+                            container.database.backupFolderDao().upsert(
+                                BackupFolderEntity(
+                                    bucketId = defaultFolder.bucketId,
+                                    displayName = defaultFolder.displayName,
+                                    relativePath = defaultFolder.relativePath,
+                                    enabled = true,
+                                ),
+                            )
+                        }
+                    }
+                }
+                val updatedBk = container.settingsStore.getBackupSettings()
+                container.uploadScheduler.syncAutoBackupSchedules(updatedBk)
+                container.uploadScheduler.triggerImmediateBackupScan()
+            } else {
+                val updatedBk = container.settingsStore.getBackupSettings()
+                container.uploadScheduler.syncAutoBackupSchedules(updatedBk)
+            }
+
+            // 3. App Lock, Biometrics & Vault unlock link
+            if (config.appLockEnabled) {
+                val pinToSave = config.appLockPin
+                if (!pinToSave.isNullOrBlank()) {
+                    withContext(Dispatchers.Default) { container.appLockManager.setPin(pinToSave) }
+                }
+                var linkedNow = false
+                if (config.linkVaultUnlock) {
+                    if (container.vaultManager.isUnlocked()) {
+                        linkedNow = container.vaultManager.enableAppLockVaultLink()
+                        if (config.biometricEnabled) {
+                            container.vaultManager.enableBiometricVaultUnlock()
+                        }
+                    } else if (container.vaultManager.status.value != VaultStatus.NOT_SETUP) {
+                        pendingEnableVaultAppLockLink = true
+                        if (config.biometricEnabled) {
+                            pendingEnableBiometricVault = true
+                        }
+                    }
+                }
+                container.settingsStore.updateAppLockSettings {
+                    it.copy(
+                        enabled = true,
+                        biometricEnabled = config.biometricEnabled,
+                        linkVaultUnlock = linkedNow || (config.linkVaultUnlock && pendingEnableVaultAppLockLink),
+                    )
+                }
+            } else {
+                if (config.biometricVaultUnlock) {
+                    if (container.vaultManager.isUnlocked()) {
+                        container.vaultManager.enableBiometricVaultUnlock()
+                    } else if (container.vaultManager.status.value != VaultStatus.NOT_SETUP) {
+                        pendingEnableBiometricVault = true
+                    }
+                }
+            }
+
+            if (user != null) {
+                val accountKey = "${container.api.baseUrl().trimEnd('/')}|${user.id}"
+                container.settingsStore.markOnboardingCompleted(accountKey)
+            }
+            _state.update { it.copy(showInitialSetupWizard = false) }
+            showToast("Setup complete")
         }
     }
 
@@ -2530,7 +2687,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     suspend fun unlockVaultWithPassphrase(passphrase: String, enableBiometrics: Boolean = false) {
         container.vaultManager.unlockWithPassphrase(passphrase)
-        if (backgroundKeyPersisted.value) {
+        if (backgroundKeyPersisted.value || backupSettings.value.encryptAutoBackup) {
             container.vaultManager.enableBackgroundKeyPersistence()
         }
         if (enableBiometrics || pendingEnableBiometricVault || biometricVaultEnabled.value) {
@@ -2555,7 +2712,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     suspend fun unlockVaultWithRecovery(recoveryKey: String) {
         container.vaultManager.unlockWithRecoveryKey(recoveryKey)
-        if (backgroundKeyPersisted.value) {
+        if (backgroundKeyPersisted.value || backupSettings.value.encryptAutoBackup) {
             container.vaultManager.enableBackgroundKeyPersistence()
         }
         if (pendingEnableBiometricVault || biometricVaultEnabled.value) {
@@ -2733,11 +2890,17 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             _state.update { it.copy(adminLoading = true) }
             try {
+                val overview = try {
+                    container.api.adminGetOverview()
+                } catch (_: Exception) {
+                    null
+                }
                 val users = container.api.adminListUsers()
                 val storage = container.api.adminGetStorage()
                 val settings = container.api.adminGetSettings()
                 _state.update {
                     it.copy(
+                        adminOverview = overview,
                         adminUsers = users,
                         adminStorage = storage,
                         adminSettings = settings,
@@ -2818,6 +2981,63 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 loadAdminData()
             } catch (e: Exception) {
                 showToast(e.message ?: "Failed to update user")
+            }
+        }
+    }
+
+    fun adminUpdateUser(
+        userId: String,
+        displayName: String? = null,
+        role: String? = null,
+        quotaBytes: Long? = null,
+        isDisabled: Boolean? = null,
+        hideFromShareSearch: Boolean? = null,
+        setupWizardCompleted: Boolean? = null,
+        newPassword: String? = null,
+        onComplete: (String?) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            try {
+                container.api.adminUpdateUser(
+                    id = userId,
+                    displayName = displayName,
+                    role = role,
+                    quotaBytes = quotaBytes,
+                    isDisabled = isDisabled,
+                    hideFromShareSearch = hideFromShareSearch,
+                    setupWizardCompleted = setupWizardCompleted,
+                    newPassword = newPassword,
+                )
+                if (setupWizardCompleted != null && _state.value.user?.id == userId) {
+                    _state.update { s ->
+                        s.copy(user = s.user?.copy(setupWizardCompleted = setupWizardCompleted))
+                    }
+                }
+                showToast("User account updated")
+                loadAdminData()
+                onComplete(null)
+            } catch (e: Exception) {
+                val msg = e.message ?: "Failed to update user"
+                showToast(msg)
+                onComplete(msg)
+            }
+        }
+    }
+
+    fun adminRevokeUserSessions(user: AdminUserSummary) {
+        viewModelScope.launch {
+            try {
+                val revoked = container.api.adminRevokeUserSessions(user.id)
+                showToast(
+                    if (revoked > 0) {
+                        "Signed @${user.username} out of $revoked ${if (revoked == 1) "session" else "sessions"}"
+                    } else {
+                        "@${user.username} has no active sessions"
+                    },
+                )
+                loadAdminData()
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to sign out devices")
             }
         }
     }

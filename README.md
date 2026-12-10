@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.0.37-448AFF?style=for-the-badge" alt="Version v0.0.37" />
+  <img src="https://img.shields.io/badge/version-v0.0.42-448AFF?style=for-the-badge" alt="Version v0.0.42" />
   <img src="https://img.shields.io/badge/Android-8.0%2B-34A853?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin & Jetpack Compose" />
   <img src="https://img.shields.io/badge/Encryption-PIKS1%20AES--256--GCM-FBBC04?style=for-the-badge&logo=letsencrypt&logoColor=black" alt="PIKS1 AES-256-GCM" />
@@ -46,11 +46,13 @@
   - `WorkManager` foreground `dataSync` upload queue with reboot/update recovery (`PiksBootReceiver`), periodic scan + watchdog, and battery optimization guidance
   - **Share-to-Piks Confirmation**: Sharing photos or videos from other apps opens a confirmation sheet with real video frame &amp; photo previews, target album picker, and a **temporary per-upload Original / Storage Saver toggle**
   - **Animated Top-Bar Activity Indicator**: Subtle looping Piks logo animation beside the search bar (and drawer mark) during uploads, Empty Trash purges, and bulk downloads/shares; tap to open a live progress popup
-  - **Storage Saver** compression with selectable targets (Photos only, Videos only via Media3 Transformer, or Both)
+  - **Storage Saver** compression (defaulting to Photos Only) with selectable targets (Photos only, Videos only via Media3 Transformer, or Both)
+  - **Guided Initial Setup Wizard**: 4-step first-run wizard configuring Encryption Vault, Auto Backup, Storage Quality, and App Lock / Biometrics — synced to your server profile and re-triggerable by administrators on next app start
   - **Free Up Device Space**: Local device cleaner for already-backed-up media with scan preview, batched cleanup progress, and summary reporting
   - **Offline / Server-Unreachable Banner**: Real-time `ConnectivityManager` monitoring with a calm status banner, **Retry** button, and automatic refresh on reconnect
 - **Appearance, Admin &amp; Sync**
-  - **Daylight** light theme &amp; **One Dark** dark theme, 8 accent color presets + custom hex, profile avatars synced across Android and Web, and built-in **Administrator dashboard** for admin accounts (including per-user **Hide from share / Exclude from share search** privacy controls)
+  - **Daylight** light theme &amp; **One Dark** dark theme, 8 accent color presets + custom hex, uniform compact `42.dp` controls with centered big-dot password fields, and profile avatars synced across Android and Web
+  - **Portrait-Friendly Administrator Dashboard**: 14D/30D interactive Upload Activity chart, Library Composition donut &amp; encryption/quality breakdown, Storage-by-User distribution, Runtime &amp; Storage Health metrics, System Policies, and Manage User sheet (role, quota, disable, hide from share search, Setup Wizard status &amp; toggle, password reset, and active session revocation)
 
 ---
 

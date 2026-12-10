@@ -1,0 +1,859 @@
+package com.piks.android.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Compress
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.prefs.StorageSaverTarget
+import com.piks.android.data.prefs.UploadQuality
+import com.piks.android.ui.components.PiksLogo
+import com.piks.android.ui.components.PiksPrimaryButton
+import com.piks.android.ui.components.PiksSecondaryButton
+import com.piks.android.ui.components.PiksSegmentedBar
+import com.piks.android.ui.components.PiksSurfaceCard
+import com.piks.android.ui.components.PiksTextField
+import com.piks.android.ui.theme.PiksThemeColors
+import com.piks.android.viewmodel.InitialSetupConfig
+
+@Composable
+fun InitialSetupWizardScreen(
+    displayName: String,
+    initialEncryptByDefault: Boolean,
+    vaultStatus: VaultStatus,
+    canUseBiometrics: Boolean,
+    hasExistingPin: Boolean,
+    onOpenVaultSetup: () -> Unit,
+    onOpenVaultUnlock: () -> Unit,
+    onFinish: (InitialSetupConfig) -> Unit,
+    onSkip: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    val context = LocalContext.current
+
+    var step by remember { mutableIntStateOf(0) }
+    val totalSteps = 4
+
+    // Step 1: Encryption
+    var encryptByDefault by remember(initialEncryptByDefault) { mutableStateOf(initialEncryptByDefault) }
+    // Step 2: Auto Backup
+    var autoBackupEnabled by remember { mutableStateOf(false) }
+    var wifiOnly by remember { mutableStateOf(true) }
+    var includeVideos by remember { mutableStateOf(true) }
+    var encryptAutoBackup by remember { mutableStateOf(initialEncryptByDefault) }
+    var encryptAutoBackupTouched by remember { mutableStateOf(false) }
+    // Step 3: Storage Quality (default: Storage Saver / Images Only)
+    var uploadQuality by remember { mutableStateOf(UploadQuality.STORAGE_SAVER) }
+    var storageSaverTarget by remember { mutableStateOf(StorageSaverTarget.IMAGES_ONLY) }
+    // Step 4: App Lock & Biometrics + Vault unlock
+    var appLockEnabled by remember { mutableStateOf(false) }
+    var pin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    var biometricEnabled by remember(canUseBiometrics) { mutableStateOf(canUseBiometrics) }
+    var linkVaultUnlock by remember { mutableStateOf(true) }
+    var biometricVaultUnlock by remember(canUseBiometrics) { mutableStateOf(canUseBiometrics) }
+
+    var stepError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(encryptByDefault) {
+        if (!encryptAutoBackupTouched) {
+            encryptAutoBackup = encryptByDefault
+        }
+    }
+
+    LaunchedEffect(vaultStatus) {
+        if (vaultStatus == VaultStatus.UNLOCKED) {
+            stepError = null
+        }
+    }
+
+    val requiredPermissions = remember {
+        buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.READ_MEDIA_IMAGES)
+                add(Manifest.permission.READ_MEDIA_VIDEO)
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(Manifest.permission.ACCESS_MEDIA_LOCATION)
+            }
+        }.toTypedArray()
+    }
+
+    fun checkMediaGranted(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    var hasMediaPermission by remember { mutableStateOf(checkMediaGranted()) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        hasMediaPermission = checkMediaGranted()
+    }
+
+    val vaultRelevant = encryptByDefault || vaultStatus != VaultStatus.NOT_SETUP
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.canvas)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        c.accent.copy(alpha = if (c.isDark) 0.16f else 0.09f),
+                        Color.Transparent,
+                    ),
+                    radius = 900f,
+                ),
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .widthIn(max = 460.dp),
+            ) {
+                // Top bar: brand + progress + Skip
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        PiksLogo(modifier = Modifier.size(28.dp))
+                        Column {
+                            Text(
+                                text = "Welcome, $displayName",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = c.ink,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Quick Setup · Step ${step + 1} of $totalSteps",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.muted,
+                            )
+                        }
+                    }
+                    TextButton(onClick = onSkip) {
+                        Text("Skip", color = c.muted, fontWeight = FontWeight.Medium)
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                // 4-segment step progress bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    repeat(totalSteps) { index ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (index <= step) c.accent else c.border),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(20.dp))
+
+                // Step content
+                AnimatedContent(
+                    targetState = step,
+                    transitionSpec = {
+                        val forward = targetState >= initialState
+                        if (forward) {
+                            (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -it / 6 } + fadeOut(tween(140)))
+                        } else {
+                            (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 5 } + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 6 } + fadeOut(tween(140)))
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    label = "setupWizardStep",
+                ) { currentStep ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        when (currentStep) {
+                            0 -> EncryptionStep(
+                                encryptByDefault = encryptByDefault,
+                                vaultStatus = vaultStatus,
+                                onToggleEncrypt = { enabled ->
+                                    encryptByDefault = enabled
+                                    stepError = null
+                                },
+                                onOpenVaultSetup = onOpenVaultSetup,
+                                onOpenVaultUnlock = onOpenVaultUnlock,
+                            )
+
+                            1 -> AutoBackupStep(
+                                autoBackupEnabled = autoBackupEnabled,
+                                wifiOnly = wifiOnly,
+                                includeVideos = includeVideos,
+                                showEncryptToggle = vaultRelevant,
+                                encryptAutoBackup = encryptAutoBackup,
+                                hasMediaPermission = hasMediaPermission,
+                                onToggleAutoBackup = { enabled ->
+                                    autoBackupEnabled = enabled
+                                    stepError = null
+                                    if (enabled && !hasMediaPermission) {
+                                        permissionLauncher.launch(requiredPermissions)
+                                    }
+                                },
+                                onToggleWifiOnly = { wifiOnly = it },
+                                onToggleIncludeVideos = { includeVideos = it },
+                                onToggleEncryptAutoBackup = {
+                                    encryptAutoBackupTouched = true
+                                    encryptAutoBackup = it
+                                },
+                                onRequestPermissions = { permissionLauncher.launch(requiredPermissions) },
+                            )
+
+                            2 -> StorageQualityStep(
+                                uploadQuality = uploadQuality,
+                                storageSaverTarget = storageSaverTarget,
+                                onSelectQuality = { uploadQuality = it },
+                                onSelectSaverTarget = { storageSaverTarget = it },
+                            )
+
+                            else -> AppLockStep(
+                                appLockEnabled = appLockEnabled,
+                                hasExistingPin = hasExistingPin,
+                                pin = pin,
+                                confirmPin = confirmPin,
+                                canUseBiometrics = canUseBiometrics,
+                                biometricEnabled = biometricEnabled,
+                                showVaultUnlockOption = vaultRelevant,
+                                vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED,
+                                linkVaultUnlock = linkVaultUnlock,
+                                biometricVaultUnlock = biometricVaultUnlock,
+                                onToggleAppLock = {
+                                    appLockEnabled = it
+                                    stepError = null
+                                },
+                                onPinChange = { next ->
+                                    if (next.length <= 6 && next.all(Char::isDigit)) {
+                                        pin = next
+                                        stepError = null
+                                    }
+                                },
+                                onConfirmPinChange = { next ->
+                                    if (next.length <= 6 && next.all(Char::isDigit)) {
+                                        confirmPin = next
+                                        stepError = null
+                                    }
+                                },
+                                onToggleBiometric = { biometricEnabled = it },
+                                onToggleLinkVault = { linkVaultUnlock = it },
+                                onToggleBiometricVault = { biometricVaultUnlock = it },
+                            )
+                        }
+
+                        if (!stepError.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.dangerSoft)
+                                    .border(1.dp, c.danger.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                                    .padding(12.dp),
+                            ) {
+                                Text(
+                                    text = stepError!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.danger,
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+            }
+
+            // Bottom navigation buttons
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 460.dp)
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (step > 0) {
+                    PiksSecondaryButton(
+                        text = "Back",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            stepError = null
+                            step -= 1
+                        },
+                    )
+                }
+
+                val isLastStep = step == totalSteps - 1
+                PiksPrimaryButton(
+                    text = if (isLastStep) "Finish Setup" else "Next",
+                    modifier = Modifier.weight(if (step > 0) 1.4f else 1f),
+                    onClick = {
+                        stepError = null
+                        if (step == 0 && encryptByDefault && vaultStatus == VaultStatus.NOT_SETUP) {
+                            stepError = "Create your Encryption Vault first, or turn Encryption off to continue."
+                            return@PiksPrimaryButton
+                        }
+                        if (!isLastStep) {
+                            step += 1
+                            return@PiksPrimaryButton
+                        }
+
+                        // Final step validation
+                        if (appLockEnabled && !hasExistingPin) {
+                            if (pin.length !in 4..6) {
+                                stepError = "Enter a 4 to 6 digit PIN to enable App Lock."
+                                return@PiksPrimaryButton
+                            }
+                            if (pin != confirmPin) {
+                                stepError = "PINs do not match."
+                                return@PiksPrimaryButton
+                            }
+                        } else if (appLockEnabled && pin.isNotEmpty()) {
+                            if (pin.length !in 4..6) {
+                                stepError = "New PIN must be 4 to 6 digits."
+                                return@PiksPrimaryButton
+                            }
+                            if (pin != confirmPin) {
+                                stepError = "PINs do not match."
+                                return@PiksPrimaryButton
+                            }
+                        }
+
+                        onFinish(
+                            InitialSetupConfig(
+                                encryptByDefault = encryptByDefault,
+                                autoBackupEnabled = autoBackupEnabled,
+                                wifiOnly = wifiOnly,
+                                includeVideos = includeVideos,
+                                encryptAutoBackup = autoBackupEnabled && vaultRelevant && encryptAutoBackup,
+                                uploadQuality = uploadQuality,
+                                storageSaverTarget = storageSaverTarget,
+                                appLockEnabled = appLockEnabled,
+                                appLockPin = pin.takeIf { it.length in 4..6 },
+                                biometricEnabled = appLockEnabled && canUseBiometrics && biometricEnabled,
+                                linkVaultUnlock = appLockEnabled && vaultRelevant && linkVaultUnlock,
+                                biometricVaultUnlock = !appLockEnabled && canUseBiometrics && vaultRelevant && biometricVaultUnlock,
+                            ),
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WizardStepHeader(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+) {
+    val c = PiksThemeColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.accentSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = c.accent, modifier = Modifier.size(22.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.headlineSmall, color = c.ink)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.muted)
+        }
+    }
+}
+
+@Composable
+private fun WizardToggleRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val c = PiksThemeColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = c.muted)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun EncryptionStep(
+    encryptByDefault: Boolean,
+    vaultStatus: VaultStatus,
+    onToggleEncrypt: (Boolean) -> Unit,
+    onOpenVaultSetup: () -> Unit,
+    onOpenVaultUnlock: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+
+    WizardStepHeader(
+        icon = Icons.Outlined.Shield,
+        title = "Encryption",
+        subtitle = "Zero-knowledge protection for your personal media.",
+    )
+
+    PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            WizardToggleRow(
+                title = "Encrypt new uploads",
+                description = "Encrypts photos and videos on your device before uploading so the server can never view them.",
+                checked = encryptByDefault,
+                onCheckedChange = onToggleEncrypt,
+            )
+
+            if (encryptByDefault || vaultStatus != VaultStatus.NOT_SETUP) {
+                HorizontalDivider(color = c.border)
+                when (vaultStatus) {
+                    VaultStatus.UNLOCKED -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = c.success,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Encryption Vault is active and unlocked.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.success,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+
+                    VaultStatus.NOT_SETUP -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Create a Vault passphrase to initialize your zero-knowledge encryption key.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.muted,
+                            )
+                            PiksPrimaryButton(
+                                text = "Create Encryption Vault",
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = onOpenVaultSetup,
+                            )
+                        }
+                    }
+
+                    VaultStatus.LOCKED -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Your account already has an Encryption Vault. Unlock it now to enable encrypted backups and biometric unlock.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.muted,
+                            )
+                            PiksSecondaryButton(
+                                text = "Unlock Vault Now",
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = onOpenVaultUnlock,
+                            )
+                        }
+                    }
+
+                    VaultStatus.LOADING -> {
+                        Text(
+                            text = "Checking your Encryption Vault status…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.subtle,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoBackupStep(
+    autoBackupEnabled: Boolean,
+    wifiOnly: Boolean,
+    includeVideos: Boolean,
+    showEncryptToggle: Boolean,
+    encryptAutoBackup: Boolean,
+    hasMediaPermission: Boolean,
+    onToggleAutoBackup: (Boolean) -> Unit,
+    onToggleWifiOnly: (Boolean) -> Unit,
+    onToggleIncludeVideos: (Boolean) -> Unit,
+    onToggleEncryptAutoBackup: (Boolean) -> Unit,
+    onRequestPermissions: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+
+    WizardStepHeader(
+        icon = Icons.Outlined.CloudUpload,
+        title = "Auto Backup",
+        subtitle = "Automatically save new shots from your device.",
+    )
+
+    PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            WizardToggleRow(
+                title = "Automatic Background Backup",
+                description = "Detects new photos and videos on your phone and backs them up in the background, even when Piks is closed.",
+                checked = autoBackupEnabled,
+                onCheckedChange = onToggleAutoBackup,
+            )
+
+            if (autoBackupEnabled) {
+                if (!hasMediaPermission) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.warningSoft)
+                            .border(1.dp, c.warning.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.Security,
+                            contentDescription = null,
+                            tint = c.warning,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Media access needed to watch your Camera folder.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.ink,
+                            )
+                        }
+                        TextButton(onClick = onRequestPermissions) {
+                            Text("Grant", color = c.accent, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = c.border)
+
+                WizardToggleRow(
+                    title = "Wi-Fi only",
+                    description = "Waits for Wi-Fi before uploading to avoid mobile data charges.",
+                    checked = wifiOnly,
+                    onCheckedChange = onToggleWifiOnly,
+                )
+
+                HorizontalDivider(color = c.border)
+
+                WizardToggleRow(
+                    title = "Include videos",
+                    description = "Backs up recorded videos alongside your photos.",
+                    checked = includeVideos,
+                    onCheckedChange = onToggleIncludeVideos,
+                )
+
+                if (showEncryptToggle) {
+                    HorizontalDivider(color = c.border)
+
+                    WizardToggleRow(
+                        title = "Encrypt auto-backups",
+                        description = "Encrypts automatic uploads in the background using your Vault key stored in Android Keystore.",
+                        checked = encryptAutoBackup,
+                        onCheckedChange = onToggleEncryptAutoBackup,
+                    )
+                }
+
+                Text(
+                    text = "Watches your Camera folder by default. You can pick more folders anytime in Settings.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.subtle,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageQualityStep(
+    uploadQuality: UploadQuality,
+    storageSaverTarget: StorageSaverTarget,
+    onSelectQuality: (UploadQuality) -> Unit,
+    onSelectSaverTarget: (StorageSaverTarget) -> Unit,
+) {
+    val c = PiksThemeColors.current
+
+    WizardStepHeader(
+        icon = Icons.Outlined.Compress,
+        title = "Storage Quality",
+        subtitle = "Balance visual fidelity against server disk space.",
+    )
+
+    PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Upload quality", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                PiksSegmentedBar(
+                    options = listOf(
+                        UploadQuality.STORAGE_SAVER to "Storage Saver",
+                        UploadQuality.ORIGINAL to "Original",
+                    ),
+                    selected = uploadQuality,
+                    onSelect = onSelectQuality,
+                    equalWidth = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = if (uploadQuality == UploadQuality.STORAGE_SAVER) {
+                        "Compresses media on your phone before upload (photos up to 16 MP, videos up to 1080p) to save server storage."
+                    } else {
+                        "Uploads exact, untouched files at full original resolution and size."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                )
+            }
+
+            if (uploadQuality == UploadQuality.STORAGE_SAVER) {
+                HorizontalDivider(color = c.border)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Compress", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                    PiksSegmentedBar(
+                        options = listOf(
+                            StorageSaverTarget.IMAGES_ONLY to "Images only",
+                            StorageSaverTarget.VIDEOS_ONLY to "Videos only",
+                            StorageSaverTarget.BOTH to "Both",
+                        ),
+                        selected = storageSaverTarget,
+                        onSelect = onSelectSaverTarget,
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = when (storageSaverTarget) {
+                            StorageSaverTarget.IMAGES_ONLY -> "Compresses photos to save space while keeping videos at original quality."
+                            StorageSaverTarget.VIDEOS_ONLY -> "Compresses videos to 1080p while keeping photos at original quality."
+                            StorageSaverTarget.BOTH -> "Compresses both photos and videos before upload."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppLockStep(
+    appLockEnabled: Boolean,
+    hasExistingPin: Boolean,
+    pin: String,
+    confirmPin: String,
+    canUseBiometrics: Boolean,
+    biometricEnabled: Boolean,
+    showVaultUnlockOption: Boolean,
+    vaultUnlocked: Boolean,
+    linkVaultUnlock: Boolean,
+    biometricVaultUnlock: Boolean,
+    onToggleAppLock: (Boolean) -> Unit,
+    onPinChange: (String) -> Unit,
+    onConfirmPinChange: (String) -> Unit,
+    onToggleBiometric: (Boolean) -> Unit,
+    onToggleLinkVault: (Boolean) -> Unit,
+    onToggleBiometricVault: (Boolean) -> Unit,
+) {
+    val c = PiksThemeColors.current
+
+    WizardStepHeader(
+        icon = if (canUseBiometrics) Icons.Outlined.Fingerprint else Icons.Outlined.Lock,
+        title = "App Lock & Biometrics",
+        subtitle = "Protect access to Piks and streamline vault decryption.",
+    )
+
+    PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            WizardToggleRow(
+                title = "App Lock",
+                description = "Requires a 4–6 digit PIN whenever you reopen Piks.",
+                checked = appLockEnabled,
+                onCheckedChange = onToggleAppLock,
+            )
+
+            if (appLockEnabled) {
+                HorizontalDivider(color = c.border)
+
+                if (hasExistingPin) {
+                    Text(
+                        text = "An App Lock PIN is already saved on this device. Leave blank to keep it, or enter a new PIN below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                }
+
+                PiksTextField(
+                    value = pin,
+                    onValueChange = onPinChange,
+                    label = if (hasExistingPin) "New PIN (optional)" else "Create PIN (4–6 digits)",
+                    placeholder = "Enter 4–6 digits",
+                    isPassword = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                )
+
+                PiksTextField(
+                    value = confirmPin,
+                    onValueChange = onConfirmPinChange,
+                    label = "Confirm PIN",
+                    placeholder = "Re-enter PIN",
+                    isPassword = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                )
+
+                if (canUseBiometrics) {
+                    HorizontalDivider(color = c.border)
+                    WizardToggleRow(
+                        title = "Biometric unlock",
+                        description = "Use your fingerprint or face to unlock Piks instead of entering your PIN.",
+                        checked = biometricEnabled,
+                        onCheckedChange = onToggleBiometric,
+                    )
+                }
+
+                if (showVaultUnlockOption) {
+                    HorizontalDivider(color = c.border)
+                    WizardToggleRow(
+                        title = "Unlock & decrypt Vault on unlock",
+                        description = "Automatically unlocks your Encryption Vault and decrypts media when you unlock Piks.",
+                        checked = linkVaultUnlock,
+                        onCheckedChange = onToggleLinkVault,
+                    )
+                    if (linkVaultUnlock && !vaultUnlocked) {
+                        Text(
+                            text = "This link activates automatically the next time you unlock your Vault with your passphrase.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.subtle,
+                        )
+                    }
+                }
+            } else if (canUseBiometrics && showVaultUnlockOption) {
+                HorizontalDivider(color = c.border)
+                WizardToggleRow(
+                    title = "Unlock & decrypt Vault with Biometrics",
+                    description = "Use your fingerprint or face to unlock your Encryption Vault and decrypt media without typing your passphrase.",
+                    checked = biometricVaultUnlock,
+                    onCheckedChange = onToggleBiometricVault,
+                )
+                if (biometricVaultUnlock && !vaultUnlocked) {
+                    Text(
+                        text = "Biometric decryption activates automatically after your next passphrase unlock.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.subtle,
+                    )
+                }
+            }
+        }
+    }
+}

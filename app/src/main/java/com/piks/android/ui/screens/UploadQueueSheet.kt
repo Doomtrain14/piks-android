@@ -69,6 +69,7 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AlbumSummary
+import com.piks.android.data.db.UploadQueueOrdering
 import com.piks.android.data.db.UploadTaskEntity
 import com.piks.android.data.db.UploadTaskStatus
 import com.piks.android.data.prefs.StorageSaverTarget
@@ -122,13 +123,12 @@ fun UploadQueueSheet(
     // Temporary per-upload quality override initialized from main Settings (never mutates SettingsStore)
     var sessionQuality by remember(defaultQuality) { mutableStateOf(defaultQuality) }
 
+    val displayTasks = remember(tasks) { UploadQueueOrdering.sortForDisplay(tasks) }
     val selectedAlbumName = albums.firstOrNull { it.id == selectedAlbumId }?.name ?: "No album (Library only)"
-    val hasFailedOrPaused = tasks.any {
+    val hasFailedOrPaused = displayTasks.any {
         it.status == UploadTaskStatus.FAILED || it.status == UploadTaskStatus.PAUSED_VAULT_LOCKED
     }
-    val hasCompleted = tasks.any {
-        it.status == UploadTaskStatus.DONE || it.status == UploadTaskStatus.DUPLICATE || it.status == UploadTaskStatus.CANCELLED
-    }
+    val hasCompleted = displayTasks.any { UploadTaskStatus.isFinished(it.status) }
     val modeSummary = buildString {
         append(if (defaultEncrypt) "Encrypted" else "Standard")
         append(" · ")
@@ -349,7 +349,7 @@ fun UploadQueueSheet(
                 }
             }
 
-            if (tasks.isEmpty()) {
+            if (displayTasks.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -369,7 +369,7 @@ fun UploadQueueSheet(
                         .heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(tasks, key = { it.id }) { task ->
+                    items(displayTasks, key = { it.id }) { task ->
                         UploadTaskRow(
                             task = task,
                             imageLoader = imageLoader,

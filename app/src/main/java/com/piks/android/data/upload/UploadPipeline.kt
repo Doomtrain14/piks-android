@@ -14,6 +14,9 @@ import com.piks.android.data.db.MediaUploadMetaEntity
 import com.piks.android.data.db.PiksDatabase
 import com.piks.android.data.db.UploadTaskEntity
 import com.piks.android.data.db.UploadTaskStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -43,6 +46,9 @@ class UploadPipeline(
     private val backedUpDao = db.backedUpMediaDao()
     private val mediaUploadMetaDao = db.mediaUploadMetaDao()
     private val mediaCompressor = MediaCompressor(context)
+    // Bound memory/hardware codec pressure while multiple uploads run in parallel
+    private val photoCompressionSemaphore = Semaphore(2)
+    private val videoCompressionSemaphore = Semaphore(1)
 
     suspend fun execute(
         task: UploadTaskEntity,
@@ -126,16 +132,23 @@ class UploadPipeline(
             if (task.compress) {
                 queueDao.updateProgress(task.id, UploadTaskStatus.COMPRESSING, 8, contentHash = contentHash)
                 onProgress(8, "Compressing (Storage Saver)")
-                compressedResult = mediaCompressor.compress(
-                    uri = uri,
-                    mediaType = task.mediaType,
-                    displayName = task.displayName,
-                    mimeType = task.mimeType,
-                    originalSize = actualSize,
-                ) { pct ->
-                    val scaled = (8 + (pct * 0.14).toInt()).coerceIn(8, 22)
-                    queueDao.updateProgress(task.id, UploadTaskStatus.COMPRESSING, scaled, contentHash = contentHash)
-                    onProgress(scaled, "Compressing ($pct%)")
+                val compressSemaphore = if (task.mediaType == "video") {
+                    videoCompressionSemaphore
+                } else {
+                    photoCompressionSemaphore
+                }
+                compressedResult = compressSemaphore.withPermit {
+                    mediaCompressor.compress(
+                        uri = uri,
+                        mediaType = task.mediaType,
+                        displayName = task.displayName,
+                        mimeType = task.mimeType,
+                        originalSize = actualSize,
+                    ) { pct ->
+                        val scaled = (8 + (pct * 0.14).toInt()).coerceIn(8, 22)
+                        queueDao.updateProgress(task.id, UploadTaskStatus.COMPRESSING, scaled, contentHash = contentHash)
+                        onProgress(scaled, "Compressing ($pct%)")
+                    }
                 }
                 if (compressedResult != null) {
                     uploadUri = Uri.fromFile(compressedResult.file)
@@ -224,6 +237,8 @@ class UploadPipeline(
                 errorMessage = msg,
             )
             return UploadOutcome.RetryableError(msg)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             val msg = e.message ?: "Upload failed"
             queueDao.updateProgress(

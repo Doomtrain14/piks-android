@@ -80,7 +80,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -118,13 +117,6 @@ import com.piks.android.viewmodel.ToastBannerState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-data class ActiveUploadStatus(
-    val label: String,
-    val currentFileName: String?,
-    val activeCount: Int,
-    val progressPct: Int,
-)
-
 enum class NavSection {
     PHOTOS,
     FAVORITES,
@@ -147,7 +139,6 @@ fun PiksAppShell(
     vaultStatus: VaultStatus,
     vaultAutoLockDeadlineMs: Long? = null,
     pendingUploadCount: Int,
-    activeUploadStatus: ActiveUploadStatus? = null,
     activeEmptyTrash: EmptyTrashJobStatus? = null,
     activeBulkTransfer: BulkTransferProgress? = null,
     offlineBannerState: String = "online", // "online" | "offline" | "unreachable"
@@ -197,7 +188,7 @@ fun PiksAppShell(
                     trashCount = trashCount,
                     vaultStatus = vaultStatus,
                     vaultAutoLockDeadlineMs = vaultAutoLockDeadlineMs,
-                    hasActiveBackgroundTask = activeUploadStatus != null ||
+                    hasActiveBackgroundTask = pendingUploadCount > 0 ||
                         activeEmptyTrash?.isRunning == true ||
                         activeBulkTransfer != null,
                     onSelect = ::selectSection,
@@ -237,7 +228,6 @@ fun PiksAppShell(
                     onClearRecentSearches = onClearRecentSearches,
                     onQuickSearchFilter = onQuickSearchFilter,
                     pendingUploadCount = pendingUploadCount,
-                    activeUploadStatus = activeUploadStatus,
                     activeEmptyTrash = activeEmptyTrash,
                     activeBulkTransfer = activeBulkTransfer,
                     offlineBannerState = offlineBannerState,
@@ -279,7 +269,6 @@ private fun PiksTopBar(
     onClearRecentSearches: () -> Unit,
     onQuickSearchFilter: (String) -> Unit,
     pendingUploadCount: Int,
-    activeUploadStatus: ActiveUploadStatus?,
     activeEmptyTrash: EmptyTrashJobStatus?,
     activeBulkTransfer: BulkTransferProgress?,
     offlineBannerState: String,
@@ -292,9 +281,11 @@ private fun PiksTopBar(
     val focusManager = LocalFocusManager.current
     var showActivityPopup by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
-    val isTrashEmptying = activeEmptyTrash?.isRunning == true
-    val hasActiveTask = activeUploadStatus != null || isTrashEmptying || activeBulkTransfer != null
-    if (!hasActiveTask && showActivityPopup) {
+    val runningTrashJob = activeEmptyTrash?.takeIf { it.isRunning }
+    val isTrashEmptying = runningTrashJob != null
+    val hasPopupActivity = isTrashEmptying || activeBulkTransfer != null
+    val hasActiveTask = pendingUploadCount > 0 || hasPopupActivity
+    if (!hasPopupActivity && showActivityPopup) {
         showActivityPopup = false
     }
 
@@ -320,14 +311,19 @@ private fun PiksTopBar(
                 )
             }
 
-            // App icon beside search bar: loops splash-style animation during uploads, emptying trash, or bulk transfers,
-            // and opens a live activity progress popup when clicked
+            // App icon beside search bar: loops splash-style animation during background activity
             Box {
                 if (hasActiveTask) {
                     UploadingPiksLogo(
                         modifier = Modifier
                             .size(28.dp)
-                            .clickable { showActivityPopup = !showActivityPopup },
+                            .clickable {
+                                if (hasPopupActivity) {
+                                    showActivityPopup = !showActivityPopup
+                                } else {
+                                    onLogoClick()
+                                }
+                            },
                     )
                 } else {
                     PiksLogo(
@@ -338,7 +334,7 @@ private fun PiksTopBar(
                 }
 
                 DropdownMenu(
-                    expanded = showActivityPopup && hasActiveTask,
+                    expanded = showActivityPopup && hasPopupActivity,
                     onDismissRequest = { showActivityPopup = false },
                     containerColor = c.surfaceRaised,
                 ) {
@@ -348,7 +344,7 @@ private fun PiksTopBar(
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (isTrashEmptying && activeEmptyTrash != null) {
+                        if (runningTrashJob != null) {
                             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -382,7 +378,7 @@ private fun PiksTopBar(
                                                 maxLines = 1,
                                             )
                                             Text(
-                                                text = activeEmptyTrash.currentItemName ?: "Deleting from storage…",
+                                                text = runningTrashJob.currentItemName ?: "Deleting from storage…",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = c.muted,
                                                 maxLines = 1,
@@ -392,14 +388,14 @@ private fun PiksTopBar(
                                     }
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = "${activeEmptyTrash.progressPct}%",
+                                        text = "${runningTrashJob.progressPct}%",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = c.danger,
                                         fontWeight = FontWeight.Bold,
                                     )
                                 }
                                 LinearProgressIndicator(
-                                    progress = { (activeEmptyTrash.progressPct / 100f).coerceIn(0.04f, 1f) },
+                                    progress = { (runningTrashJob.progressPct / 100f).coerceIn(0.04f, 1f) },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(5.dp)
@@ -412,13 +408,13 @@ private fun PiksTopBar(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = "${activeEmptyTrash.doneCount} / ${activeEmptyTrash.total} ${if (activeEmptyTrash.total == 1) "item" else "items"}",
+                                        text = "${runningTrashJob.doneCount} / ${runningTrashJob.total} ${if (runningTrashJob.total == 1) "item" else "items"}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = c.subtle,
                                     )
-                                    if (activeEmptyTrash.totalBytes > 0L) {
+                                    if (runningTrashJob.totalBytes > 0L) {
                                         Text(
-                                            text = "${FormatUtils.formatBytes(activeEmptyTrash.freedBytes)} / ${FormatUtils.formatBytes(activeEmptyTrash.totalBytes)}",
+                                            text = "${FormatUtils.formatBytes(runningTrashJob.freedBytes)} / ${FormatUtils.formatBytes(runningTrashJob.totalBytes)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = c.subtle,
                                         )
@@ -427,66 +423,8 @@ private fun PiksTopBar(
                             }
                         }
 
-                        activeUploadStatus?.let { up ->
-                            if (isTrashEmptying) HorizontalDivider(color = c.border)
-                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = up.label,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = c.ink,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = "${up.progressPct}%",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = c.accent,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                                if (!up.currentFileName.isNullOrBlank()) {
-                                    Text(
-                                        text = up.currentFileName,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = c.muted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                LinearProgressIndicator(
-                                    progress = { (up.progressPct / 100f).coerceIn(0f, 1f) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(3.dp)),
-                                    color = c.accent,
-                                    trackColor = c.border,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
-                                ) {
-                                    TextButton(
-                                        onClick = {
-                                            showActivityPopup = false
-                                            onOpenUpload()
-                                        },
-                                    ) {
-                                        Text("View queue", color = c.accent, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-                        }
-
                         activeBulkTransfer?.let { bt ->
-                            if (isTrashEmptying || activeUploadStatus != null) HorizontalDivider(color = c.border)
+                            if (isTrashEmptying) HorizontalDivider(color = c.border)
                             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -563,13 +501,13 @@ private fun PiksTopBar(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(20.dp))
+                    .height(PiksControlHeight)
+                    .clip(RoundedCornerShape(21.dp))
                     .background(c.surfaceSubtle.copy(alpha = 0.85f))
                     .border(
                         1.dp,
                         if (searchFocused) c.accent.copy(alpha = 0.55f) else c.border,
-                        RoundedCornerShape(20.dp),
+                        RoundedCornerShape(21.dp),
                     )
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,

@@ -23,8 +23,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -146,34 +144,21 @@ fun PiksTagEditorSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedTextField(
+            PiksTextField(
                 value = input,
                 onValueChange = { input = it },
-                modifier = Modifier.weight(1f),
+                placeholder = placeholder,
                 singleLine = true,
-                placeholder = {
-                    Text(placeholder, color = c.subtle, style = MaterialTheme.typography.bodyMedium)
-                },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { submitInput() }),
-                shape = RoundedCornerShape(8.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = c.surface,
-                    unfocusedContainerColor = c.surfaceSubtle.copy(alpha = 0.7f),
-                    focusedBorderColor = c.accent,
-                    unfocusedBorderColor = c.border,
-                    focusedTextColor = c.ink,
-                    unfocusedTextColor = c.ink,
-                    cursorColor = c.accent,
-                ),
-                textStyle = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
             )
             IconButton(
                 onClick = { submitInput() },
                 enabled = input.trim().isNotEmpty(),
                 modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .size(PiksControlHeight)
+                    .clip(RoundedCornerShape(6.dp))
                     .background(if (input.trim().isNotEmpty()) c.accent else c.surfaceSubtle),
             ) {
                 Icon(

@@ -59,7 +59,7 @@ enum class UploadQuality(val key: String) {
     STORAGE_SAVER("storage_saver");
 
     companion object {
-        fun fromKey(key: String?): UploadQuality = entries.firstOrNull { it.key == key } ?: ORIGINAL
+        fun fromKey(key: String?): UploadQuality = entries.firstOrNull { it.key == key } ?: STORAGE_SAVER
     }
 }
 
@@ -69,7 +69,7 @@ enum class StorageSaverTarget(val key: String) {
     VIDEOS_ONLY("videos_only");
 
     companion object {
-        fun fromKey(key: String?): StorageSaverTarget = entries.firstOrNull { it.key == key } ?: BOTH
+        fun fromKey(key: String?): StorageSaverTarget = entries.firstOrNull { it.key == key } ?: IMAGES_ONLY
     }
 }
 
@@ -90,8 +90,8 @@ data class BackupSettings(
     val batteryNotLow: Boolean = true,
     val includeVideos: Boolean = true,
     val encryptAutoBackup: Boolean = false,
-    val uploadQuality: UploadQuality = UploadQuality.ORIGINAL,
-    val storageSaverTarget: StorageSaverTarget = StorageSaverTarget.BOTH,
+    val uploadQuality: UploadQuality = UploadQuality.STORAGE_SAVER,
+    val storageSaverTarget: StorageSaverTarget = StorageSaverTarget.IMAGES_ONLY,
     val targetAlbumId: String = "",
     val lastScanEpochMs: Long = 0L,
 ) {
@@ -204,6 +204,25 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setLastAccountKey(accountKey: String) {
         context.piksDataStore.edit { it[KEY_LAST_ACCOUNT_KEY] = accountKey }
+    }
+
+    suspend fun hasCompletedOnboarding(accountKey: String): Boolean {
+        if (accountKey.isBlank()) return true
+        val raw = context.piksDataStore.data.map { it[KEY_ONBOARDED_ACCOUNTS].orEmpty() }.first()
+        return raw.split("\n").any { it == accountKey }
+    }
+
+    suspend fun markOnboardingCompleted(accountKey: String) {
+        if (accountKey.isBlank()) return
+        context.piksDataStore.edit { prefs ->
+            val existing = prefs[KEY_ONBOARDED_ACCOUNTS]
+                .orEmpty()
+                .split("\n")
+                .filter { it.isNotBlank() }
+                .toMutableSet()
+            existing.add(accountKey)
+            prefs[KEY_ONBOARDED_ACCOUNTS] = existing.joinToString("\n")
+        }
     }
 
     suspend fun setServerUrl(url: String) {
@@ -353,6 +372,7 @@ class SettingsStore(private val context: Context) {
     companion object {
         private val KEY_SERVER_URL = stringPreferencesKey("server_url")
         private val KEY_LAST_ACCOUNT_KEY = stringPreferencesKey("last_account_key")
+        private val KEY_ONBOARDED_ACCOUNTS = stringPreferencesKey("onboarded_accounts")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_MAP_THEME = stringPreferencesKey("map_theme")
         private val KEY_GRID_DENSITY = stringPreferencesKey("grid_density")

@@ -1,15 +1,63 @@
 package com.piks.android.data
 
+import com.piks.android.data.api.AdminUserSummary
+import com.piks.android.data.db.UploadQueueOrdering
+import com.piks.android.data.db.UploadTaskEntity
+import com.piks.android.data.db.UploadTaskStatus
 import com.piks.android.data.prefs.BackupSettings
 import com.piks.android.data.prefs.StorageSaverTarget
 import com.piks.android.data.prefs.UploadQuality
 import com.piks.android.data.upload.StorageSaverPolicy
+import com.piks.android.data.upload.UploadQueueWorker
+import com.piks.android.ui.screens.AdminDashboardMetrics
+import com.piks.android.ui.screens.AdminUserFilter
+import com.piks.android.ui.screens.AdminUserSort
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StorageSaverPolicyTest {
+
+    @Test
+    fun defaultBackupSettingsUseStorageSaverImagesOnly() {
+        val defaults = BackupSettings()
+        assertEquals(UploadQuality.STORAGE_SAVER, defaults.uploadQuality)
+        assertEquals(StorageSaverTarget.IMAGES_ONLY, defaults.storageSaverTarget)
+        assertTrue(defaults.shouldCompress("photo"))
+        assertFalse(defaults.shouldCompress("video"))
+    }
+
+    @Test
+    fun uploadQueueOrderingMovesCompletedToBottomAndPreservesActiveOrder() {
+        fun task(id: Long, status: String) = UploadTaskEntity(
+            id = id,
+            uriString = "file:///tmp/$id.jpg",
+            displayName = "item_$id.jpg",
+            mimeType = "image/jpeg",
+            mediaType = "photo",
+            fileSize = 1024L,
+            status = status,
+        )
+
+        val input = listOf(
+            task(1, UploadTaskStatus.DONE),
+            task(2, UploadTaskStatus.UPLOADING),
+            task(3, UploadTaskStatus.DUPLICATE),
+            task(4, UploadTaskStatus.QUEUED),
+            task(5, UploadTaskStatus.FAILED),
+            task(6, UploadTaskStatus.CANCELLED),
+            task(7, UploadTaskStatus.PAUSED_VAULT_LOCKED),
+        )
+
+        val sorted = UploadQueueOrdering.sortForDisplay(input)
+        assertEquals(listOf(2L, 4L, 5L, 7L, 1L, 3L, 6L), sorted.map { it.id })
+    }
+
+    @Test
+    fun uploadWorkerConcurrencyIsParallelWithinBounds() {
+        assertTrue(UploadQueueWorker.MAX_CONCURRENT_UPLOADS in 3..5)
+    }
 
     @Test
     fun backupSettingsRespectsQualityAndMediaTarget() {
@@ -65,5 +113,32 @@ class StorageSaverPolicyTest {
         assertEquals("IMG_001.jpg", StorageSaverPolicy.replaceExtension("IMG_001.heic", "jpg"))
         assertEquals("VID_002.mp4", StorageSaverPolicy.replaceExtension("VID_002.MOV", "mp4"))
         assertEquals("photo.jpg", StorageSaverPolicy.replaceExtension("photo", "jpg"))
+    }
+
+    @Test
+    fun adminDashboardMetricsFormatsUptimeAndFiltersUsers() {
+        assertEquals("1m", AdminDashboardMetrics.formatUptime(15L))
+        assertEquals("2h 5m", AdminDashboardMetrics.formatUptime(7_500L))
+        assertEquals("3d 4h", AdminDashboardMetrics.formatUptime(3L * 86_400L + 4L * 3_600L))
+        assertEquals("Dec 10", AdminDashboardMetrics.formatShortUtcDate("2026-12-10"))
+
+        val users = listOf(
+            AdminUserSummary(id = "1", username = "alice", displayName = "Alice", role = "admin", usedBytes = 500L, mediaCount = 10, hasVault = true),
+            AdminUserSummary(id = "2", username = "bob", displayName = "Bob", role = "user", usedBytes = 2_000L, mediaCount = 40, isDisabled = true),
+            AdminUserSummary(id = "3", username = "carol", displayName = "Carol", role = "user", usedBytes = 1_000L, mediaCount = 25, hasVault = true),
+        )
+
+        assertEquals(
+            listOf("2", "3", "1"),
+            AdminDashboardMetrics.filterAndSortUsers(users, "", AdminUserFilter.ALL, AdminUserSort.STORAGE).map { it.id },
+        )
+        assertEquals(
+            listOf("3", "1"),
+            AdminDashboardMetrics.filterAndSortUsers(users, "", AdminUserFilter.VAULT, AdminUserSort.MEDIA).map { it.id },
+        )
+        assertEquals(
+            listOf("2"),
+            AdminDashboardMetrics.filterAndSortUsers(users, "bob", AdminUserFilter.DISABLED, AdminUserSort.NAME).map { it.id },
+        )
     }
 }

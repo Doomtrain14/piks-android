@@ -68,6 +68,7 @@ import com.piks.android.ui.screens.AppLockScreen
 import com.piks.android.ui.screens.AuthScreen
 import com.piks.android.ui.screens.BackupSettingsScreen
 import com.piks.android.ui.screens.GalleryScreen
+import com.piks.android.ui.screens.InitialSetupWizardScreen
 import com.piks.android.ui.screens.LightboxScreen
 import com.piks.android.ui.screens.PhotoEditorScreen
 import com.piks.android.ui.screens.PlacesScreen
@@ -202,9 +203,9 @@ private fun PiksRootApp(
     }
 
     // Open Upload Sheet for incoming Android Share-sheet URIs so the user can review & confirm before uploading
-    LaunchedEffect(pendingSharedUris, state.user?.id) {
+    LaunchedEffect(pendingSharedUris, state.user?.id, state.showInitialSetupWizard) {
         val currentUser = state.user
-        if (currentUser != null && pendingSharedUris.isNotEmpty()) {
+        if (currentUser != null && !state.showInitialSetupWizard && pendingSharedUris.isNotEmpty()) {
             viewModel.openUploadSheet()
         }
     }
@@ -410,42 +411,25 @@ private fun PiksRootApp(
         counts.values.sortedByDescending { it.second }.map { it.first }
     }
 
-    val activeUploadStatus = remember(uploadQueue) {
-        val active = uploadQueue.filter {
-            it.status == com.piks.android.data.db.UploadTaskStatus.QUEUED ||
-                it.status == com.piks.android.data.db.UploadTaskStatus.HASHING ||
-                it.status == com.piks.android.data.db.UploadTaskStatus.COMPRESSING ||
-                it.status == com.piks.android.data.db.UploadTaskStatus.ENCRYPTING ||
-                it.status == com.piks.android.data.db.UploadTaskStatus.UPLOADING
-        }
-        if (active.isEmpty()) {
-            null
-        } else {
-            val running = active.firstOrNull {
-                it.status != com.piks.android.data.db.UploadTaskStatus.QUEUED
-            } ?: active.first()
-            val pct = (active.sumOf { it.progress } / active.size).coerceIn(0, 100)
-            val verb = when (running.status) {
-                com.piks.android.data.db.UploadTaskStatus.COMPRESSING -> "Compressing"
-                com.piks.android.data.db.UploadTaskStatus.ENCRYPTING -> "Encrypting"
-                com.piks.android.data.db.UploadTaskStatus.HASHING -> "Preparing"
-                else -> "Uploading"
-            }
-            com.piks.android.ui.components.ActiveUploadStatus(
-                label = "$verb ${active.size} ${if (active.size == 1) "item" else "items"}",
-                currentFileName = running.displayName.ifBlank { null },
-                activeCount = active.size,
-                progressPct = pct,
-            )
-        }
-    }
-
     var sharingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     val uploadableAlbums = remember(state.albums, state.sharedAlbums) {
         state.albums + state.sharedAlbums.filter { it.canUpload }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        if (state.showInitialSetupWizard) {
+            InitialSetupWizardScreen(
+                displayName = user.displayName.ifBlank { user.username },
+                initialEncryptByDefault = user.encryptByDefault,
+                vaultStatus = vaultStatus,
+                canUseBiometrics = remember { viewModel.canUseBiometrics() },
+                hasExistingPin = remember { viewModel.hasAppLockPin() },
+                onOpenVaultSetup = viewModel::openVaultSetup,
+                onOpenVaultUnlock = viewModel::openVaultUnlock,
+                onFinish = viewModel::completeInitialSetup,
+                onSkip = viewModel::skipInitialSetup,
+            )
+        } else {
         PiksAppShell(
             user = user,
             avatarUrl = avatarUrl,
@@ -456,7 +440,6 @@ private fun PiksRootApp(
             vaultStatus = vaultStatus,
             vaultAutoLockDeadlineMs = vaultAutoLockDeadlineMs,
             pendingUploadCount = pendingUploadCount,
-            activeUploadStatus = activeUploadStatus,
             activeEmptyTrash = state.emptyTrashJob,
             activeBulkTransfer = state.bulkTransferProgress,
             offlineBannerState = when {
@@ -753,16 +736,25 @@ private fun PiksRootApp(
                     targetSection == NavSection.ADMIN && user.isAdmin -> {
                         AdminScreen(
                             currentUserId = user.id,
+                            overview = state.adminOverview,
                             users = state.adminUsers,
                             storage = state.adminStorage,
                             settings = state.adminSettings,
                             loading = state.adminLoading,
+                            imageLoader = viewModel.container.imageLoader,
+                            avatarUrlFor = { userId, updatedAt ->
+                                if (state.serverUrl.isNotBlank()) {
+                                    viewModel.container.api.userAvatarUrl(userId, updatedAt)
+                                } else {
+                                    null
+                                }
+                            },
                             onRefresh = viewModel::loadAdminData,
                             onRetrySync = viewModel::adminRetrySync,
                             onUpdateSettings = viewModel::adminUpdateSettings,
                             onCreateUser = viewModel::adminCreateUser,
-                            onToggleDisabled = viewModel::adminToggleUserDisabled,
-                            onToggleShareHidden = viewModel::adminToggleUserShareHidden,
+                            onUpdateUser = viewModel::adminUpdateUser,
+                            onRevokeUserSessions = viewModel::adminRevokeUserSessions,
                             onDeleteUser = viewModel::adminDeleteUser,
                         )
                     }
@@ -825,10 +817,11 @@ private fun PiksRootApp(
                 onClose = viewModel::closePhotoEditor,
             )
         }
+        }
 
         // Global floating toast banner with live 5s Undo countdown (works over both gallery & Lightbox)
         val toastBottomPad = when {
-            state.lightboxIndex != null || state.editingMedia != null -> 20.dp
+            state.showInitialSetupWizard || state.lightboxIndex != null || state.editingMedia != null -> 20.dp
             state.selectedIds.isNotEmpty() -> 182.dp
             else -> 76.dp
         }

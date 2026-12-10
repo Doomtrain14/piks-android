@@ -41,8 +41,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,6 +64,7 @@ import com.piks.android.media.PiksAlbumCoverRequest
 import com.piks.android.ui.components.EmptyStateArtwork
 import com.piks.android.ui.components.EmptyStateKind
 import com.piks.android.ui.components.PiksConfirmDialog
+import com.piks.android.ui.components.PiksControlHeight
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksTextField
 import com.piks.android.ui.theme.PiksThemeColors
@@ -670,25 +669,12 @@ fun AlbumPickerDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedTextField(
+                        PiksTextField(
                             value = newAlbumName,
                             onValueChange = { newAlbumName = it },
-                            modifier = Modifier.weight(1f),
+                            placeholder = "Album name",
                             singleLine = true,
-                            placeholder = {
-                                Text("Album name", color = c.subtle, style = MaterialTheme.typography.bodyMedium)
-                            },
-                            shape = RoundedCornerShape(6.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = c.surface,
-                                unfocusedContainerColor = c.surfaceSubtle.copy(alpha = 0.7f),
-                                focusedBorderColor = c.accent,
-                                unfocusedBorderColor = c.border,
-                                focusedTextColor = c.ink,
-                                unfocusedTextColor = c.ink,
-                                cursorColor = c.accent,
-                            ),
-                            textStyle = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
                         )
                         IconButton(
                             onClick = {
@@ -698,7 +684,7 @@ fun AlbumPickerDialog(
                                 }
                             },
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(PiksControlHeight)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(c.accent),
                         ) {

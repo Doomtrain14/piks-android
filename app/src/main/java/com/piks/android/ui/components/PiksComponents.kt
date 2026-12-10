@@ -11,12 +11,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
@@ -29,8 +33,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,17 +43,30 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.piks.android.ui.theme.PiksThemeColors
+
+/** Unified compact height shared across text fields, buttons, segmented bars, and adjacent controls. */
+val PiksControlHeight: Dp = 42.dp
+
+/** Exact password bullet matching iOS/Web's bold rounded dot mask. */
+private val PiksPasswordTransformation = PasswordVisualTransformation(mask = '\u25CF')
 
 /**
  * Flat Material Design 3 geometric rendering of the 4-blade Piks aperture mark.
@@ -132,10 +147,11 @@ fun <T> PiksSegmentedBar(
     val c = PiksThemeColors.current
     Row(
         modifier = modifier
+            .height(PiksControlHeight)
             .clip(RoundedCornerShape(6.dp))
             .background(c.surfaceSubtle)
             .border(1.dp, c.border, RoundedCornerShape(6.dp))
-            .padding(2.dp),
+            .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         options.forEach { (value, label) ->
@@ -153,6 +169,7 @@ fun <T> PiksSegmentedBar(
             }
             Box(
                 modifier = Modifier
+                    .fillMaxHeight()
                     .then(if (equalWidth) Modifier.weight(1f) else Modifier)
                     .clip(RoundedCornerShape(4.dp))
                     .background(bg)
@@ -168,7 +185,7 @@ fun <T> PiksSegmentedBar(
                         },
                     )
                     .clickable { onSelect(value) }
-                    .padding(horizontal = if (equalWidth) 4.dp else 10.dp, vertical = 6.dp),
+                    .padding(horizontal = if (equalWidth) 4.dp else 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -177,6 +194,7 @@ fun <T> PiksSegmentedBar(
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     color = fg,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -187,7 +205,7 @@ fun <T> PiksSegmentedBar(
 fun PiksTextField(
     value: String,
     onValueChange: (String) -> Unit,
-    label: String,
+    label: String = "",
     modifier: Modifier = Modifier,
     placeholder: String = "",
     isPassword: Boolean = false,
@@ -195,60 +213,127 @@ fun PiksTextField(
     enabled: Boolean = true,
     supportingText: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val c = PiksThemeColors.current
     var showPassword by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+
+    val maskedPassword = isPassword && !showPassword
+    val borderColor = if (focused) c.accent else c.border
+    val borderWidth = if (focused) 1.5.dp else 1.dp
+    val containerColor = if (focused) c.surface else c.surfaceSubtle.copy(alpha = 0.7f)
+
+    val textStyle = when {
+        maskedPassword && value.isNotEmpty() -> MaterialTheme.typography.bodyMedium.copy(
+            color = c.ink,
+            fontFamily = FontFamily.SansSerif,
+            fontSize = 15.sp,
+            lineHeight = 18.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 3.5.sp,
+            textAlign = TextAlign.Center,
+        )
+        isPassword -> MaterialTheme.typography.bodyMedium.copy(
+            color = c.ink,
+            textAlign = TextAlign.Center,
+        )
+        else -> MaterialTheme.typography.bodyMedium.copy(
+            color = c.ink,
+            textAlign = TextAlign.Start,
+        )
+    }
 
     Column(modifier = modifier) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = c.muted,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(bottom = 5.dp),
-        )
-        OutlinedTextField(
-            value = value,
-            onValueChange = onValueChange,
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = singleLine,
-            enabled = enabled,
-            keyboardOptions = keyboardOptions,
-            placeholder = {
-                if (placeholder.isNotEmpty()) {
-                    Text(placeholder, color = c.subtle, style = MaterialTheme.typography.bodyMedium)
+        if (label.isNotEmpty()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = c.muted,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(bottom = 5.dp),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (singleLine) {
+                        Modifier.height(PiksControlHeight)
+                    } else {
+                        Modifier.heightIn(min = 84.dp)
+                    },
+                )
+                .alpha(if (enabled) 1f else 0.55f)
+                .clip(RoundedCornerShape(6.dp))
+                .background(containerColor)
+                .border(borderWidth, borderColor, RoundedCornerShape(6.dp)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (singleLine) Modifier.fillMaxHeight() else Modifier)
+                    .padding(
+                        start = if (isPassword) 40.dp else 12.dp,
+                        end = if (isPassword) 40.dp else 12.dp,
+                        top = if (singleLine) 0.dp else 10.dp,
+                        bottom = if (singleLine) 0.dp else 10.dp,
+                    ),
+                contentAlignment = when {
+                    isPassword -> Alignment.Center
+                    singleLine -> Alignment.CenterStart
+                    else -> Alignment.TopStart
+                },
+            ) {
+                if (value.isEmpty() && placeholder.isNotEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.subtle,
+                        textAlign = if (isPassword) TextAlign.Center else TextAlign.Start,
+                        maxLines = if (singleLine) 1 else Int.MAX_VALUE,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
-            },
-            visualTransformation = if (isPassword && !showPassword) {
-                PasswordVisualTransformation()
-            } else {
-                VisualTransformation.None
-            },
-            trailingIcon = if (isPassword) {
-                {
-                    IconButton(onClick = { showPassword = !showPassword }) {
-                        Icon(
-                            imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = if (showPassword) "Hide password" else "Show password",
-                            tint = c.subtle,
-                        )
-                    }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { focused = it.isFocused },
+                    enabled = enabled,
+                    singleLine = singleLine,
+                    textStyle = textStyle,
+                    cursorBrush = SolidColor(c.accent),
+                    keyboardOptions = keyboardOptions,
+                    keyboardActions = keyboardActions,
+                    visualTransformation = if (maskedPassword) {
+                        PiksPasswordTransformation
+                    } else {
+                        VisualTransformation.None
+                    },
+                )
+            }
+
+            if (isPassword) {
+                IconButton(
+                    onClick = { showPassword = !showPassword },
+                    enabled = enabled,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 3.dp)
+                        .size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        contentDescription = if (showPassword) "Hide password" else "Show password",
+                        tint = c.subtle,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
-            } else {
-                null
-            },
-            shape = RoundedCornerShape(6.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = c.surface,
-                unfocusedContainerColor = c.surfaceSubtle.copy(alpha = 0.7f),
-                focusedBorderColor = c.accent,
-                unfocusedBorderColor = c.border,
-                focusedTextColor = c.ink,
-                unfocusedTextColor = c.ink,
-                cursorColor = c.accent,
-            ),
-            textStyle = MaterialTheme.typography.bodyMedium,
-        )
+            }
+        }
         if (!supportingText.isNullOrBlank()) {
             Text(
                 text = supportingText,
@@ -273,13 +358,13 @@ fun PiksPrimaryButton(
     Button(
         onClick = onClick,
         enabled = enabled && !loading,
-        modifier = modifier.height(44.dp),
+        modifier = modifier.height(PiksControlHeight),
         shape = RoundedCornerShape(6.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (danger) c.danger else c.accent,
             contentColor = Color.White,
         ),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
     ) {
         if (loading) {
             CircularProgressIndicator(
@@ -289,7 +374,12 @@ fun PiksPrimaryButton(
             )
             Spacer(Modifier.width(8.dp))
         }
-        Text(text = text, style = MaterialTheme.typography.labelLarge)
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -304,15 +394,21 @@ fun PiksSecondaryButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(42.dp),
+        modifier = modifier.height(PiksControlHeight),
         shape = RoundedCornerShape(6.dp),
         border = BorderStroke(1.dp, c.borderStrong),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = c.surfaceSubtle.copy(alpha = 0.5f),
             contentColor = c.ink,
         ),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
     ) {
-        Text(text = text, style = MaterialTheme.typography.labelLarge)
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -337,6 +433,7 @@ fun PiksConfirmDialog(
         confirmButton = {
             Button(
                 onClick = onConfirm,
+                modifier = Modifier.height(PiksControlHeight),
                 shape = RoundedCornerShape(6.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (danger) c.danger else c.accent,
@@ -399,6 +496,7 @@ fun PiksPasswordConfirmDialog(
             Button(
                 onClick = { onConfirm(password) },
                 enabled = password.isNotEmpty() && !submitting,
+                modifier = Modifier.height(PiksControlHeight),
                 shape = RoundedCornerShape(6.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = c.danger,

@@ -25,6 +25,7 @@ data class UserProfile(
     val hasVault: Boolean = false,
     val isDisabled: Boolean = false,
     val hideFromShareSearch: Boolean = false,
+    val setupWizardCompleted: Boolean? = null,
     val createdAt: String = "",
     val trashCount: Int = 0,
     val trashSizeBytes: Long = 0L,
@@ -379,12 +380,75 @@ data class AdminUserSummary(
     val usedBytes: Long = 0L,
     val encryptByDefault: Boolean = false,
     val autoLockMinutes: Int = 30,
+    val hasAvatar: Boolean = false,
+    val avatarUpdatedAt: String? = null,
     val hasVault: Boolean = false,
     val isDisabled: Boolean = false,
     val hideFromShareSearch: Boolean = false,
+    val setupWizardCompleted: Boolean = false,
     val createdAt: String = "",
     val mediaCount: Int = 0,
     val encryptedCount: Int = 0,
+    val photoCount: Int = 0,
+    val videoCount: Int = 0,
+    val albumCount: Int = 0,
+    val trashCount: Int = 0,
+    val trashBytes: Long = 0L,
+    val activeSessionCount: Int = 0,
+    val lastActiveAt: String? = null,
+)
+
+@Serializable
+data class AdminUploadTimelinePoint(
+    val date: String,
+    val count: Int = 0,
+    val bytes: Long = 0L,
+    val photos: Int = 0,
+    val videos: Int = 0,
+)
+
+@Serializable
+data class AdminOverviewTotals(
+    val users: Int = 0,
+    val activeUsers: Int = 0,
+    val disabledUsers: Int = 0,
+    val adminUsers: Int = 0,
+    val vaultUsers: Int = 0,
+    val mediaCount: Int = 0,
+    val photoCount: Int = 0,
+    val videoCount: Int = 0,
+    val encryptedCount: Int = 0,
+    val unencryptedCount: Int = 0,
+    val storageSaverCount: Int = 0,
+    val originalQualityCount: Int = 0,
+    val usedBytes: Long = 0L,
+    val photoBytes: Long = 0L,
+    val videoBytes: Long = 0L,
+    val encryptedBytes: Long = 0L,
+    val trashCount: Int = 0,
+    val trashBytes: Long = 0L,
+    val albumCount: Int = 0,
+    val sharedAlbumCount: Int = 0,
+    val publicLinkCount: Int = 0,
+    val activeSessions: Int = 0,
+    val activeUploadSessions: Int = 0,
+)
+
+@Serializable
+data class AdminSystemRuntime(
+    val uptimeSeconds: Long = 0L,
+    val nodeVersion: String = "",
+    val dbSizeBytes: Long = 0L,
+    val memoryRssBytes: Long = 0L,
+    val stagingBytes: Long = 0L,
+    val serverTime: String = "",
+)
+
+@Serializable
+data class AdminOverview(
+    val totals: AdminOverviewTotals = AdminOverviewTotals(),
+    val uploadTimeline: List<AdminUploadTimelinePoint> = emptyList(),
+    val system: AdminSystemRuntime = AdminSystemRuntime(),
 )
 
 @Serializable
@@ -464,6 +528,12 @@ data class StartEmptyTrashResponse(val ok: Boolean = true, val job: EmptyTrashJo
 
 @Serializable
 data class EmptyTrashStatusResponse(val job: EmptyTrashJobStatus? = null)
+
+@Serializable
+data class AdminOverviewResponse(val overview: AdminOverview)
+
+@Serializable
+data class AdminRevokeSessionsResponse(val ok: Boolean = true, val revoked: Int = 0)
 
 @Serializable
 data class AdminUsersResponse(val users: List<AdminUserSummary>)

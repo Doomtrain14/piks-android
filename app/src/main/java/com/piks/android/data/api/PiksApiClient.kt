@@ -100,6 +100,7 @@ class PiksApiClient(
         gridSpacing: String? = null,
         roundedGridCorners: Boolean? = null,
         mapTheme: String? = null,
+        setupWizardCompleted: Boolean? = null,
     ): UserProfile {
         val body = buildJsonObject {
             displayName?.let { put("displayName", it) }
@@ -112,6 +113,7 @@ class PiksApiClient(
             gridSpacing?.let { put("gridSpacing", it) }
             roundedGridCorners?.let { put("roundedGridCorners", it) }
             mapTheme?.let { put("mapTheme", it) }
+            setupWizardCompleted?.let { put("setupWizardCompleted", it) }
         }
         return requestJson("PATCH", "/api/auth/profile", body, UserResponse.serializer()).user
     }
@@ -687,6 +689,9 @@ class PiksApiClient(
 
     // --- Admin ---
 
+    suspend fun adminGetOverview(): AdminOverview =
+        requestJson("GET", "/api/admin/overview", serializer = AdminOverviewResponse.serializer()).overview
+
     suspend fun adminListUsers(): List<AdminUserSummary> =
         requestJson("GET", "/api/admin/users", serializer = AdminUsersResponse.serializer()).users
 
@@ -716,6 +721,7 @@ class PiksApiClient(
         quotaBytes: Long? = null,
         isDisabled: Boolean? = null,
         hideFromShareSearch: Boolean? = null,
+        setupWizardCompleted: Boolean? = null,
         newPassword: String? = null,
     ) {
         val body = buildJsonObject {
@@ -724,10 +730,19 @@ class PiksApiClient(
             quotaBytes?.let { put("quotaBytes", it) }
             isDisabled?.let { put("isDisabled", it) }
             hideFromShareSearch?.let { put("hideFromShareSearch", it) }
+            setupWizardCompleted?.let { put("setupWizardCompleted", it) }
             if (!newPassword.isNullOrEmpty()) put("newPassword", newPassword)
         }
         requestJson("PATCH", "/api/admin/users/${encodeSegment(id)}", body, OkResponse.serializer())
     }
+
+    suspend fun adminRevokeUserSessions(id: String): Int =
+        requestJson(
+            "POST",
+            "/api/admin/users/${encodeSegment(id)}/revoke-sessions",
+            buildJsonObject {},
+            AdminRevokeSessionsResponse.serializer(),
+        ).revoked
 
     suspend fun adminDeleteUser(id: String) {
         requestJson("DELETE", "/api/admin/users/${encodeSegment(id)}", serializer = OkResponse.serializer())
