@@ -9,12 +9,11 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.piks.android.crypto.PiksCryptoEngine
 import com.piks.android.crypto.VaultManager
-import com.piks.android.data.api.ApiException
+import com.piks.android.data.DiagnosticLogger
 import com.piks.android.data.api.MediaItem
 import com.piks.android.data.api.PiksApiClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.Request
 import java.io.File
 import java.io.OutputStream
 
@@ -27,12 +26,14 @@ data class PreparedShareFile(
 /**
  * Downloads standard or zero-knowledge encrypted originals into Downloads/Piks
  * or prepares a FileProvider share URI using constant-memory streaming.
+ * Uses direct R2/S3 presigned URLs when available and falls back cleanly to VPS /blob.
  */
 class MediaDownloader(
     private val context: Context,
     private val api: PiksApiClient,
     private val vaultManager: VaultManager,
     private val mediaCache: PiksMediaCache,
+    private val diagnostics: DiagnosticLogger? = null,
 ) {
     suspend fun downloadToDevice(
         item: MediaItem,
@@ -132,12 +133,11 @@ class MediaDownloader(
                 ?: throw IllegalStateException("Unlock your Vault to access encrypted media")
             try {
                 onProgress("Downloading & decrypting", 0)
-                val req = Request.Builder().url(api.mediaBlobUrl(item.id)).get().build()
-                api.okHttpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw ApiException(resp.code, "HTTP ${resp.code} downloading encrypted media")
-                    }
-                    val body = resp.body ?: throw IllegalStateException("Empty response body")
+                api.openMediaStreamWithDirectFallbackBlocking(
+                    mediaId = item.id,
+                    fallbackUrl = api.mediaBlobUrl(item.id),
+                ) { body, viaDirect ->
+                    diagnostics?.log("Download", "Encrypted ${item.id.take(8)} via ${if (viaDirect) "direct presigned URL" else "VPS /blob"}")
                     body.byteStream().use { input ->
                         PiksCryptoEngine.decryptStreamPiks1(input, out, fileKey) { written, total ->
                             val pct = if (total > 0L) ((written * 100L) / total).toInt().coerceIn(0, 100) else null
@@ -150,12 +150,11 @@ class MediaDownloader(
             }
         } else {
             onProgress("Downloading", 0)
-            val req = Request.Builder().url(api.mediaBlobUrl(item.id, download = true)).get().build()
-            api.okHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw ApiException(resp.code, "HTTP ${resp.code} downloading media")
-                }
-                val body = resp.body ?: throw IllegalStateException("Empty response body")
+            api.openMediaStreamWithDirectFallbackBlocking(
+                mediaId = item.id,
+                fallbackUrl = api.mediaBlobUrl(item.id, download = true),
+            ) { body, viaDirect ->
+                diagnostics?.log("Download", "Standard ${item.id.take(8)} via ${if (viaDirect) "direct presigned URL" else "VPS /blob"}")
                 val total = body.contentLength().let { if (it > 0L) it else item.sizeBytes }
                 val buf = ByteArray(64 * 1024)
                 var written = 0L

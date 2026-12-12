@@ -54,8 +54,10 @@ import androidx.compose.ui.unit.sp
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.db.UploadOrigin
+import com.piks.android.data.db.UploadTaskStatus
 import com.piks.android.data.prefs.StorageSaverTarget
 import com.piks.android.data.prefs.UploadQuality
+import com.piks.android.data.upload.BackupConditionEvaluator
 import com.piks.android.ui.components.AnimatedPiksLogo
 import com.piks.android.ui.components.NavSection
 import com.piks.android.ui.components.PiksAppShell
@@ -132,6 +134,18 @@ class MainActivity : FragmentActivity() {
             viewModel.openVaultUnlock()
         }
 
+        if (intent.action == Intent.ACTION_VIEW) {
+            val data = intent.data
+            if (data != null && data.scheme.equals("piks", ignoreCase = true)) {
+                val host = data.host?.lowercase().orEmpty()
+                viewModel.container.diagnostics.log("DeepLink", "Handled piks://$host")
+                when (host) {
+                    "upload-queue", "share" -> viewModel.openUploadSheet()
+                    "vault-unlock" -> viewModel.openVaultUnlock()
+                }
+            }
+        }
+
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -193,6 +207,35 @@ private fun PiksRootApp(
     val pendingUploadCount by viewModel.pendingUploadCount.collectAsState()
     val backedUpCount by viewModel.backedUpCount.collectAsState()
     val savedBackupFolders by viewModel.savedBackupFolders.collectAsState()
+    val uploadWorkerDiagnostic by viewModel.uploadWorkerDiagnostic.collectAsState()
+    val conditionRefreshTick by viewModel.conditionRefreshTick.collectAsState()
+
+    val backupDiagnosticBanner = remember(
+        backupSettings,
+        savedBackupFolders,
+        uploadQueue,
+        pendingUploadCount,
+        uploadWorkerDiagnostic,
+        conditionRefreshTick,
+        state.isOnline,
+    ) {
+        val pausedVaultCount = uploadQueue.count { it.status == UploadTaskStatus.PAUSED_VAULT_LOCKED }
+        val failedCount = uploadQueue.count { it.status == UploadTaskStatus.FAILED }
+        val enabledFolderCount = savedBackupFolders.count { it.enabled }
+        val permLevel = BackupConditionEvaluator.getMediaPermissionLevel(context)
+        val blocker = BackupConditionEvaluator.evaluate(context, backupSettings)
+        BackupConditionEvaluator.resolveDiagnosticBanner(
+            autoBackupEnabled = backupSettings.autoBackupEnabled,
+            alwaysOnMonitor = backupSettings.alwaysOnMonitor,
+            permissionLevel = permLevel,
+            enabledFolderCount = enabledFolderCount,
+            pendingCount = pendingUploadCount,
+            pausedVaultCount = pausedVaultCount,
+            failedCount = failedCount,
+            blocker = blocker,
+            worker = uploadWorkerDiagnostic,
+        )
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -537,6 +580,7 @@ private fun PiksRootApp(
                             onBackFromAlbum = viewModel::closeAlbum,
                             onSetAlbumCover = viewModel::setAlbumCover,
                             onShareAlbum = { sharingAlbum = it },
+                            onDeleteAlbum = viewModel::deleteAlbum,
                             onLeaveSharedAlbum = viewModel::leaveSharedAlbum,
                             onOpenAlbumFromSearch = { albumId ->
                                 viewModel.setSearchQuery("")
@@ -609,6 +653,8 @@ private fun PiksRootApp(
                         AlbumsScreen(
                             albums = state.albums,
                             sharedAlbums = state.sharedAlbums,
+                            refreshing = state.refreshing,
+                            onRefresh = viewModel::refreshAlbums,
                             sortMode = albumSortMode,
                             onSortModeChange = viewModel::setAlbumSortMode,
                             vaultStatus = vaultStatus,
@@ -626,11 +672,13 @@ private fun PiksRootApp(
                     targetSection == NavSection.BACKUP -> {
                         BackupSettingsScreen(
                             settings = backupSettings,
+                            albums = uploadableAlbums,
                             savedFolders = savedBackupFolders,
                             deviceFolders = state.deviceFolders,
                             loadingFolders = state.loadingFolders,
                             backedUpCount = backedUpCount,
                             pendingUploadCount = pendingUploadCount,
+                            diagnosticBanner = backupDiagnosticBanner,
                             vaultStatus = vaultStatus,
                             backgroundKeyPersisted = bgKeyPersisted,
                             imageLoader = viewModel.container.imageLoader,
@@ -652,10 +700,13 @@ private fun PiksRootApp(
                             imageLoader = viewModel.container.imageLoader,
                             serverUrl = state.serverUrl,
                             themeMode = themeMode,
+                            mapTheme = mapTheme,
                             accentColorHex = accentColorHex,
+                            gridDensity = gridDensity,
                             roundedGridCorners = roundedGridCorners,
                             gridAspect = gridAspect,
                             gridSpacing = gridSpacing,
+                            diagnostics = viewModel.container.diagnostics,
                             vaultStatus = vaultStatus,
                             backgroundKeyPersisted = bgKeyPersisted,
                             backupSettings = backupSettings,
@@ -669,8 +720,10 @@ private fun PiksRootApp(
                             appLockSettings = appLockSettings,
                             canUseBiometrics = remember { viewModel.canUseBiometrics() },
                             onSetThemeMode = viewModel::setThemeMode,
+                            onSetMapTheme = viewModel::setMapTheme,
                             onSetAccentColorHex = viewModel::setAccentColorHex,
                             onResetAccentColor = viewModel::resetAccentColor,
+                            onSetGridDensity = viewModel::setGridDensity,
                             onSetRoundedGridCorners = viewModel::setRoundedGridCorners,
                             onSetGridAspect = viewModel::setGridAspect,
                             onSetGridSpacing = viewModel::setGridSpacing,
@@ -712,6 +765,7 @@ private fun PiksRootApp(
                             onOpenRotatePassphrase = viewModel::openRotatePassphrase,
                             onToggleBgKeyPersistence = viewModel::setBackgroundKeyPersistence,
                             onOpenBackupSettings = { viewModel.navigate(NavSection.BACKUP) },
+                            onRunSetupWizardAgain = viewModel::reopenSetupWizard,
                             onLogout = viewModel::logout,
                         )
                     }
@@ -777,15 +831,19 @@ private fun PiksRootApp(
                 scaleOut(targetScale = 0.95f, animationSpec = tween(150, easing = FastOutSlowInEasing)),
         ) {
             if (activeLightboxItems.isNotEmpty()) {
-                val isViewingSharedAlbum = state.section == NavSection.ALBUMS &&
-                    state.selectedAlbumId != null &&
-                    state.sharedAlbums.any { it.id == state.selectedAlbumId }
+                val activeSharedAlbum = if (state.section == NavSection.ALBUMS && state.selectedAlbumId != null) {
+                    state.sharedAlbums.firstOrNull { it.id == state.selectedAlbumId }
+                } else {
+                    null
+                }
+                val isViewingSharedAlbum = activeSharedAlbum != null
                 LightboxScreen(
                     items = activeLightboxItems,
                     initialIndex = lastLightboxIndex.coerceIn(0, activeLightboxItems.lastIndex),
                     albums = state.albums,
                     isTrashView = state.section == NavSection.TRASH && state.customLightboxItems == null,
                     allowDelete = !isViewingSharedAlbum,
+                    allowDownload = activeSharedAlbum?.allowDownload ?: true,
                     currentUserId = user.id,
                     shareKeyVersion = shareKeyVersion,
                     vaultStatus = vaultStatus,
@@ -847,6 +905,7 @@ private fun PiksRootApp(
             defaultSaverTarget = backupSettings.storageSaverTarget,
             defaultAlbumId = state.selectedAlbumId,
             vaultStatus = vaultStatus,
+            diagnosticBanner = backupDiagnosticBanner,
             pendingSharedUris = pendingSharedUris,
             onConfirmSharedUpload = { uris, encrypt, quality, saverTarget, albumId ->
                 viewModel.enqueueManualUploads(

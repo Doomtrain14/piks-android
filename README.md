@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.0.42-448AFF?style=for-the-badge" alt="Version v0.0.42" />
+  <img src="https://img.shields.io/badge/version-v0.0.46-448AFF?style=for-the-badge" alt="Version v0.0.46" />
   <img src="https://img.shields.io/badge/Android-8.0%2B-34A853?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin & Jetpack Compose" />
   <img src="https://img.shields.io/badge/Encryption-PIKS1%20AES--256--GCM-FBBC04?style=for-the-badge&logo=letsencrypt&logoColor=black" alt="PIKS1 AES-256-GCM" />

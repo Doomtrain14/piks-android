@@ -227,8 +227,9 @@ class MediaPrefetcher(
         } else {
             item.sizeBytes
         }
-        val rawBytes = api.fetchBytesWithProgress(
-            url = api.mediaBlobUrl(item.id),
+        val rawBytes = api.fetchBytesWithProgressDirect(
+            mediaId = item.id,
+            fallbackUrl = api.mediaBlobUrl(item.id),
             expectedTotalBytes = expectedBytes,
         ) { read, total ->
             val pct = if (total > 0L) ((read * 100L) / total).toInt().coerceIn(0, 100) else null

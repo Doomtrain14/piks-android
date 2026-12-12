@@ -20,7 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,11 +39,13 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,12 +70,16 @@ import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksControlHeight
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksTextField
+import com.piks.android.ui.components.piksBubbleReveal
 import com.piks.android.ui.theme.PiksThemeColors
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AlbumsScreen(
     albums: List<AlbumSummary>,
     sharedAlbums: List<AlbumSummary> = emptyList(),
+    refreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
     sortMode: AlbumSortMode = AlbumSortMode.RECENT,
     onSortModeChange: (AlbumSortMode) -> Unit = {},
     vaultStatus: VaultStatus,
@@ -113,13 +120,22 @@ fun AlbumsScreen(
         }
     }
 
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
-        contentPadding = PaddingValues(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    val albumGridState = rememberLazyGridState()
+    val albumRevealKey = remember(sortMode) { "albums_${sortMode.name}" }
+
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = onRefresh,
         modifier = Modifier.fillMaxSize(),
     ) {
+        LazyVerticalGrid(
+            state = albumGridState,
+            columns = GridCells.Fixed(2),
+            contentPadding = PaddingValues(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Row(
                 modifier = Modifier
@@ -228,10 +244,16 @@ fun AlbumsScreen(
                 }
             }
         } else {
-            items(sortedAlbums, key = { it.id }) { album ->
+            itemsIndexed(sortedAlbums, key = { _, it -> it.id }) { index, album ->
                 var menuExpanded by remember { mutableStateOf(false) }
                 Column(
                     modifier = Modifier
+                        .piksBubbleReveal(
+                            itemKey = album.id,
+                            revealKey = albumRevealKey,
+                            staggerIndex = if (index < 10) index else 0,
+                            isScrolling = { albumGridState.isScrollInProgress },
+                        )
                         .clip(RoundedCornerShape(8.dp))
                         .background(c.surface)
                         .border(1.dp, c.border, RoundedCornerShape(8.dp))
@@ -382,10 +404,16 @@ fun AlbumsScreen(
                     }
                 }
 
-                items(sortedSharedAlbums, key = { "shared-${it.id}" }) { album ->
+                itemsIndexed(sortedSharedAlbums, key = { _, it -> "shared-${it.id}" }) { index, album ->
                     var menuExpanded by remember { mutableStateOf(false) }
                     Column(
                         modifier = Modifier
+                            .piksBubbleReveal(
+                                itemKey = "shared-${album.id}",
+                                revealKey = albumRevealKey,
+                                staggerIndex = if (index < 8) index else 0,
+                                isScrolling = { albumGridState.isScrollInProgress },
+                            )
                             .clip(RoundedCornerShape(8.dp))
                             .background(c.surface)
                             .border(1.dp, c.border, RoundedCornerShape(8.dp))
@@ -490,6 +518,7 @@ fun AlbumsScreen(
                 }
             }
         }
+    }
     }
 
     leavingAlbum?.let { album ->

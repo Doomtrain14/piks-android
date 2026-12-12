@@ -285,6 +285,13 @@ data class CheckDuplicateResponse(
 )
 
 @Serializable
+data class DirectMediaUrlResponse(
+    val url: String? = null,
+    val expiresAt: String? = null,
+    val sizeBytes: Long = 0L,
+)
+
+@Serializable
 data class InitUploadPayload(
     val isEncrypted: Boolean,
     val mediaType: String,

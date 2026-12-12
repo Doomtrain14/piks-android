@@ -11,6 +11,7 @@ import com.piks.android.crypto.Piks1Format
 import com.piks.android.crypto.PiksCryptoEngine
 import com.piks.android.data.api.PiksApiClient
 import java.io.IOException
+import java.util.concurrent.Callable
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
@@ -24,9 +25,11 @@ import kotlin.math.abs
 
 /**
  * High-speed Media3 ExoPlayer DataSource for zero-knowledge PIKS1 encrypted videos:
+ * - Streams directly from Cloudflare R2 / S3 presigned URLs over HTTP/2 (with automatic VPS /blob fallback)
  * - Coalesces the 32-byte header + chunk 0 into a SINGLE initial HTTP 206 Range request (1 RTT)
- * - Shares an 8-chunk (8 MiB) in-RAM decrypted LRU cache across ExoPlayer re-opens/seeks
- * - Deduplicates in-flight chunk fetches and runs 3 MiB parallel background read-ahead
+ * - Pre-fetches the EOF tail chunk in parallel so phone MP4 `moov` atoms resolve from RAM in 0ms
+ * - Coalesces up to 4 contiguous uncached chunks (~4 MiB) into a single HTTP Range call and decrypts in parallel
+ * - Shares a 12-chunk (12 MiB) RAM LRU across ExoPlayer seek/re-open cycles with 6 MiB background read-ahead
  * - Persists decrypted chunks to PiksMediaCache asynchronously so flash I/O never stalls reads
  */
 @OptIn(UnstableApi::class)
@@ -113,7 +116,8 @@ class PiksEncryptedDataSource(
 
     /**
      * Per-video streaming coordinator shared across all DataSource instances created by a Factory
-     * so ExoPlayer's open/seek/re-open cycles preserve the 8-chunk RAM LRU and read-ahead pipeline.
+     * so ExoPlayer's open/seek/re-open cycles preserve the 12-chunk RAM LRU, EOF tail prefetch,
+     * and 4 MiB coalesced read-ahead pipeline.
      */
     class EncryptedVideoSession(
         private val api: PiksApiClient,
@@ -126,13 +130,14 @@ class PiksEncryptedDataSource(
         private val fileKeyCopy = fileKey.copyOf()
         private val secretKey: SecretKeySpec = PiksCryptoEngine.newAesKeySpec(fileKeyCopy)
         private val released = AtomicBoolean(false)
+        private val tailPrefetchStarted = AtomicBoolean(false)
 
         @Volatile
         private var header: Piks1Format.Header? = null
         private val headerLock = Any()
 
         private val ramLock = Any()
-        private val ramChunks = object : LinkedHashMap<Int, ByteArray>(12, 0.75f, true) {
+        private val ramChunks = object : LinkedHashMap<Int, ByteArray>(16, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ByteArray>?): Boolean {
                 if (size > MAX_RAM_CHUNKS) {
                     eldest?.value?.fill(0)
@@ -156,6 +161,7 @@ class PiksEncryptedDataSource(
                 cache.get(headerKey, vault = true)?.let { cachedHeaderBytes ->
                     val decoded = Piks1Format.decodeHeader(cachedHeaderBytes)
                     header = decoded
+                    scheduleTailPrefetch(decoded)
                     return decoded
                 }
 
@@ -169,7 +175,7 @@ class PiksEncryptedDataSource(
                     defaultEnd
                 }
 
-                val probeBytes = api.fetchByteRangeBlocking(mediaUrl, 0L, probeEnd)
+                val probeBytes = api.fetchByteRangeWithDirectFallbackBlocking(mediaId, mediaUrl, 0L, probeEnd)
                 if (probeBytes.size < Piks1Format.HEADER_SIZE) {
                     throw IOException("Truncated PIKS1 header: got ${probeBytes.size} bytes")
                 }
@@ -199,6 +205,8 @@ class PiksEncryptedDataSource(
                     }
                 }
 
+                // Immediately pre-fetch the EOF tail chunk in parallel so MP4 moov parsing hits RAM in 0ms
+                scheduleTailPrefetch(decoded)
                 return decoded
             }
         }
@@ -214,7 +222,7 @@ class PiksEncryptedDataSource(
                 return hit
             }
 
-            val future = getOrStartChunkFuture(hdr, chunkIndex)
+            val future = getOrStartCoalescedBatch(hdr, chunkIndex, maxBatchChunks = COALESCE_CHUNKS)
             scheduleReadAhead(hdr, chunkIndex)
 
             return try {
@@ -229,65 +237,174 @@ class PiksEncryptedDataSource(
             }
         }
 
-        private fun getOrStartChunkFuture(
+        /**
+         * Returns the future for `startChunk`, coalescing up to `maxBatchChunks` contiguous
+         * uncached chunks into ONE HTTP 206 Range request (~4 MiB) + parallel multi-core AES-GCM decryption.
+         */
+        private fun getOrStartCoalescedBatch(
             hdr: Piks1Format.Header,
-            chunkIndex: Int,
+            startChunk: Int,
+            maxBatchChunks: Int,
         ): CompletableFuture<ByteArray> {
-            inflight[chunkIndex]?.let { return it }
+            inflight[startChunk]?.let { return it }
 
-            val created = CompletableFuture<ByteArray>()
-            val existing = inflight.putIfAbsent(chunkIndex, created)
-            if (existing != null) return existing
+            val totalChunks = Piks1Format.getTotalChunks(hdr.plaintextSize, hdr.chunkSize)
+            val batchFutures = LinkedHashMap<Int, CompletableFuture<ByteArray>>()
+
+            // Reserve startChunk first
+            val primaryFuture = CompletableFuture<ByteArray>()
+            val existingPrimary = inflight.putIfAbsent(startChunk, primaryFuture)
+            if (existingPrimary != null) return existingPrimary
+            batchFutures[startChunk] = primaryFuture
+
+            // Only expand into a coalesced multi-chunk batch if startChunk isn't already on disk
+            val startOnDisk = cache.contains(PiksMediaCache.videoChunkKey(mediaId, startChunk), vault = true)
+            if (!startOnDisk && maxBatchChunks > 1) {
+                val batchMaxEnd = minOf(totalChunks - 1, startChunk + maxBatchChunks - 1)
+                for (c in (startChunk + 1)..batchMaxEnd) {
+                    if (hasRamChunk(c) || inflight.containsKey(c) ||
+                        cache.contains(PiksMediaCache.videoChunkKey(mediaId, c), vault = true)
+                    ) {
+                        break
+                    }
+                    val f = CompletableFuture<ByteArray>()
+                    if (inflight.putIfAbsent(c, f) != null) break
+                    batchFutures[c] = f
+                }
+            }
+
+            val firstIdx = startChunk
+            val lastIdx = startChunk + batchFutures.size - 1
 
             try {
                 prefetchExecutor.execute {
                     try {
-                        val plain = loadChunkBlocking(hdr, chunkIndex)
-                        if (!released.get()) {
-                            putRamChunk(chunkIndex, plain)
-                        }
-                        created.complete(plain)
+                        loadCoalescedRangeBlocking(hdr, firstIdx, lastIdx, batchFutures)
                     } catch (t: Throwable) {
-                        created.completeExceptionally(t)
+                        batchFutures.values.forEach { it.completeExceptionally(t) }
                     } finally {
-                        inflight.remove(chunkIndex, created)
+                        for ((idx, f) in batchFutures) {
+                            inflight.remove(idx, f)
+                        }
                     }
                 }
             } catch (t: Throwable) {
-                inflight.remove(chunkIndex, created)
-                created.completeExceptionally(t)
+                for ((idx, f) in batchFutures) {
+                    inflight.remove(idx, f)
+                    f.completeExceptionally(t)
+                }
             }
-            return created
+
+            return primaryFuture
         }
 
-        private fun loadChunkBlocking(hdr: Piks1Format.Header, chunkIndex: Int): ByteArray {
-            val chunkCacheKey = PiksMediaCache.videoChunkKey(mediaId, chunkIndex)
-            cache.get(chunkCacheKey, vault = true)?.let { diskDecrypted ->
-                return diskDecrypted
+        private fun loadCoalescedRangeBlocking(
+            hdr: Piks1Format.Header,
+            firstChunk: Int,
+            lastChunk: Int,
+            futures: Map<Int, CompletableFuture<ByteArray>>,
+        ) {
+            if (firstChunk == lastChunk) {
+                val chunkCacheKey = PiksMediaCache.videoChunkKey(mediaId, firstChunk)
+                cache.get(chunkCacheKey, vault = true)?.let { diskHit ->
+                    if (!released.get()) putRamChunk(firstChunk, diskHit)
+                    futures[firstChunk]?.complete(diskHit)
+                    return
+                }
             }
 
             val totalChunks = Piks1Format.getTotalChunks(hdr.plaintextSize, hdr.chunkSize)
-            val plainLen = Piks1Format.getChunkPlaintextLength(hdr.plaintextSize, hdr.chunkSize, chunkIndex)
-            val encStart = Piks1Format.getChunkEncryptedOffset(chunkIndex, hdr.chunkSize)
-            val encEnd = encStart + plainLen.toLong() + Piks1Format.AUTH_TAG_SIZE.toLong() - 1L
-            val encBytes = api.fetchByteRangeBlocking(mediaUrl, encStart, encEnd)
+            val encStart = Piks1Format.getChunkEncryptedOffset(firstChunk, hdr.chunkSize)
+            val lastPlainLen = Piks1Format.getChunkPlaintextLength(hdr.plaintextSize, hdr.chunkSize, lastChunk)
+            val encEnd = Piks1Format.getChunkEncryptedOffset(lastChunk, hdr.chunkSize) +
+                lastPlainLen.toLong() + Piks1Format.AUTH_TAG_SIZE.toLong() - 1L
 
-            val isFinal = chunkIndex == totalChunks - 1
-            val nonce = Piks1Format.buildChunkNonce(hdr.noncePrefix, chunkIndex)
-            val aad = Piks1Format.buildChunkAad(hdr.cipherId, chunkIndex, isFinal)
-            val decrypted = PiksCryptoEngine.aesGcmDecryptWithKey(
-                secretKey = secretKey,
-                nonce = nonce,
-                ciphertext = encBytes,
-                offset = 0,
-                length = encBytes.size,
-                aad = aad,
-            )
+            val encBytes = api.fetchByteRangeWithDirectFallbackBlocking(mediaId, mediaUrl, encStart, encEnd)
 
-            if (!released.get()) {
-                cache.putAsync(chunkCacheKey, decrypted, vault = true)
+            val chunkCount = lastChunk - firstChunk + 1
+            if (chunkCount == 1) {
+                val plainLen = Piks1Format.getChunkPlaintextLength(hdr.plaintextSize, hdr.chunkSize, firstChunk)
+                val encLen = plainLen + Piks1Format.AUTH_TAG_SIZE
+                if (encBytes.size < encLen) {
+                    throw IOException("Truncated encrypted chunk $firstChunk: got ${encBytes.size}/$encLen")
+                }
+                val isFinal = firstChunk == totalChunks - 1
+                val nonce = Piks1Format.buildChunkNonce(hdr.noncePrefix, firstChunk)
+                val aad = Piks1Format.buildChunkAad(hdr.cipherId, firstChunk, isFinal)
+                val decrypted = PiksCryptoEngine.aesGcmDecryptWithKey(
+                    secretKey = secretKey,
+                    nonce = nonce,
+                    ciphertext = encBytes,
+                    offset = 0,
+                    length = encLen,
+                    aad = aad,
+                )
+                if (!released.get()) {
+                    putRamChunk(firstChunk, decrypted)
+                    cache.putAsync(PiksMediaCache.videoChunkKey(mediaId, firstChunk), decrypted, vault = true)
+                }
+                futures[firstChunk]?.complete(decrypted)
+                return
             }
-            return decrypted
+
+            // Decrypt all chunks in the coalesced batch in parallel across CPU cores
+            val tasks = ArrayList<Pair<Int, java.util.concurrent.Future<ByteArray>>>(chunkCount)
+            var offset = 0
+            for (c in firstChunk..lastChunk) {
+                val plainLen = Piks1Format.getChunkPlaintextLength(hdr.plaintextSize, hdr.chunkSize, c)
+                val encLen = plainLen + Piks1Format.AUTH_TAG_SIZE
+                if (offset + encLen > encBytes.size) {
+                    throw IOException("Truncated coalesced batch at chunk $c: need ${offset + encLen}, got ${encBytes.size}")
+                }
+                val chunkOffset = offset
+                offset += encLen
+                val isFinal = c == totalChunks - 1
+                val decryptFuture = decryptExecutor.submit(
+                    Callable {
+                        val nonce = Piks1Format.buildChunkNonce(hdr.noncePrefix, c)
+                        val aad = Piks1Format.buildChunkAad(hdr.cipherId, c, isFinal)
+                        PiksCryptoEngine.aesGcmDecryptWithKey(
+                            secretKey = secretKey,
+                            nonce = nonce,
+                            ciphertext = encBytes,
+                            offset = chunkOffset,
+                            length = encLen,
+                            aad = aad,
+                        )
+                    },
+                )
+                tasks.add(c to decryptFuture)
+            }
+
+            for ((c, df) in tasks) {
+                try {
+                    val plain = df.get()
+                    if (!released.get()) {
+                        putRamChunk(c, plain)
+                        cache.putAsync(PiksMediaCache.videoChunkKey(mediaId, c), plain, vault = true)
+                    }
+                    futures[c]?.complete(plain)
+                } catch (e: ExecutionException) {
+                    futures[c]?.completeExceptionally(e.cause ?: e)
+                } catch (t: Throwable) {
+                    futures[c]?.completeExceptionally(t)
+                }
+            }
+        }
+
+        private fun scheduleTailPrefetch(hdr: Piks1Format.Header) {
+            if (released.get() || !tailPrefetchStarted.compareAndSet(false, true)) return
+            val totalChunks = Piks1Format.getTotalChunks(hdr.plaintextSize, hdr.chunkSize)
+            if (totalChunks <= 1) return
+            val lastChunk = totalChunks - 1
+            val lastPlainLen = Piks1Format.getChunkPlaintextLength(hdr.plaintextSize, hdr.chunkSize, lastChunk)
+            val tailStart = if (lastChunk > 1 && lastPlainLen < 256 * 1024) lastChunk - 1 else lastChunk
+            val tailCount = lastChunk - tailStart + 1
+            if (!hasRamChunk(lastChunk) && !inflight.containsKey(lastChunk) &&
+                !cache.contains(PiksMediaCache.videoChunkKey(mediaId, lastChunk), vault = true)
+            ) {
+                getOrStartCoalescedBatch(hdr, tailStart, maxBatchChunks = tailCount)
+            }
         }
 
         private fun scheduleReadAhead(hdr: Piks1Format.Header, currentChunk: Int) {
@@ -295,10 +412,16 @@ class PiksEncryptedDataSource(
             val totalChunks = Piks1Format.getTotalChunks(hdr.plaintextSize, hdr.chunkSize)
             val epoch = prefetchEpoch.get()
             val lastPrefetch = minOf(totalChunks - 1, currentChunk + READAHEAD_CHUNKS)
-            for (nextIdx in (currentChunk + 1)..lastPrefetch) {
+            var idx = currentChunk + 1
+            while (idx <= lastPrefetch) {
                 if (released.get() || prefetchEpoch.get() != epoch) return
-                if (hasRamChunk(nextIdx) || inflight.containsKey(nextIdx)) continue
-                getOrStartChunkFuture(hdr, nextIdx)
+                if (hasRamChunk(idx) || inflight.containsKey(idx)) {
+                    idx += 1
+                    continue
+                }
+                val batchSize = minOf(COALESCE_CHUNKS, lastPrefetch - idx + 1)
+                getOrStartCoalescedBatch(hdr, idx, maxBatchChunks = batchSize)
+                idx += batchSize
             }
         }
 
@@ -353,11 +476,12 @@ class PiksEncryptedDataSource(
     }
 
     companion object {
-        private const val MAX_RAM_CHUNKS = 8 // 8 MiB in-RAM LRU per active video
-        private const val READAHEAD_CHUNKS = 3 // 3 MiB balanced read-ahead
+        private const val MAX_RAM_CHUNKS = 12 // 12 MiB in-RAM LRU per active video
+        private const val COALESCE_CHUNKS = 4 // 4 MiB coalesced Range requests (optimal for R2/S3)
+        private const val READAHEAD_CHUNKS = 6 // 6 MiB background read-ahead
 
         private val prefetchExecutor: ExecutorService = Executors.newFixedThreadPool(
-            3,
+            4,
             object : ThreadFactory {
                 private val idx = AtomicInteger(1)
                 override fun newThread(r: Runnable): Thread =
@@ -365,9 +489,18 @@ class PiksEncryptedDataSource(
             },
         )
 
+        private val decryptExecutor: ExecutorService = Executors.newFixedThreadPool(
+            Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
+            object : ThreadFactory {
+                private val idx = AtomicInteger(1)
+                override fun newThread(r: Runnable): Thread =
+                    Thread(r, "piks-vid-decrypt-${idx.getAndIncrement()}").apply { isDaemon = true }
+            },
+        )
+
         /**
-         * Silently warms the 32-byte PIKS1 header and decrypted chunk 0 into PiksMediaCache
-         * in a single 1-RTT Range request so swiping to the next video starts instantly.
+         * Silently warms the 32-byte PIKS1 header, decrypted chunk 0, AND EOF tail chunk (MP4 moov)
+         * into PiksMediaCache so swiping to the next video starts with zero cold seeks.
          */
         fun prefetchVideoStart(
             api: PiksApiClient,
@@ -379,9 +512,6 @@ class PiksEncryptedDataSource(
         ) {
             val headerKey = PiksMediaCache.videoHeaderKey(mediaId)
             val chunk0Key = PiksMediaCache.videoChunkKey(mediaId, 0)
-            if (cache.contains(headerKey, vault = true) && cache.contains(chunk0Key, vault = true)) {
-                return
-            }
             val session = EncryptedVideoSession(
                 api = api,
                 mediaId = mediaId,
@@ -392,8 +522,17 @@ class PiksEncryptedDataSource(
             )
             try {
                 val hdr = session.ensureHeaderLoaded()
-                if (hdr.plaintextSize > 0L && !cache.contains(chunk0Key, vault = true)) {
-                    session.getChunk(hdr, 0)
+                if (hdr.plaintextSize > 0L) {
+                    if (!cache.contains(chunk0Key, vault = true)) {
+                        session.getChunk(hdr, 0)
+                    }
+                    val totalChunks = Piks1Format.getTotalChunks(hdr.plaintextSize, hdr.chunkSize)
+                    if (totalChunks > 1) {
+                        val lastChunk = totalChunks - 1
+                        if (!cache.contains(PiksMediaCache.videoChunkKey(mediaId, lastChunk), vault = true)) {
+                            session.getChunk(hdr, lastChunk)
+                        }
+                    }
                 }
             } finally {
                 session.release()

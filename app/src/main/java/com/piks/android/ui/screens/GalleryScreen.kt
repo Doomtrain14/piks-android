@@ -1,5 +1,6 @@
 package com.piks.android.ui.screens
 
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
@@ -69,8 +70,10 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhotoAlbum
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
@@ -81,6 +84,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -98,6 +103,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -156,6 +162,7 @@ import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksTagEditorSection
+import com.piks.android.ui.components.piksBubbleReveal
 import com.piks.android.ui.theme.PiksThemeColors
 
 private sealed class TimelineRowItem {
@@ -214,6 +221,7 @@ fun GalleryScreen(
     onBackFromAlbum: () -> Unit,
     onSetAlbumCover: (albumId: String, coverMediaId: String?) -> Unit = { _, _ -> },
     onShareAlbum: (AlbumSummary) -> Unit = {},
+    onDeleteAlbum: (String) -> Unit = {},
     onLeaveSharedAlbum: (String) -> Unit = {},
     onOpenAlbumFromSearch: (String) -> Unit = {},
     onTypeFilterChange: (String) -> Unit,
@@ -256,6 +264,8 @@ fun GalleryScreen(
     var showEmptyTrashConfirm by remember { mutableStateOf(false) }
     var showBulkPermanentConfirm by remember { mutableStateOf(false) }
     var showLeaveSharedConfirm by remember(album?.id) { mutableStateOf(false) }
+    var showDeleteAlbumConfirm by remember(album?.id) { mutableStateOf(false) }
+    var albumMenuExpanded by remember(album?.id) { mutableStateOf(false) }
     val activeFilterCount = (if (typeFilter != "all") 1 else 0) +
         (if (encFilter != "all") 1 else 0) +
         (if (dateFrom.isNotBlank() || dateTo.isNotBlank()) 1 else 0)
@@ -279,6 +289,9 @@ fun GalleryScreen(
     // Auto-scroll speed while drag-selecting near top/bottom edges
     var dragAutoScrollDelta by remember { mutableFloatStateOf(0f) }
     var gridHeightPx by remember { mutableFloatStateOf(1f) }
+    // Guard against the tile's clickable receiving the unconsumed pointer-up right after a single-tile long press
+    var longPressSelectionActive by remember { mutableStateOf(false) }
+    var suppressTileClickUntilMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(dragAutoScrollDelta) {
         if (dragAutoScrollDelta == 0f) return@LaunchedEffect
         while (isActive && dragAutoScrollDelta != 0f) {
@@ -461,6 +474,8 @@ fun GalleryScreen(
                                 lastIdx = idx
                                 baseSelection = latestSelectedIds
                                 selecting = startId !in baseSelection
+                                longPressSelectionActive = true
+                                suppressTileClickUntilMs = SystemClock.uptimeMillis() + 450L
                                 view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                                 latestOnSetSelectedIds(
                                     if (selecting) baseSelection + startId else baseSelection - startId,
@@ -469,6 +484,7 @@ fun GalleryScreen(
                             onDrag = { change, _ ->
                                 if (anchorIdx < 0) return@detectDragGesturesAfterLongPress
                                 change.consume()
+                                suppressTileClickUntilMs = SystemClock.uptimeMillis() + 450L
                                 val y = change.position.y
                                 dragAutoScrollDelta = when {
                                     y < edgeZonePx -> -maxAutoScrollPx * ((edgeZonePx - y) / edgeZonePx).coerceIn(0.2f, 1f)
@@ -492,11 +508,15 @@ fun GalleryScreen(
                                 anchorIdx = -1
                                 lastIdx = -1
                                 dragAutoScrollDelta = 0f
+                                longPressSelectionActive = false
+                                suppressTileClickUntilMs = SystemClock.uptimeMillis() + 350L
                             },
                             onDragCancel = {
                                 anchorIdx = -1
                                 lastIdx = -1
                                 dragAutoScrollDelta = 0f
+                                longPressSelectionActive = false
+                                suppressTileClickUntilMs = SystemClock.uptimeMillis() + 350L
                             },
                         )
                     },
@@ -590,27 +610,48 @@ fun GalleryScreen(
                                         color = if (album.isShared) c.accentInk else c.ink,
                                     )
                                 }
-                                if (items.isNotEmpty()) {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(c.surfaceSubtle)
-                                            .border(1.dp, c.border, RoundedCornerShape(8.dp))
-                                            .clickable { showCoverPickerSheet = true }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                Box {
+                                    IconButton(
+                                        onClick = { albumMenuExpanded = true },
+                                        modifier = Modifier.size(34.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.Image,
-                                            contentDescription = "Change cover",
-                                            tint = c.muted,
-                                            modifier = Modifier.size(15.dp),
+                                            imageVector = Icons.Outlined.MoreVert,
+                                            contentDescription = "Album options",
+                                            tint = c.ink,
                                         )
-                                        Text(
-                                            text = "Cover",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = c.ink,
+                                    }
+                                    DropdownMenu(
+                                        expanded = albumMenuExpanded,
+                                        onDismissRequest = { albumMenuExpanded = false },
+                                    ) {
+                                        if (items.isNotEmpty()) {
+                                            DropdownMenuItem(
+                                                text = { Text("Choose cover photo") },
+                                                leadingIcon = { Icon(Icons.Outlined.Image, contentDescription = null) },
+                                                onClick = {
+                                                    albumMenuExpanded = false
+                                                    showCoverPickerSheet = true
+                                                },
+                                            )
+                                        }
+                                        if (album.coverMediaId != null) {
+                                            DropdownMenuItem(
+                                                text = { Text("Reset cover") },
+                                                leadingIcon = { Icon(Icons.Outlined.RestartAlt, contentDescription = null) },
+                                                onClick = {
+                                                    albumMenuExpanded = false
+                                                    onSetAlbumCover(album.id, null)
+                                                },
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            text = { Text("Delete album", color = c.danger) },
+                                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = c.danger) },
+                                            onClick = {
+                                                albumMenuExpanded = false
+                                                showDeleteAlbumConfirm = true
+                                            },
                                         )
                                     }
                                 }
@@ -1100,6 +1141,7 @@ fun GalleryScreen(
                             } else {
                                 null
                             }
+                            val revealKey = remember(section, album?.id) { "${section.name}_${album?.id.orEmpty()}" }
                             MediaGridTile(
                                 item = row.item,
                                 vaultUnlocked = vaultUnlocked,
@@ -1114,8 +1156,16 @@ fun GalleryScreen(
                                 trashDaysLeft = trashDaysLeft,
                                 placeholderPainter = sharedPlaceholder,
                                 imageLoader = imageLoader,
-                                modifier = itemAnimModifier,
+                                modifier = itemAnimModifier.piksBubbleReveal(
+                                    itemKey = row.item.id,
+                                    revealKey = revealKey,
+                                    staggerIndex = if (row.flatIndex < 15) row.flatIndex else 0,
+                                    isScrolling = { gridState.isScrollInProgress },
+                                ),
                                 onClick = {
+                                    if (longPressSelectionActive || SystemClock.uptimeMillis() < suppressTileClickUntilMs) {
+                                        return@MediaGridTile
+                                    }
                                     if (selectionMode) {
                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                         onToggleSelect(row.item.id)
@@ -1153,6 +1203,16 @@ fun GalleryScreen(
             headerSlotOffset = headerSlotOffset,
             timelineRows = timelineRows,
             rowDayHeaders = rowDayHeaders,
+            selectedIds = selectedIds,
+            onToggleSelectDay = { dayIds, allSelected ->
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                val next = if (allSelected) {
+                    selectedIds - dayIds.toSet()
+                } else {
+                    selectedIds + dayIds
+                }
+                onSetSelectedIds(next)
+            },
             modifier = Modifier.align(Alignment.TopStart),
         )
 
@@ -1344,56 +1404,60 @@ fun GalleryScreen(
                                 .padding(horizontal = 4.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            BulkDockActionItem(
-                                icon = if (allSelectedFav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                label = if (allSelectedFav) "Unfav" else "Favorite",
-                                tint = if (allSelectedFav) Color(0xFFFF4D6D) else c.ink,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    onBulkAction(if (allSelectedFav) "unfavorite" else "favorite")
-                                },
-                            )
-                            BulkDockActionItem(
-                                icon = Icons.Outlined.LocalOffer,
-                                label = "Tag",
-                                tint = c.ink,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    showBulkTagSheet = true
-                                },
-                            )
-                            BulkDockActionItem(
-                                icon = Icons.Outlined.AddToPhotos,
-                                label = "Album",
-                                tint = c.ink,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    onOpenAlbumPicker(selectedIds.toList())
-                                },
-                            )
-                            BulkDockActionItem(
-                                icon = Icons.Outlined.Download,
-                                label = "Save",
-                                tint = c.ink,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    onBulkDownload(selectedIds.toList())
-                                },
-                            )
-                            BulkDockActionItem(
-                                icon = Icons.Outlined.Share,
-                                label = "Share",
-                                tint = c.ink,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    onBulkShare(selectedIds.toList())
-                                },
-                            )
+                            if (album?.isSharedWithMe != true) {
+                                BulkDockActionItem(
+                                    icon = if (allSelectedFav) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                    label = if (allSelectedFav) "Unfav" else "Favorite",
+                                    tint = if (allSelectedFav) Color(0xFFFF4D6D) else c.ink,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        onBulkAction(if (allSelectedFav) "unfavorite" else "favorite")
+                                    },
+                                )
+                                BulkDockActionItem(
+                                    icon = Icons.Outlined.LocalOffer,
+                                    label = "Tag",
+                                    tint = c.ink,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        showBulkTagSheet = true
+                                    },
+                                )
+                                BulkDockActionItem(
+                                    icon = Icons.Outlined.AddToPhotos,
+                                    label = "Album",
+                                    tint = c.ink,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        onOpenAlbumPicker(selectedIds.toList())
+                                    },
+                                )
+                            }
+                            if (album?.allowDownload != false) {
+                                BulkDockActionItem(
+                                    icon = Icons.Outlined.Download,
+                                    label = "Save",
+                                    tint = c.ink,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        onBulkDownload(selectedIds.toList())
+                                    },
+                                )
+                                BulkDockActionItem(
+                                    icon = Icons.Outlined.Share,
+                                    label = "Share",
+                                    tint = c.ink,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        onBulkShare(selectedIds.toList())
+                                    },
+                                )
+                            }
                             if (album != null && !album.isSharedWithMe) {
                                 BulkDockActionItem(
                                     icon = Icons.Outlined.Close,
@@ -1827,6 +1891,21 @@ fun GalleryScreen(
             onDismiss = { showLeaveSharedConfirm = false },
         )
     }
+
+    if (showDeleteAlbumConfirm && album != null && !album.isSharedWithMe) {
+        PiksConfirmDialog(
+            title = "Delete \"${album.name}\"?",
+            description = "Photos and videos inside this album will remain safely in your library.",
+            confirmLabel = "Delete",
+            danger = true,
+            onConfirm = {
+                showDeleteAlbumConfirm = false
+                onDeleteAlbum(album.id)
+                onBackFromAlbum()
+            },
+            onDismiss = { showDeleteAlbumConfirm = false },
+        )
+    }
 }
 
 @Composable
@@ -1868,6 +1947,8 @@ private fun StickyDateHeaderOverlay(
     headerSlotOffset: Int,
     timelineRows: List<TimelineRowItem>,
     rowDayHeaders: List<TimelineRowItem.DayHeader?>,
+    selectedIds: Set<String> = emptySet(),
+    onToggleSelectDay: (itemIds: List<String>, allSelected: Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     if (timelineRows.isEmpty() || rowDayHeaders.isEmpty()) return
@@ -1905,6 +1986,8 @@ private fun StickyDateHeaderOverlay(
 
     val stateVal = stickyState ?: return
     val (header, pushY) = stateVal
+    val selectionMode = selectedIds.isNotEmpty()
+    val allDaySelected = header.itemIds.isNotEmpty() && header.itemIds.all { it in selectedIds }
 
     Column(
         modifier = modifier
@@ -1918,21 +2001,57 @@ private fun StickyDateHeaderOverlay(
                 .height(40.dp)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = header.label,
-                style = MaterialTheme.typography.titleSmall,
-                color = c.ink,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "${header.count}",
-                style = MaterialTheme.typography.labelSmall,
-                color = c.subtle,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = header.label,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = c.ink,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${header.count}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.subtle,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            allDaySelected -> c.accent
+                            selectionMode -> c.surfaceSubtle
+                            else -> Color.Transparent
+                        },
+                    )
+                    .border(
+                        width = 1.5.dp,
+                        color = when {
+                            allDaySelected -> c.accent
+                            selectionMode -> c.borderStrong
+                            else -> c.border
+                        },
+                        shape = CircleShape,
+                    )
+                    .clickable { onToggleSelectDay(header.itemIds, allDaySelected) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = if (allDaySelected) "Deselect day" else "Select all in day",
+                    tint = if (allDaySelected) Color.White else c.subtle.copy(alpha = if (selectionMode) 0.7f else 0.45f),
+                    modifier = Modifier.size(14.dp),
+                )
+            }
         }
         Box(
             modifier = Modifier

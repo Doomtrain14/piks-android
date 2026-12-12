@@ -7,8 +7,15 @@ import com.piks.android.data.db.UploadTaskStatus
 import com.piks.android.data.prefs.BackupSettings
 import com.piks.android.data.prefs.StorageSaverTarget
 import com.piks.android.data.prefs.UploadQuality
+import com.piks.android.data.upload.BackupConditionBlocker
+import com.piks.android.data.upload.BackupConditionEvaluator
+import com.piks.android.data.upload.BackupDiagnosticSeverity
+import com.piks.android.data.upload.BackgroundUploadScheduler
+import com.piks.android.data.upload.MediaPermissionLevel
 import com.piks.android.data.upload.StorageSaverPolicy
 import com.piks.android.data.upload.UploadQueueWorker
+import com.piks.android.data.upload.UploadWorkerDiagnostic
+import com.piks.android.data.upload.UploadWorkerState
 import com.piks.android.ui.screens.AdminDashboardMetrics
 import com.piks.android.ui.screens.AdminUserFilter
 import com.piks.android.ui.screens.AdminUserSort
@@ -106,6 +113,21 @@ class StorageSaverPolicyTest {
         assertFalse(StorageSaverPolicy.shouldTranscodeVideo(1920, 1080, 10.0, 3_750_000L))
         // 720p small clip skips transcoding
         assertFalse(StorageSaverPolicy.shouldTranscodeVideo(1280, 720, 15.0, 4_000_000L))
+
+        // Even-aligned scaling for both landscape and portrait 4K raw frames
+        assertEquals(1920 to 1080, StorageSaverPolicy.computeTargetVideoDimensions(3840, 2160))
+        assertEquals(1080 to 1920, StorageSaverPolicy.computeTargetVideoDimensions(2160, 3840))
+        assertEquals(1920 to 1080, StorageSaverPolicy.computeTargetVideoDimensions(1920, 1080))
+
+        // Bitrate caps handle both portrait & landscape 4K/1080p/720p/SD safely
+        assertEquals(StorageSaverPolicy.VIDEO_TARGET_BITRATE_1080P_BPS, StorageSaverPolicy.computeTargetVideoBitrateBps(2160, 3840))
+        assertEquals(StorageSaverPolicy.VIDEO_TARGET_BITRATE_1080P_BPS, StorageSaverPolicy.computeTargetVideoBitrateBps(1080, 1920))
+        assertEquals(StorageSaverPolicy.VIDEO_TARGET_BITRATE_720P_BPS, StorageSaverPolicy.computeTargetVideoBitrateBps(720, 1280))
+        assertEquals(StorageSaverPolicy.VIDEO_TARGET_BITRATE_SD_BPS, StorageSaverPolicy.computeTargetVideoBitrateBps(480, 854))
+
+        // Timeout bounds prevent infinite hangs while allowing longer recordings to finish
+        assertEquals(90_000L, StorageSaverPolicy.computeVideoMaxTimeoutMs(5.0))
+        assertEquals(10 * 60_000L, StorageSaverPolicy.computeVideoMaxTimeoutMs(600.0))
     }
 
     @Test
@@ -140,5 +162,141 @@ class StorageSaverPolicyTest {
             listOf("2"),
             AdminDashboardMetrics.filterAndSortUsers(users, "bob", AdminUserFilter.DISABLED, AdminUserSort.NAME).map { it.id },
         )
+    }
+
+    @Test
+    fun backupConditionEvaluatorAllowsWifiBehindMeteredVpnAndBlocksCellular() {
+        // Wi-Fi + VPN (reported as metered by Android) must pass Wi-Fi-only check
+        assertEquals(
+            BackupConditionBlocker.NONE,
+            BackupConditionEvaluator.evaluatePure(
+                wifiOnly = true,
+                chargingOnly = false,
+                batteryNotLow = true,
+                hasInternet = true,
+                hasWifiOrEthernet = true,
+                isUnmetered = false,
+                isCharging = false,
+                isBatteryLow = false,
+            ),
+        )
+
+        // Cellular metered must wait for Wi-Fi when wifiOnly=true
+        assertEquals(
+            BackupConditionBlocker.WAITING_FOR_WIFI,
+            BackupConditionEvaluator.evaluatePure(
+                wifiOnly = true,
+                chargingOnly = false,
+                batteryNotLow = true,
+                hasInternet = true,
+                hasWifiOrEthernet = false,
+                isUnmetered = false,
+                isCharging = false,
+                isBatteryLow = false,
+            ),
+        )
+
+        // Charging-only blocks when unplugged
+        assertEquals(
+            BackupConditionBlocker.WAITING_FOR_CHARGER,
+            BackupConditionEvaluator.evaluatePure(
+                wifiOnly = false,
+                chargingOnly = true,
+                batteryNotLow = true,
+                hasInternet = true,
+                hasWifiOrEthernet = true,
+                isUnmetered = true,
+                isCharging = false,
+                isBatteryLow = false,
+            ),
+        )
+    }
+
+    @Test
+    fun backupDiagnosticBannerExplainsWaitingReasonsClearly() {
+        val partialPerm = BackupConditionEvaluator.resolveDiagnosticBanner(
+            autoBackupEnabled = true,
+            alwaysOnMonitor = false,
+            permissionLevel = MediaPermissionLevel.PARTIAL,
+            enabledFolderCount = 1,
+            pendingCount = 0,
+            pausedVaultCount = 0,
+            failedCount = 0,
+            blocker = BackupConditionBlocker.NONE,
+            worker = UploadWorkerDiagnostic(),
+        )
+        assertEquals(BackupDiagnosticSeverity.WARNING, partialPerm.severity)
+        assertTrue(partialPerm.title.contains("Partial", ignoreCase = true))
+
+        val wifiWait = BackupConditionEvaluator.resolveDiagnosticBanner(
+            autoBackupEnabled = true,
+            alwaysOnMonitor = false,
+            permissionLevel = MediaPermissionLevel.FULL,
+            enabledFolderCount = 1,
+            pendingCount = 4,
+            pausedVaultCount = 0,
+            failedCount = 0,
+            blocker = BackupConditionBlocker.WAITING_FOR_WIFI,
+            worker = UploadWorkerDiagnostic(state = UploadWorkerState.ENQUEUED),
+        )
+        assertEquals(BackupDiagnosticSeverity.WARNING, wifiWait.severity)
+        assertTrue(wifiWait.title.contains("Wi-Fi", ignoreCase = true))
+
+        val alwaysOn = BackupConditionEvaluator.resolveDiagnosticBanner(
+            autoBackupEnabled = true,
+            alwaysOnMonitor = true,
+            permissionLevel = MediaPermissionLevel.FULL,
+            enabledFolderCount = 2,
+            pendingCount = 0,
+            pausedVaultCount = 0,
+            failedCount = 0,
+            blocker = BackupConditionBlocker.NONE,
+            worker = UploadWorkerDiagnostic(),
+        )
+        assertEquals(BackupDiagnosticSeverity.HEALTHY, alwaysOn.severity)
+        assertTrue(alwaysOn.subtitle.contains("Always-On", ignoreCase = true))
+    }
+
+    @Test
+    fun buildUploadWorkRequestNeverCombinesExpeditedWithBatteryOrChargingConstraints() {
+        val strictSettings = BackupSettings(
+            autoBackupEnabled = true,
+            wifiOnly = false,
+            chargingOnly = true,
+            batteryNotLow = true,
+        )
+
+        // Expedited when conditions are met: must strip battery/charging constraints so WorkManager does not throw
+        val expeditedAuto = BackgroundUploadScheduler.buildUploadWorkRequest(
+            settings = strictSettings,
+            respectBackupConstraints = true,
+            forceImmediate = false,
+            conditionsMetNow = true,
+        )
+        assertTrue(expeditedAuto.workSpec.expedited)
+        assertFalse(expeditedAuto.workSpec.constraints.requiresCharging())
+        assertFalse(expeditedAuto.workSpec.constraints.requiresBatteryNotLow())
+
+        // Deferred when conditions are NOT met: must NOT be expedited and preserves OS charging/battery triggers
+        val deferredAuto = BackgroundUploadScheduler.buildUploadWorkRequest(
+            settings = strictSettings,
+            respectBackupConstraints = true,
+            forceImmediate = false,
+            conditionsMetNow = false,
+        )
+        assertFalse(deferredAuto.workSpec.expedited)
+        assertTrue(deferredAuto.workSpec.constraints.requiresCharging())
+        assertTrue(deferredAuto.workSpec.constraints.requiresBatteryNotLow())
+
+        // Forced / manual: expedited with network-only constraint
+        val manualReq = BackgroundUploadScheduler.buildUploadWorkRequest(
+            settings = strictSettings,
+            respectBackupConstraints = false,
+            forceImmediate = true,
+            conditionsMetNow = false,
+        )
+        assertTrue(manualReq.workSpec.expedited)
+        assertFalse(manualReq.workSpec.constraints.requiresCharging())
+        assertFalse(manualReq.workSpec.constraints.requiresBatteryNotLow())
     }
 }

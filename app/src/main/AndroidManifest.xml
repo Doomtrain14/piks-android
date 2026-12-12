@@ -45,6 +45,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- Custom piks:// deep links matching iOS (upload-queue, share, vault-unlock) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="piks" />
+            </intent-filter>
+
             <!-- Accept photos/videos shared from other Android apps into the background upload queue -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -73,6 +81,12 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+
+        <!-- Optional Always-On Instant Backup monitor service -->
+        <service
+            android:name=".data.upload.AlwaysOnBackupService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Re-arm auto-backup schedules & resume queued uploads after device reboot or app update -->
         <receiver

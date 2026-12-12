@@ -162,6 +162,7 @@ fun LightboxScreen(
     albums: List<AlbumSummary> = emptyList(),
     isTrashView: Boolean,
     allowDelete: Boolean = true,
+    allowDownload: Boolean = true,
     currentUserId: String? = null,
     shareKeyVersion: Long = 0L,
     vaultStatus: VaultStatus,
@@ -310,7 +311,20 @@ fun LightboxScreen(
         ) { page ->
             val item = items[page]
             val isCurrentPage = page == pagerState.currentPage
-            if (item.isEncrypted && !vaultUnlocked) {
+            val itemLocked = remember(item.id, item.isEncrypted, vaultUnlocked, shareKeyVersion) {
+                if (!item.isEncrypted || vaultUnlocked) {
+                    false
+                } else {
+                    val key = container.vaultManager.unwrapItemFileKey(item)
+                    if (key != null) {
+                        key.fill(0)
+                        false
+                    } else {
+                        true
+                    }
+                }
+            }
+            if (itemLocked) {
                 LockedLightboxPage(onOpenVaultUnlock = onOpenVaultUnlock)
             } else if (item.isVideo) {
                 VideoLightboxPage(
@@ -465,31 +479,37 @@ fun LightboxScreen(
                                         },
                                     )
                                 } else {
-                                    DropdownMenuItem(
-                                        text = { Text("Share") },
-                                        leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
-                                        onClick = {
-                                            showVideoMenu = false
-                                            shareCurrentItem(currentItem)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Add to album") },
-                                        leadingIcon = { Icon(Icons.Outlined.AddToPhotos, contentDescription = null) },
-                                        onClick = {
-                                            showVideoMenu = false
-                                            onAddToAlbum(currentItem)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Download original") },
-                                        leadingIcon = { Icon(Icons.Outlined.Download, contentDescription = null) },
-                                        onClick = {
-                                            showVideoMenu = false
-                                            onDownload(currentItem)
-                                        },
-                                    )
-                                    if (allowDelete) {
+                                    if (allowDownload) {
+                                        DropdownMenuItem(
+                                            text = { Text("Share") },
+                                            leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                                            onClick = {
+                                                showVideoMenu = false
+                                                shareCurrentItem(currentItem)
+                                            },
+                                        )
+                                    }
+                                    if (isOwnItem) {
+                                        DropdownMenuItem(
+                                            text = { Text("Add to album") },
+                                            leadingIcon = { Icon(Icons.Outlined.AddToPhotos, contentDescription = null) },
+                                            onClick = {
+                                                showVideoMenu = false
+                                                onAddToAlbum(currentItem)
+                                            },
+                                        )
+                                    }
+                                    if (allowDownload) {
+                                        DropdownMenuItem(
+                                            text = { Text("Download original") },
+                                            leadingIcon = { Icon(Icons.Outlined.Download, contentDescription = null) },
+                                            onClick = {
+                                                showVideoMenu = false
+                                                onDownload(currentItem)
+                                            },
+                                        )
+                                    }
+                                    if (allowDelete && isOwnItem) {
                                         DropdownMenuItem(
                                             text = { Text("Move to Trash", color = Color(0xFFE11D48)) },
                                             leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = Color(0xFFE11D48)) },
@@ -656,21 +676,27 @@ fun LightboxScreen(
                                     )
                                 }
                             }
-                            IconButton(onClick = { shareCurrentItem(currentItem) }) {
-                                Icon(Icons.Outlined.Share, contentDescription = "Share", tint = Color.White)
+                            if (allowDownload) {
+                                IconButton(onClick = { shareCurrentItem(currentItem) }) {
+                                    Icon(Icons.Outlined.Share, contentDescription = "Share", tint = Color.White)
+                                }
                             }
                             if (isOwnItem && (!currentItem.isEncrypted || vaultUnlocked)) {
                                 IconButton(onClick = { onEditPhoto(currentItem) }) {
                                     Icon(Icons.Outlined.Edit, contentDescription = "Edit photo", tint = Color.White)
                                 }
                             }
-                            IconButton(onClick = { onAddToAlbum(currentItem) }) {
-                                Icon(Icons.Outlined.AddToPhotos, contentDescription = "Add to album", tint = Color.White)
+                            if (isOwnItem) {
+                                IconButton(onClick = { onAddToAlbum(currentItem) }) {
+                                    Icon(Icons.Outlined.AddToPhotos, contentDescription = "Add to album", tint = Color.White)
+                                }
                             }
-                            IconButton(onClick = { onDownload(currentItem) }) {
-                                Icon(Icons.Outlined.Download, contentDescription = "Download", tint = Color.White)
+                            if (allowDownload) {
+                                IconButton(onClick = { onDownload(currentItem) }) {
+                                    Icon(Icons.Outlined.Download, contentDescription = "Download", tint = Color.White)
+                                }
                             }
-                            if (allowDelete) {
+                            if (allowDelete && isOwnItem) {
                                 IconButton(onClick = { onDelete(currentItem, false) }) {
                                     Icon(Icons.Outlined.DeleteOutline, contentDescription = "Move to Trash", tint = Color(0xFFFB7185))
                                 }
@@ -896,28 +922,55 @@ fun LightboxScreen(
                     }
                 }
 
-                HorizontalDivider(color = c.border)
-                Text("Tags", style = MaterialTheme.typography.titleSmall, color = c.ink)
-                PiksTagEditorSection(
-                    currentTags = currentTags,
-                    recentTags = recentTags,
-                    libraryTags = libraryTags,
-                    contextSuggestions = contextSuggestions,
-                    onAddTag = { tag ->
-                        val next = currentTags + tag
-                        if (currentItem.isEncrypted && decryptedMeta != null) {
-                            decryptedMeta = decryptedMeta?.copy(tags = next)
+                val canEditTags = !isTrashView && isOwnItem && (!currentItem.isEncrypted || vaultUnlocked)
+                if (canEditTags) {
+                    HorizontalDivider(color = c.border)
+                    Text(
+                        text = if (currentItem.isEncrypted) "Tags (Encrypted)" else "Tags",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = c.ink,
+                    )
+                    PiksTagEditorSection(
+                        currentTags = currentTags,
+                        recentTags = recentTags,
+                        libraryTags = libraryTags,
+                        contextSuggestions = contextSuggestions,
+                        onAddTag = { tag ->
+                            val next = currentTags + tag
+                            if (currentItem.isEncrypted && decryptedMeta != null) {
+                                decryptedMeta = decryptedMeta?.copy(tags = next)
+                            }
+                            onUpdateTags(currentItem, next)
+                        },
+                        onRemoveTag = { tag ->
+                            val next = currentTags.filterNot { it == tag }
+                            if (currentItem.isEncrypted && decryptedMeta != null) {
+                                decryptedMeta = decryptedMeta?.copy(tags = next)
+                            }
+                            onUpdateTags(currentItem, next)
+                        },
+                    )
+                } else if (currentTags.isNotEmpty()) {
+                    HorizontalDivider(color = c.border)
+                    Text("Tags", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        currentTags.forEach { tag ->
+                            Text(
+                                text = "#$tag",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.accentInk,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.accentSoft)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
                         }
-                        onUpdateTags(currentItem, next)
-                    },
-                    onRemoveTag = { tag ->
-                        val next = currentTags.filterNot { it == tag }
-                        if (currentItem.isEncrypted && decryptedMeta != null) {
-                            decryptedMeta = decryptedMeta?.copy(tags = next)
-                        }
-                        onUpdateTags(currentItem, next)
-                    },
-                )
+                    }
+                }
 
                 Spacer(Modifier.height(16.dp))
             }

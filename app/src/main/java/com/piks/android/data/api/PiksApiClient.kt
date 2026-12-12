@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.CookieJar
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -17,6 +18,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URLEncoder
+import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 
 class ApiException(
     val status: Int,
@@ -41,6 +44,18 @@ class PiksApiClient(
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val octetStreamType = "application/octet-stream".toMediaType()
+
+    /** Cookie-free HTTP/2 client for direct presigned S3/R2 requests (never leaks session cookies). */
+    private val directOkHttpClient: OkHttpClient = okHttpClient.newBuilder()
+        .cookieJar(CookieJar.NO_COOKIES)
+        .build()
+
+    private data class CachedDirectUrl(
+        val url: String?, // null = negative cache (staging/non-S3)
+        val expiresAtMs: Long,
+    )
+
+    private val directUrlCache = ConcurrentHashMap<String, CachedDirectUrl>()
 
     fun baseUrl(): String = baseUrlProvider().trimEnd('/')
 
@@ -379,17 +394,146 @@ class PiksApiClient(
         }
     }
 
+    fun getDirectMediaUrlBlocking(mediaId: String): String? {
+        val now = System.currentTimeMillis()
+        directUrlCache[mediaId]?.let { cached ->
+            if (now < cached.expiresAtMs - 60_000L) {
+                return cached.url
+            }
+        }
+
+        val url = "${baseUrl()}/api/media/${encodeSegment(mediaId)}/direct-url"
+        val req = Request.Builder().url(url).get().build()
+        return try {
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    // Older server or unavailable: short negative cache so we don't spam /direct-url
+                    directUrlCache[mediaId] = CachedDirectUrl(null, now + 90_000L)
+                    return null
+                }
+                val body = resp.body?.string() ?: return null
+                val parsed = json.decodeFromString(DirectMediaUrlResponse.serializer(), body)
+                if (parsed.url.isNullOrBlank()) {
+                    directUrlCache[mediaId] = CachedDirectUrl(null, now + 90_000L)
+                    null
+                } else {
+                    val expMs = parsed.expiresAt?.let {
+                        try {
+                            Instant.parse(it).toEpochMilli()
+                        } catch (_: Exception) {
+                            null
+                        }
+                    } ?: (now + 12 * 60_000L)
+                    if (directUrlCache.size > 128) directUrlCache.clear()
+                    directUrlCache[mediaId] = CachedDirectUrl(parsed.url, expMs)
+                    parsed.url
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun invalidateDirectMediaUrl(mediaId: String) {
+        directUrlCache.remove(mediaId)
+    }
+
+    fun fetchByteRangeWithDirectFallbackBlocking(
+        mediaId: String,
+        fallbackUrl: String,
+        start: Long,
+        end: Long,
+    ): ByteArray {
+        val directUrl = getDirectMediaUrlBlocking(mediaId)
+        if (!directUrl.isNullOrBlank()) {
+            try {
+                return fetchByteRangeWithClientBlocking(directOkHttpClient, directUrl, start, end)
+            } catch (e: ApiException) {
+                if (e.status == 401 || e.status == 403 || e.status == 404) {
+                    invalidateDirectMediaUrl(mediaId)
+                }
+                // Fall back seamlessly to authenticated VPS /blob endpoint
+            } catch (_: IOException) {
+                invalidateDirectMediaUrl(mediaId)
+            }
+        }
+        return fetchByteRangeWithClientBlocking(okHttpClient, fallbackUrl, start, end)
+    }
+
+    fun <T> openMediaStreamWithDirectFallbackBlocking(
+        mediaId: String,
+        fallbackUrl: String,
+        onResponse: (body: okhttp3.ResponseBody, viaDirectUrl: Boolean) -> T,
+    ): T {
+        val directUrl = getDirectMediaUrlBlocking(mediaId)
+        if (!directUrl.isNullOrBlank()) {
+            try {
+                val directReq = Request.Builder().url(directUrl).get().build()
+                directOkHttpClient.newCall(directReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body ?: throw IllegalStateException("Empty response body")
+                        return onResponse(body, true)
+                    }
+                    if (resp.code == 401 || resp.code == 403 || resp.code == 404) {
+                        invalidateDirectMediaUrl(mediaId)
+                    }
+                }
+            } catch (_: Exception) {
+                invalidateDirectMediaUrl(mediaId)
+            }
+        }
+        val req = Request.Builder().url(fallbackUrl).get().build()
+        okHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw ApiException(resp.code, "HTTP ${resp.code} downloading media")
+            }
+            val body = resp.body ?: throw IllegalStateException("Empty response body")
+            return onResponse(body, false)
+        }
+    }
+
+    suspend fun fetchBytesWithProgressDirect(
+        mediaId: String,
+        fallbackUrl: String,
+        expectedTotalBytes: Long = -1L,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val directUrl = getDirectMediaUrlBlocking(mediaId)
+        if (!directUrl.isNullOrBlank()) {
+            try {
+                return@withContext executeBytesWithProgress(
+                    directOkHttpClient,
+                    directUrl,
+                    expectedTotalBytes,
+                    onProgress,
+                )
+            } catch (_: Exception) {
+                invalidateDirectMediaUrl(mediaId)
+            }
+        }
+        executeBytesWithProgress(okHttpClient, fallbackUrl, expectedTotalBytes, onProgress)
+    }
+
     suspend fun fetchBytesWithProgress(
         url: String,
         expectedTotalBytes: Long = -1L,
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
     ): ByteArray = withContext(Dispatchers.IO) {
+        executeBytesWithProgress(okHttpClient, url, expectedTotalBytes, onProgress)
+    }
+
+    private fun executeBytesWithProgress(
+        client: OkHttpClient,
+        url: String,
+        expectedTotalBytes: Long,
+        onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
+    ): ByteArray {
         val req = Request.Builder().url(url).get().build()
-        okHttpClient.newCall(req).execute().use { resp ->
+        client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 throw ApiException(resp.code, "HTTP ${resp.code} fetching media")
             }
-            val body = resp.body ?: return@withContext ByteArray(0)
+            val body = resp.body ?: return ByteArray(0)
             val contentLength = body.contentLength().let { if (it > 0L) it else expectedTotalBytes }
             val out = ByteArrayOutputStream(
                 if (contentLength in 1L..(16L * 1024L * 1024L)) contentLength.toInt() else 64 * 1024,
@@ -410,18 +554,26 @@ class PiksApiClient(
                 }
             }
             onProgress(totalRead, if (contentLength > 0) contentLength else totalRead)
-            out.toByteArray()
+            return out.toByteArray()
         }
     }
 
-    fun fetchByteRangeBlocking(url: String, start: Long, end: Long): ByteArray {
+    fun fetchByteRangeBlocking(url: String, start: Long, end: Long): ByteArray =
+        fetchByteRangeWithClientBlocking(okHttpClient, url, start, end)
+
+    private fun fetchByteRangeWithClientBlocking(
+        client: OkHttpClient,
+        url: String,
+        start: Long,
+        end: Long,
+    ): ByteArray {
         val req = Request.Builder()
             .url(url)
             .header("Range", "bytes=$start-$end")
             .header("Accept-Encoding", "identity")
             .get()
             .build()
-        okHttpClient.newCall(req).execute().use { resp ->
+        client.newCall(req).execute().use { resp ->
             if (resp.code != 206 && resp.code != 200) {
                 throw ApiException(resp.code, "HTTP ${resp.code} fetching byte range $start-$end")
             }

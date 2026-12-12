@@ -30,21 +30,28 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Videocam
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -74,6 +81,8 @@ import com.piks.android.data.db.UploadTaskEntity
 import com.piks.android.data.db.UploadTaskStatus
 import com.piks.android.data.prefs.StorageSaverTarget
 import com.piks.android.data.prefs.UploadQuality
+import com.piks.android.data.upload.BackupDiagnosticBanner
+import com.piks.android.data.upload.BackupDiagnosticSeverity
 import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSecondaryButton
@@ -93,6 +102,7 @@ fun UploadQueueSheet(
     defaultSaverTarget: StorageSaverTarget,
     defaultAlbumId: String?,
     vaultStatus: VaultStatus,
+    diagnosticBanner: BackupDiagnosticBanner? = null,
     pendingSharedUris: List<Uri> = emptyList(),
     onConfirmSharedUpload: (
         uris: List<Uri>,
@@ -120,17 +130,21 @@ fun UploadQueueSheet(
     val context = LocalContext.current
     var selectedAlbumId by remember(defaultAlbumId) { mutableStateOf(defaultAlbumId.orEmpty()) }
     var albumMenuOpen by remember { mutableStateOf(false) }
-    // Temporary per-upload quality override initialized from main Settings (never mutates SettingsStore)
+    // Temporary per-upload overrides initialized from main Settings (never mutates SettingsStore)
+    var sessionEncrypt by remember(defaultEncrypt) { mutableStateOf(defaultEncrypt) }
     var sessionQuality by remember(defaultQuality) { mutableStateOf(defaultQuality) }
+    var sessionSaverTarget by remember(defaultSaverTarget) { mutableStateOf(defaultSaverTarget) }
 
     val displayTasks = remember(tasks) { UploadQueueOrdering.sortForDisplay(tasks) }
-    val selectedAlbumName = albums.firstOrNull { it.id == selectedAlbumId }?.name ?: "No album (Library only)"
+    val selectedAlbumName = albums.firstOrNull { it.id == selectedAlbumId }?.let { alb ->
+        if (alb.isSharedWithMe) "${alb.name} (Shared)" else alb.name
+    } ?: "No album (Library only)"
     val hasFailedOrPaused = displayTasks.any {
         it.status == UploadTaskStatus.FAILED || it.status == UploadTaskStatus.PAUSED_VAULT_LOCKED
     }
     val hasCompleted = displayTasks.any { UploadTaskStatus.isFinished(it.status) }
     val modeSummary = buildString {
-        append(if (defaultEncrypt) "Encrypted" else "Standard")
+        append(if (sessionEncrypt) "Encrypted" else "Standard")
         append(" · ")
         append(if (sessionQuality == UploadQuality.STORAGE_SAVER) "Storage Saver" else "Original quality")
     }
@@ -169,6 +183,47 @@ fun UploadQueueSheet(
                 }
             }
 
+            // Per-upload encryption toggle (matches iOS UploadQueueSheet)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = if (sessionEncrypt) c.accent else c.muted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column {
+                        Text("Encrypt with Vault (PIKS1)", style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                        if (sessionEncrypt && vaultStatus != VaultStatus.UNLOCKED) {
+                            Text(
+                                text = if (vaultStatus == VaultStatus.NOT_SETUP) "Vault setup required" else "Vault locked — unlock before uploading",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.warning,
+                            )
+                        }
+                    }
+                }
+                Switch(
+                    checked = sessionEncrypt,
+                    onCheckedChange = { next ->
+                        sessionEncrypt = next
+                        if (next && vaultStatus == VaultStatus.NOT_SETUP) {
+                            onOpenVaultSetup()
+                        } else if (next && vaultStatus == VaultStatus.LOCKED) {
+                            onOpenVaultUnlock()
+                        }
+                    },
+                )
+            }
+
             // Temporary quality toggle (defaults to main Settings, applies ONLY to this upload)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -193,31 +248,49 @@ fun UploadQueueSheet(
                     equalWidth = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (sessionQuality == UploadQuality.STORAGE_SAVER) {
+                    PiksSegmentedBar(
+                        options = listOf(
+                            StorageSaverTarget.IMAGES_ONLY to "Photos only",
+                            StorageSaverTarget.VIDEOS_ONLY to "Videos only",
+                            StorageSaverTarget.BOTH to "Both",
+                        ),
+                        selected = sessionSaverTarget,
+                        onSelect = { sessionSaverTarget = it },
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
-            // Target album selector
+            // Target album selector using Material 3 ExposedDropdownMenuBox
             if (albums.isNotEmpty()) {
-                Box {
-                    Row(
+                ExposedDropdownMenuBox(
+                    expanded = albumMenuOpen,
+                    onExpandedChange = { albumMenuOpen = it },
+                ) {
+                    OutlinedTextField(
+                        value = selectedAlbumName,
+                        onValueChange = {},
+                        readOnly = true,
+                        singleLine = true,
+                        label = { Text("Target album") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = albumMenuOpen) },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = c.accent,
+                            unfocusedBorderColor = c.borderStrong,
+                            focusedContainerColor = c.surface,
+                            unfocusedContainerColor = c.surfaceSubtle.copy(alpha = 0.65f),
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(c.surfaceSubtle)
-                            .border(1.dp, c.border, RoundedCornerShape(8.dp))
-                            .clickable { albumMenuOpen = true }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = albumMenuOpen,
+                        onDismissRequest = { albumMenuOpen = false },
                     ) {
-                        Text("Target album", style = MaterialTheme.typography.labelMedium, color = c.muted)
-                        Text(
-                            text = selectedAlbumName,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = c.ink,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                    DropdownMenu(expanded = albumMenuOpen, onDismissRequest = { albumMenuOpen = false }) {
                         DropdownMenuItem(
                             text = { Text("No album (Library only)") },
                             onClick = {
@@ -227,7 +300,7 @@ fun UploadQueueSheet(
                         )
                         albums.forEach { album ->
                             DropdownMenuItem(
-                                text = { Text(album.name) },
+                                text = { Text(if (album.isSharedWithMe) "${album.name} (Shared)" else album.name) },
                                 onClick = {
                                     selectedAlbumId = album.id
                                     albumMenuOpen = false
@@ -280,19 +353,19 @@ fun UploadQueueSheet(
                             text = "Upload ${pendingSharedUris.size}",
                             modifier = Modifier.weight(1f),
                             onClick = {
-                                if (defaultEncrypt && vaultStatus == VaultStatus.NOT_SETUP) {
+                                if (sessionEncrypt && vaultStatus == VaultStatus.NOT_SETUP) {
                                     onOpenVaultSetup()
                                     return@PiksPrimaryButton
                                 }
-                                if (defaultEncrypt && vaultStatus == VaultStatus.LOCKED) {
+                                if (sessionEncrypt && vaultStatus == VaultStatus.LOCKED) {
                                     onOpenVaultUnlock()
                                     return@PiksPrimaryButton
                                 }
                                 onConfirmSharedUpload(
                                     pendingSharedUris,
-                                    defaultEncrypt,
+                                    sessionEncrypt,
                                     sessionQuality,
-                                    defaultSaverTarget,
+                                    sessionSaverTarget,
                                     selectedAlbumId.takeIf { it.isNotBlank() },
                                 )
                             },
@@ -304,18 +377,18 @@ fun UploadQueueSheet(
                     text = "Select Photos & Videos",
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        if (defaultEncrypt && vaultStatus == VaultStatus.NOT_SETUP) {
+                        if (sessionEncrypt && vaultStatus == VaultStatus.NOT_SETUP) {
                             onOpenVaultSetup()
                             return@PiksPrimaryButton
                         }
-                        if (defaultEncrypt && vaultStatus == VaultStatus.LOCKED) {
+                        if (sessionEncrypt && vaultStatus == VaultStatus.LOCKED) {
                             onOpenVaultUnlock()
                             return@PiksPrimaryButton
                         }
                         onPickMedia(
-                            defaultEncrypt,
+                            sessionEncrypt,
                             sessionQuality,
-                            defaultSaverTarget,
+                            sessionSaverTarget,
                             selectedAlbumId.takeIf { it.isNotBlank() },
                         )
                     },
@@ -323,6 +396,41 @@ fun UploadQueueSheet(
             }
 
             HorizontalDivider(color = c.border)
+
+            // Show live WorkManager / condition status banner when waiting, warning, or errored
+            if (diagnosticBanner != null && diagnosticBanner.severity != BackupDiagnosticSeverity.HEALTHY) {
+                val (tint, bg, icon) = when (diagnosticBanner.severity) {
+                    BackupDiagnosticSeverity.ACTIVE -> Triple(c.accent, c.accentSoft, Icons.Outlined.CloudUpload)
+                    BackupDiagnosticSeverity.WARNING -> Triple(c.warning, c.warningSoft, Icons.Outlined.Schedule)
+                    BackupDiagnosticSeverity.ERROR -> Triple(c.danger, c.dangerSoft, Icons.Outlined.ErrorOutline)
+                    BackupDiagnosticSeverity.HEALTHY -> Triple(c.success, c.successSoft, Icons.Outlined.CheckCircle)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(bg)
+                        .border(1.dp, tint.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = diagnosticBanner.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tint,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = diagnosticBanner.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.muted,
+                        )
+                    }
+                }
+            }
 
             // Queue header + actions
             Row(

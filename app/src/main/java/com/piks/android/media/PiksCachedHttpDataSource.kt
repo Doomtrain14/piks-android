@@ -21,8 +21,10 @@ import kotlin.math.abs
 
 /**
  * High-speed Media3 DataSource for standard (unencrypted) Piks videos:
- * - Shares an 8-block (8 MiB) in-RAM LRU across ExoPlayer re-opens/seeks
- * - Deduplicates in-flight fetches and runs 3 MiB parallel background read-ahead
+ * - Streams directly from Cloudflare R2 / S3 presigned URLs over HTTP/2 (with automatic VPS /blob fallback)
+ * - Coalesces up to 4 contiguous 1 MiB blocks (4 MiB) into a single HTTP 206 Range request
+ * - Pre-fetches the EOF tail block in parallel on open so MP4 `moov` atoms resolve in 0ms
+ * - Shares a 12-block (12 MiB) RAM LRU across ExoPlayer re-opens/seeks with 6 MiB background read-ahead
  * - Persists fetched blocks to PiksMediaCache asynchronously so flash I/O never stalls playback
  */
 @OptIn(UnstableApi::class)
@@ -67,6 +69,7 @@ class PiksCachedHttpDataSource(
         } else {
             available
         }
+        session.scheduleTailPrefetch()
         opened = true
         transferStarted(dataSpec)
         return bytesRemaining
@@ -108,8 +111,9 @@ class PiksCachedHttpDataSource(
     ) {
         private val totalBlocks = ((totalSizeBytes + BLOCK_SIZE - 1L) / BLOCK_SIZE.toLong()).toInt().coerceAtLeast(1)
         private val released = AtomicBoolean(false)
+        private val tailPrefetchStarted = AtomicBoolean(false)
         private val ramLock = Any()
-        private val ramBlocks = object : LinkedHashMap<Int, ByteArray>(12, 0.75f, true) {
+        private val ramBlocks = object : LinkedHashMap<Int, ByteArray>(16, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ByteArray>?): Boolean =
                 size > MAX_RAM_BLOCKS
         }
@@ -118,6 +122,20 @@ class PiksCachedHttpDataSource(
 
         @Volatile
         private var lastRequestedBlock = -1
+
+        fun scheduleTailPrefetch() {
+            if (released.get() || !tailPrefetchStarted.compareAndSet(false, true)) return
+            if (totalBlocks <= 1) return
+            val lastBlock = totalBlocks - 1
+            val lastLen = (totalSizeBytes - lastBlock.toLong() * BLOCK_SIZE.toLong()).toInt()
+            val tailStart = if (lastBlock > 1 && lastLen < 256 * 1024) lastBlock - 1 else lastBlock
+            val tailCount = lastBlock - tailStart + 1
+            if (!hasRamBlock(lastBlock) && !inflight.containsKey(lastBlock) &&
+                !cache.contains(PiksMediaCache.stdVideoBlockKey(mediaId, lastBlock), vault = false)
+            ) {
+                getOrStartCoalescedBatch(tailStart, maxBatchBlocks = tailCount)
+            }
+        }
 
         fun getBlock(blockIndex: Int): ByteArray {
             if (lastRequestedBlock >= 0 && abs(blockIndex - lastRequestedBlock) > 4) {
@@ -130,7 +148,7 @@ class PiksCachedHttpDataSource(
                 return hit
             }
 
-            val future = getOrStartBlockFuture(blockIndex)
+            val future = getOrStartCoalescedBatch(blockIndex, maxBatchBlocks = COALESCE_BLOCKS)
             scheduleReadAhead(blockIndex)
 
             return try {
@@ -145,57 +163,116 @@ class PiksCachedHttpDataSource(
             }
         }
 
-        private fun getOrStartBlockFuture(blockIndex: Int): CompletableFuture<ByteArray> {
-            inflight[blockIndex]?.let { return it }
+        private fun getOrStartCoalescedBatch(
+            startBlock: Int,
+            maxBatchBlocks: Int,
+        ): CompletableFuture<ByteArray> {
+            inflight[startBlock]?.let { return it }
 
-            val created = CompletableFuture<ByteArray>()
-            val existing = inflight.putIfAbsent(blockIndex, created)
-            if (existing != null) return existing
+            val batchFutures = LinkedHashMap<Int, CompletableFuture<ByteArray>>()
+            val primaryFuture = CompletableFuture<ByteArray>()
+            val existingPrimary = inflight.putIfAbsent(startBlock, primaryFuture)
+            if (existingPrimary != null) return existingPrimary
+            batchFutures[startBlock] = primaryFuture
+
+            val startOnDisk = cache.contains(PiksMediaCache.stdVideoBlockKey(mediaId, startBlock), vault = false)
+            if (!startOnDisk && maxBatchBlocks > 1) {
+                val batchMaxEnd = minOf(totalBlocks - 1, startBlock + maxBatchBlocks - 1)
+                for (b in (startBlock + 1)..batchMaxEnd) {
+                    if (hasRamBlock(b) || inflight.containsKey(b) ||
+                        cache.contains(PiksMediaCache.stdVideoBlockKey(mediaId, b), vault = false)
+                    ) {
+                        break
+                    }
+                    val f = CompletableFuture<ByteArray>()
+                    if (inflight.putIfAbsent(b, f) != null) break
+                    batchFutures[b] = f
+                }
+            }
+
+            val firstIdx = startBlock
+            val lastIdx = startBlock + batchFutures.size - 1
 
             try {
                 prefetchExecutor.execute {
                     try {
-                        val block = loadBlockBlocking(blockIndex)
-                        if (!released.get()) {
-                            synchronized(ramLock) { ramBlocks[blockIndex] = block }
-                        }
-                        created.complete(block)
+                        loadCoalescedBlocksBlocking(firstIdx, lastIdx, batchFutures)
                     } catch (t: Throwable) {
-                        created.completeExceptionally(t)
+                        batchFutures.values.forEach { it.completeExceptionally(t) }
                     } finally {
-                        inflight.remove(blockIndex, created)
+                        for ((idx, f) in batchFutures) {
+                            inflight.remove(idx, f)
+                        }
                     }
                 }
             } catch (t: Throwable) {
-                inflight.remove(blockIndex, created)
-                created.completeExceptionally(t)
+                for ((idx, f) in batchFutures) {
+                    inflight.remove(idx, f)
+                    f.completeExceptionally(t)
+                }
             }
-            return created
+
+            return primaryFuture
         }
 
-        private fun loadBlockBlocking(blockIndex: Int): ByteArray {
-            val cacheKey = PiksMediaCache.stdVideoBlockKey(mediaId, blockIndex)
-            cache.get(cacheKey, vault = false)?.let { return it }
-
-            val start = blockIndex.toLong() * BLOCK_SIZE.toLong()
-            val end = minOf(start + BLOCK_SIZE.toLong() - 1L, totalSizeBytes - 1L)
-            val fetched = api.fetchByteRangeBlocking(mediaUrl, start, end)
-            if (!released.get()) {
-                cache.putAsync(cacheKey, fetched, vault = false)
+        private fun loadCoalescedBlocksBlocking(
+            firstBlock: Int,
+            lastBlock: Int,
+            futures: Map<Int, CompletableFuture<ByteArray>>,
+        ) {
+            if (firstBlock == lastBlock) {
+                val key = PiksMediaCache.stdVideoBlockKey(mediaId, firstBlock)
+                cache.get(key, vault = false)?.let { hit ->
+                    if (!released.get()) synchronized(ramLock) { ramBlocks[firstBlock] = hit }
+                    futures[firstBlock]?.complete(hit)
+                    return
+                }
             }
-            return fetched
+
+            val start = firstBlock.toLong() * BLOCK_SIZE.toLong()
+            val end = minOf((lastBlock.toLong() + 1L) * BLOCK_SIZE.toLong() - 1L, totalSizeBytes - 1L)
+            val fetched = api.fetchByteRangeWithDirectFallbackBlocking(mediaId, mediaUrl, start, end)
+
+            var offset = 0
+            for (b in firstBlock..lastBlock) {
+                val bStart = b.toLong() * BLOCK_SIZE.toLong()
+                val expectedLen = minOf(BLOCK_SIZE.toLong(), totalSizeBytes - bStart).toInt()
+                if (offset + expectedLen > fetched.size) {
+                    throw IOException("Truncated video block $b: need ${offset + expectedLen}, got ${fetched.size}")
+                }
+                val slice = if (firstBlock == lastBlock && offset == 0 && fetched.size == expectedLen) {
+                    fetched
+                } else {
+                    fetched.copyOfRange(offset, offset + expectedLen)
+                }
+                offset += expectedLen
+                if (!released.get()) {
+                    synchronized(ramLock) { ramBlocks[b] = slice }
+                    cache.putAsync(PiksMediaCache.stdVideoBlockKey(mediaId, b), slice, vault = false)
+                }
+                futures[b]?.complete(slice)
+            }
         }
 
         private fun scheduleReadAhead(currentBlock: Int) {
             if (released.get()) return
             val epoch = prefetchEpoch.get()
             val lastPrefetch = minOf(totalBlocks - 1, currentBlock + READAHEAD_BLOCKS)
-            for (nextIdx in (currentBlock + 1)..lastPrefetch) {
+            var idx = currentBlock + 1
+            while (idx <= lastPrefetch) {
                 if (released.get() || prefetchEpoch.get() != epoch) return
-                val cachedInRam = synchronized(ramLock) { ramBlocks.containsKey(nextIdx) }
-                if (cachedInRam || inflight.containsKey(nextIdx)) continue
-                getOrStartBlockFuture(nextIdx)
+                if (hasRamBlock(idx) || inflight.containsKey(idx)) {
+                    idx += 1
+                    continue
+                }
+                val batchSize = minOf(COALESCE_BLOCKS, lastPrefetch - idx + 1)
+                getOrStartCoalescedBatch(idx, maxBatchBlocks = batchSize)
+                idx += batchSize
             }
+        }
+
+        private fun hasRamBlock(index: Int): Boolean = synchronized(ramLock) {
+            ramBlocks.containsKey(index)
         }
 
         fun release() {
@@ -230,11 +307,12 @@ class PiksCachedHttpDataSource(
 
     companion object {
         const val BLOCK_SIZE = 1024 * 1024 // 1 MiB blocks
-        private const val MAX_RAM_BLOCKS = 8 // 8 MiB in-RAM LRU per active video
-        private const val READAHEAD_BLOCKS = 3 // 3 MiB balanced read-ahead
+        private const val MAX_RAM_BLOCKS = 12 // 12 MiB in-RAM LRU per active video
+        private const val COALESCE_BLOCKS = 4 // 4 MiB coalesced Range requests (optimal for R2/S3)
+        private const val READAHEAD_BLOCKS = 6 // 6 MiB background read-ahead
 
         private val prefetchExecutor: ExecutorService = Executors.newFixedThreadPool(
-            3,
+            4,
             object : ThreadFactory {
                 private val idx = AtomicInteger(1)
                 override fun newThread(r: Runnable): Thread =
@@ -251,10 +329,21 @@ class PiksCachedHttpDataSource(
         ) {
             if (totalSizeBytes <= 0L) return
             val key0 = PiksMediaCache.stdVideoBlockKey(mediaId, 0)
-            if (cache.contains(key0, vault = false)) return
-            val end = minOf(BLOCK_SIZE.toLong() - 1L, totalSizeBytes - 1L)
-            val block0 = api.fetchByteRangeBlocking(mediaUrl, 0L, end)
-            cache.putAsync(key0, block0, vault = false)
+            if (!cache.contains(key0, vault = false)) {
+                val end = minOf(BLOCK_SIZE.toLong() - 1L, totalSizeBytes - 1L)
+                val block0 = api.fetchByteRangeWithDirectFallbackBlocking(mediaId, mediaUrl, 0L, end)
+                cache.putAsync(key0, block0, vault = false)
+            }
+            val totalBlocks = ((totalSizeBytes + BLOCK_SIZE - 1L) / BLOCK_SIZE.toLong()).toInt()
+            if (totalBlocks > 1) {
+                val lastBlock = totalBlocks - 1
+                val tailKey = PiksMediaCache.stdVideoBlockKey(mediaId, lastBlock)
+                if (!cache.contains(tailKey, vault = false)) {
+                    val start = lastBlock.toLong() * BLOCK_SIZE.toLong()
+                    val tail = api.fetchByteRangeWithDirectFallbackBlocking(mediaId, mediaUrl, start, totalSizeBytes - 1L)
+                    cache.putAsync(tailKey, tail, vault = false)
+                }
+            }
         }
     }
 }

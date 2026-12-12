@@ -7,9 +7,12 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.piks.android.data.api.UserProfile
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 private val Context.piksDataStore by preferencesDataStore(name = "piks_settings")
 
@@ -90,6 +93,7 @@ data class BackupSettings(
     val batteryNotLow: Boolean = true,
     val includeVideos: Boolean = true,
     val encryptAutoBackup: Boolean = false,
+    val alwaysOnMonitor: Boolean = false,
     val uploadQuality: UploadQuality = UploadQuality.STORAGE_SAVER,
     val storageSaverTarget: StorageSaverTarget = StorageSaverTarget.IMAGES_ONLY,
     val targetAlbumId: String = "",
@@ -190,6 +194,7 @@ class SettingsStore(private val context: Context) {
             batteryNotLow = prefs[KEY_BACKUP_BATTERY_NOT_LOW] ?: true,
             includeVideos = prefs[KEY_BACKUP_INCLUDE_VIDEOS] ?: true,
             encryptAutoBackup = prefs[KEY_BACKUP_ENCRYPT] ?: false,
+            alwaysOnMonitor = prefs[KEY_BACKUP_ALWAYS_ON_MONITOR] ?: false,
             uploadQuality = UploadQuality.fromKey(prefs[KEY_UPLOAD_QUALITY]),
             storageSaverTarget = StorageSaverTarget.fromKey(prefs[KEY_STORAGE_SAVER_TARGET]),
             targetAlbumId = prefs[KEY_BACKUP_ALBUM_ID].orEmpty(),
@@ -204,6 +209,28 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setLastAccountKey(accountKey: String) {
         context.piksDataStore.edit { it[KEY_LAST_ACCOUNT_KEY] = accountKey }
+    }
+
+    suspend fun saveCachedUserProfile(profile: UserProfile?, serverUrl: String) {
+        val normalized = normalizeServerUrl(serverUrl)
+        context.piksDataStore.edit { prefs ->
+            if (profile == null || normalized.isBlank()) {
+                prefs.remove(KEY_CACHED_USER_PROFILE_JSON)
+                prefs.remove(KEY_CACHED_USER_PROFILE_SERVER)
+            } else {
+                prefs[KEY_CACHED_USER_PROFILE_JSON] = profileJson.encodeToString(profile)
+                prefs[KEY_CACHED_USER_PROFILE_SERVER] = normalized
+            }
+        }
+    }
+
+    suspend fun getCachedUserProfile(serverUrl: String): UserProfile? {
+        val normalized = normalizeServerUrl(serverUrl)
+        if (normalized.isBlank()) return null
+        val prefs = context.piksDataStore.data.first()
+        if (prefs[KEY_CACHED_USER_PROFILE_SERVER] != normalized) return null
+        val raw = prefs[KEY_CACHED_USER_PROFILE_JSON] ?: return null
+        return runCatching { profileJson.decodeFromString<UserProfile>(raw) }.getOrNull()
     }
 
     suspend fun hasCompletedOnboarding(accountKey: String): Boolean {
@@ -294,6 +321,7 @@ class SettingsStore(private val context: Context) {
                 batteryNotLow = prefs[KEY_BACKUP_BATTERY_NOT_LOW] ?: true,
                 includeVideos = prefs[KEY_BACKUP_INCLUDE_VIDEOS] ?: true,
                 encryptAutoBackup = prefs[KEY_BACKUP_ENCRYPT] ?: false,
+                alwaysOnMonitor = prefs[KEY_BACKUP_ALWAYS_ON_MONITOR] ?: false,
                 uploadQuality = UploadQuality.fromKey(prefs[KEY_UPLOAD_QUALITY]),
                 storageSaverTarget = StorageSaverTarget.fromKey(prefs[KEY_STORAGE_SAVER_TARGET]),
                 targetAlbumId = prefs[KEY_BACKUP_ALBUM_ID].orEmpty(),
@@ -306,6 +334,7 @@ class SettingsStore(private val context: Context) {
             prefs[KEY_BACKUP_BATTERY_NOT_LOW] = next.batteryNotLow
             prefs[KEY_BACKUP_INCLUDE_VIDEOS] = next.includeVideos
             prefs[KEY_BACKUP_ENCRYPT] = next.encryptAutoBackup
+            prefs[KEY_BACKUP_ALWAYS_ON_MONITOR] = next.alwaysOnMonitor
             prefs[KEY_UPLOAD_QUALITY] = next.uploadQuality.key
             prefs[KEY_STORAGE_SAVER_TARGET] = next.storageSaverTarget.key
             prefs[KEY_BACKUP_ALBUM_ID] = next.targetAlbumId
@@ -372,7 +401,14 @@ class SettingsStore(private val context: Context) {
     companion object {
         private val KEY_SERVER_URL = stringPreferencesKey("server_url")
         private val KEY_LAST_ACCOUNT_KEY = stringPreferencesKey("last_account_key")
+        private val KEY_CACHED_USER_PROFILE_JSON = stringPreferencesKey("cached_user_profile_json")
+        private val KEY_CACHED_USER_PROFILE_SERVER = stringPreferencesKey("cached_user_profile_server")
         private val KEY_ONBOARDED_ACCOUNTS = stringPreferencesKey("onboarded_accounts")
+
+        private val profileJson = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_MAP_THEME = stringPreferencesKey("map_theme")
         private val KEY_GRID_DENSITY = stringPreferencesKey("grid_density")
@@ -385,6 +421,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_BACKUP_BATTERY_NOT_LOW = booleanPreferencesKey("backup_battery_not_low")
         private val KEY_BACKUP_INCLUDE_VIDEOS = booleanPreferencesKey("backup_include_videos")
         private val KEY_BACKUP_ENCRYPT = booleanPreferencesKey("backup_encrypt")
+        private val KEY_BACKUP_ALWAYS_ON_MONITOR = booleanPreferencesKey("backup_always_on_monitor")
         private val KEY_UPLOAD_QUALITY = stringPreferencesKey("upload_quality")
         private val KEY_STORAGE_SAVER_TARGET = stringPreferencesKey("storage_saver_target")
         private val KEY_BACKUP_ALBUM_ID = stringPreferencesKey("backup_album_id")

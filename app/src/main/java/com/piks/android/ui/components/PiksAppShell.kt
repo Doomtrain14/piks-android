@@ -3,6 +3,8 @@ package com.piks.android.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -75,6 +77,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -84,6 +89,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,10 +98,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -163,8 +172,19 @@ fun PiksAppShell(
     val c = PiksThemeColors.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val shellFocusManager = LocalFocusManager.current
+    var searchFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(section) {
+        if (searchFocused) {
+            shellFocusManager.clearFocus()
+            searchFocused = false
+        }
+    }
 
     fun selectSection(target: NavSection) {
+        shellFocusManager.clearFocus()
+        searchFocused = false
         onNavigate(target)
         scope.launch { drawerState.close() }
     }
@@ -232,16 +252,34 @@ fun PiksAppShell(
                     activeBulkTransfer = activeBulkTransfer,
                     offlineBannerState = offlineBannerState,
                     onRetryConnection = onRetryConnection,
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onLogoClick = { onNavigate(NavSection.PHOTOS) },
-                    onOpenUpload = onOpenUpload,
+                    onOpenDrawer = {
+                        shellFocusManager.clearFocus()
+                        searchFocused = false
+                        scope.launch { drawerState.open() }
+                    },
+                    onLogoClick = {
+                        shellFocusManager.clearFocus()
+                        searchFocused = false
+                        onNavigate(NavSection.PHOTOS)
+                    },
+                    onOpenUpload = {
+                        shellFocusManager.clearFocus()
+                        searchFocused = false
+                        onOpenUpload()
+                    },
+                    searchFocused = searchFocused,
+                    onSearchFocusedChange = { searchFocused = it },
                 )
             },
             bottomBar = {
                 if (showBottomBar) {
                     PiksBottomBar(
                         section = section,
-                        onSelect = onNavigate,
+                        onSelect = {
+                            shellFocusManager.clearFocus()
+                            searchFocused = false
+                            onNavigate(it)
+                        },
                     )
                 }
             },
@@ -252,6 +290,18 @@ fun PiksAppShell(
                     .padding(innerPadding),
             ) {
                 content()
+                if (searchFocused && searchQuery.isBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures {
+                                    shellFocusManager.clearFocus()
+                                    searchFocused = false
+                                }
+                            },
+                    )
+                }
             }
         }
     }
@@ -276,15 +326,16 @@ private fun PiksTopBar(
     onOpenDrawer: () -> Unit,
     onLogoClick: () -> Unit,
     onOpenUpload: () -> Unit,
+    searchFocused: Boolean,
+    onSearchFocusedChange: (Boolean) -> Unit,
 ) {
     val c = PiksThemeColors.current
     val focusManager = LocalFocusManager.current
     var showActivityPopup by remember { mutableStateOf(false) }
-    var searchFocused by remember { mutableStateOf(false) }
     val runningTrashJob = activeEmptyTrash?.takeIf { it.isRunning }
     val isTrashEmptying = runningTrashJob != null
-    val hasPopupActivity = isTrashEmptying || activeBulkTransfer != null
-    val hasActiveTask = pendingUploadCount > 0 || hasPopupActivity
+    val hasPopupActivity = pendingUploadCount > 0 || isTrashEmptying || activeBulkTransfer != null
+    val hasActiveTask = hasPopupActivity
     if (!hasPopupActivity && showActivityPopup) {
         showActivityPopup = false
     }
@@ -344,6 +395,55 @@ private fun PiksTopBar(
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        if (pendingUploadCount > 0) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        showActivityPopup = false
+                                        onOpenUpload()
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(c.accentSoft),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Upload,
+                                            contentDescription = null,
+                                            tint = c.accent,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "$pendingUploadCount ${if (pendingUploadCount == 1) "upload" else "uploads"} in progress",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = c.ink,
+                                    )
+                                }
+                                Text(
+                                    text = "View",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            if (isTrashEmptying || activeBulkTransfer != null) {
+                                HorizontalDivider(color = c.border)
+                            }
+                        }
+
                         if (runningTrashJob != null) {
                             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Row(
@@ -544,7 +644,7 @@ private fun PiksTopBar(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { searchFocused = it.isFocused },
+                            .onFocusChanged { onSearchFocusedChange(it.isFocused) },
                     )
                 }
                 if (searchQuery.isNotEmpty()) {
@@ -814,65 +914,25 @@ private fun PiksBottomBar(
         NavSection.PLACES to "Places",
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(c.surface.copy(alpha = 0.96f))
-            .navigationBarsPadding(),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         HorizontalDivider(color = c.border, thickness = 1.dp)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(62.dp)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        NavigationBar(
+            containerColor = c.surface,
+            contentColor = c.ink,
+            tonalElevation = 0.dp,
         ) {
             tabs.forEach { (id, label) ->
                 val active = section == id || (id == NavSection.SETTINGS && section == NavSection.BACKUP)
-                val targetLabelColor = when {
+                val targetColor = when {
                     !active -> c.subtle
                     id == NavSection.FAVORITES -> Color(0xFFF43F5E)
                     id == NavSection.TRASH -> c.danger
                     else -> c.accent
                 }
-                val labelColor by animateColorAsState(
-                    targetValue = targetLabelColor,
-                    animationSpec = tween(180),
-                    label = "tabLabelColor",
-                )
-                val pillColor by animateColorAsState(
-                    targetValue = if (active) targetLabelColor.copy(alpha = 0.13f) else Color.Transparent,
-                    animationSpec = tween(200),
-                    label = "tabPillColor",
-                )
-                val iconScale by animateFloatAsState(
-                    targetValue = if (active) 1.08f else 1f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium,
-                    ),
-                    label = "tabIconScale",
-                )
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSelect(id) }
-                        .padding(vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(pillColor)
-                            .padding(horizontal = 14.dp, vertical = 4.dp)
-                            .graphicsLayer {
-                                scaleX = iconScale
-                                scaleY = iconScale
-                            },
-                    ) {
+                NavigationBarItem(
+                    selected = active,
+                    onClick = { onSelect(id) },
+                    icon = {
                         when (id) {
                             NavSection.PHOTOS -> PiksIconPhotos(active = active, inactiveTint = c.subtle)
                             NavSection.FAVORITES -> PiksIconFavorites(active = active, inactiveTint = c.subtle)
@@ -881,14 +941,22 @@ private fun PiksBottomBar(
                             NavSection.TRASH -> PiksIconTrash(active = active, inactiveTint = c.subtle)
                             else -> PiksIconSettings(active = active, inactiveTint = c.subtle)
                         }
-                    }
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = labelColor,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    )
-                }
+                    },
+                    label = {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = targetColor,
+                        selectedTextColor = targetColor,
+                        indicatorColor = targetColor.copy(alpha = 0.14f),
+                        unselectedIconColor = c.subtle,
+                        unselectedTextColor = c.subtle,
+                    ),
+                )
             }
         }
     }
@@ -1401,20 +1469,45 @@ fun PiksToastBanner(
     modifier: Modifier = Modifier,
 ) {
     val c = PiksThemeColors.current
-    var remainingMs by remember(toast?.id) {
-        mutableLongStateOf(
-            if (toast != null) (toast.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L) else 0L,
-        )
+    val progressAnim = remember(toast?.id) {
+        val initFrac = if (toast != null && toast.durationMs > 0L) {
+            ((toast.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L).toFloat() / toast.durationMs.toFloat())
+                .coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+        Animatable(initFrac)
+    }
+    var secondsLeft by remember(toast?.id) {
+        val rem = if (toast != null) (toast.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L) else 0L
+        mutableIntStateOf(((rem + 999L) / 1000L).toInt().coerceAtLeast(1))
     }
 
     LaunchedEffect(toast?.id) {
         val current = toast ?: return@LaunchedEffect
         if (current.undoLabel == null || current.onUndo == null) return@LaunchedEffect
-        while (true) {
-            val rem = (current.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
-            remainingMs = rem
-            if (rem <= 0L) break
-            delay(80L)
+        val remaining = (current.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        if (remaining > 0L) {
+            // Smooth 60-120fps linear countdown animation on GPU
+            launch {
+                progressAnim.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(
+                        durationMillis = remaining.toInt(),
+                        easing = LinearEasing,
+                    ),
+                )
+            }
+            // Independently tick the integer second label without jittering the bar
+            while (true) {
+                val rem = (current.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                val nextSec = ((rem + 999L) / 1000L).toInt().coerceAtLeast(1)
+                if (secondsLeft != nextSec) secondsLeft = nextSec
+                if (rem <= 0L) break
+                delay(200L)
+            }
+        } else {
+            progressAnim.snapTo(0f)
         }
     }
 
@@ -1426,12 +1519,6 @@ fun PiksToastBanner(
     ) {
         val current = toast ?: return@AnimatedVisibility
         val hasUndo = current.undoLabel != null && current.onUndo != null
-        val secondsLeft = ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
-        val fraction = if (current.durationMs > 0L) {
-            (remainingMs.toFloat() / current.durationMs.toFloat()).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
 
         Surface(
             modifier = Modifier
@@ -1493,14 +1580,22 @@ fun PiksToastBanner(
                     }
                 }
                 if (hasUndo) {
-                    LinearProgressIndicator(
-                        progress = { fraction },
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(3.dp),
-                        color = c.accent,
-                        trackColor = c.surfaceSubtle,
-                    )
+                            .height(3.dp)
+                            .background(c.surfaceSubtle),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                    scaleX = progressAnim.value
+                                }
+                                .background(c.accent),
+                        )
+                    }
                 }
             }
         }

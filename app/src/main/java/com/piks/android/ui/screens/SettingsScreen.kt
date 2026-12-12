@@ -1,8 +1,13 @@
 package com.piks.android.ui.screens
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.provider.MediaStore
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,9 +22,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,11 +35,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Colorize
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Fingerprint
@@ -40,7 +52,9 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.AlertDialog
@@ -48,7 +62,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
@@ -77,14 +94,19 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.piks.android.BuildConfig
 import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.DiagnosticLogger
 import com.piks.android.data.api.UserProfile
 import com.piks.android.data.prefs.AppLockSettings
 import com.piks.android.data.prefs.BackupSettings
 import com.piks.android.data.prefs.GridAspect
+import com.piks.android.data.prefs.GridDensity
 import com.piks.android.data.prefs.GridSpacing
 import com.piks.android.data.prefs.SettingsStore
 import com.piks.android.data.prefs.ThemeMode
 import com.piks.android.data.prefs.UploadQuality
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.piks.android.data.upload.LocalCleanupProgress
 import com.piks.android.data.upload.LocalCleanupScanResult
 import com.piks.android.data.upload.LocalCleanupSummary
@@ -113,10 +135,13 @@ fun SettingsScreen(
     imageLoader: ImageLoader,
     serverUrl: String,
     themeMode: ThemeMode,
+    mapTheme: ThemeMode = ThemeMode.SYSTEM,
     accentColorHex: String,
+    gridDensity: GridDensity = GridDensity.COMFORTABLE,
     roundedGridCorners: Boolean,
     gridAspect: GridAspect,
     gridSpacing: GridSpacing,
+    diagnostics: DiagnosticLogger? = null,
     vaultStatus: VaultStatus,
     backgroundKeyPersisted: Boolean,
     backupSettings: BackupSettings,
@@ -130,8 +155,10 @@ fun SettingsScreen(
     appLockSettings: AppLockSettings,
     canUseBiometrics: Boolean,
     onSetThemeMode: (ThemeMode) -> Unit,
+    onSetMapTheme: (ThemeMode) -> Unit = {},
     onSetAccentColorHex: (String) -> Unit,
     onResetAccentColor: () -> Unit,
+    onSetGridDensity: (GridDensity) -> Unit = {},
     onSetRoundedGridCorners: (Boolean) -> Unit,
     onSetGridAspect: (GridAspect) -> Unit,
     onSetGridSpacing: (GridSpacing) -> Unit,
@@ -164,6 +191,7 @@ fun SettingsScreen(
     onOpenRotatePassphrase: () -> Unit,
     onToggleBgKeyPersistence: (Boolean) -> Unit,
     onOpenBackupSettings: () -> Unit,
+    onRunSetupWizardAgain: () -> Unit = {},
     onLogout: () -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -178,6 +206,7 @@ fun SettingsScreen(
     var showVaultSheet by remember { mutableStateOf(false) }
     var showAppLockSheet by remember { mutableStateOf(false) }
     var showFreeUpSpaceSheet by remember { mutableStateOf(false) }
+    var showDiagnosticsSheet by remember { mutableStateOf(false) }
     var showLegacyFreeUpConfirm by remember { mutableStateOf(false) }
     var pendingDeleteBatch by remember { mutableStateOf<List<ReclaimableLocalItem>>(emptyList()) }
 
@@ -450,6 +479,22 @@ fun SettingsScreen(
                 HorizontalDivider(color = c.border)
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Grid columns", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                    PiksSegmentedBar(
+                        options = listOf(
+                            GridDensity.LARGE to "2",
+                            GridDensity.COMFORTABLE to "3",
+                            GridDensity.COMPACT to "4",
+                            GridDensity.CONDENSED to "5",
+                        ),
+                        selected = gridDensity,
+                        onSelect = onSetGridDensity,
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Grid layout", style = MaterialTheme.typography.labelMedium, color = c.muted)
                     PiksSegmentedBar(
                         options = listOf(
@@ -474,6 +519,21 @@ fun SettingsScreen(
                         ),
                         selected = gridSpacing,
                         onSelect = onSetGridSpacing,
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Places map theme", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                    PiksSegmentedBar(
+                        options = listOf(
+                            ThemeMode.SYSTEM to "System",
+                            ThemeMode.LIGHT to "Light",
+                            ThemeMode.DARK to "Dark",
+                        ),
+                        selected = mapTheme,
+                        onSelect = onSetMapTheme,
                         equalWidth = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -658,18 +718,11 @@ fun SettingsScreen(
             )
         }
 
-        // 5. SESSION
-        SettingsSectionGroup(title = "SESSION") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                SettingsIconBadge(icon = Icons.Outlined.Dns, tint = c.accent, containerColor = c.accentSoft)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Server", style = MaterialTheme.typography.titleSmall, color = c.ink)
+        // 5. SESSION & TOOLS
+        SettingsSectionGroup(title = "SESSION & TOOLS") {
+            ListItem(
+                headlineContent = { Text("Server", style = MaterialTheme.typography.titleSmall, color = c.ink) },
+                supportingContent = {
                     Text(
                         text = serverUrl,
                         style = MaterialTheme.typography.bodySmall,
@@ -677,29 +730,54 @@ fun SettingsScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
+                },
+                leadingContent = {
+                    SettingsIconBadge(icon = Icons.Outlined.Dns, tint = c.accent, containerColor = c.accentSoft)
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+
+            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+            SettingsNavRow(
+                title = "Run Setup Wizard Again",
+                subtitle = "Revisit Vault, Auto-Backup & App Lock setup",
+                leading = {
+                    SettingsIconBadge(icon = Icons.Outlined.AutoFixHigh, tint = c.accent, containerColor = c.accentSoft)
+                },
+                onClick = onRunSetupWizardAgain,
+            )
+
+            if (diagnostics != null) {
+                HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+                SettingsNavRow(
+                    title = "Diagnostics",
+                    subtitle = "Inspect runtime ring-buffer logs & export",
+                    leading = {
+                        SettingsIconBadge(icon = Icons.Outlined.BugReport, tint = c.accent, containerColor = c.accentSoft)
+                    },
+                    onClick = { showDiagnosticsSheet = true },
+                )
             }
 
             HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showSignOutConfirm = true }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                SettingsIconBadge(
-                    icon = Icons.AutoMirrored.Outlined.Logout,
-                    tint = c.danger,
-                    containerColor = c.dangerSoft,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Sign Out", style = MaterialTheme.typography.titleSmall, color = c.danger)
+            ListItem(
+                modifier = Modifier.clickable { showSignOutConfirm = true },
+                headlineContent = { Text("Sign Out", style = MaterialTheme.typography.titleSmall, color = c.danger) },
+                supportingContent = {
                     Text("Clear session & local Vault keys", style = MaterialTheme.typography.bodySmall, color = c.muted)
-                }
-            }
+                },
+                leadingContent = {
+                    SettingsIconBadge(
+                        icon = Icons.AutoMirrored.Outlined.Logout,
+                        tint = c.danger,
+                        containerColor = c.dangerSoft,
+                    )
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
         }
 
         // Subtle version footer
@@ -715,6 +793,134 @@ fun SettingsScreen(
     }
 
     // --- Focused Sub-Sheets & Dialogs ---
+
+    if (showDiagnosticsSheet && diagnostics != null) {
+        var entries by remember { mutableStateOf(diagnostics.snapshot()) }
+        val timeFmt = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
+        ModalBottomSheet(
+            onDismissRequest = { showDiagnosticsSheet = false },
+            containerColor = c.surface,
+            contentColor = c.ink,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text("Diagnostics", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                        Text(
+                            text = "Piks v${BuildConfig.VERSION_NAME} · ${entries.size} events",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.muted,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        IconButton(onClick = { entries = diagnostics.snapshot() }) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = "Refresh logs", tint = c.muted)
+                        }
+                        IconButton(
+                            onClick = {
+                                val text = diagnostics.exportText()
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Piks Diagnostics", text))
+                                Toast.makeText(context, "Diagnostics copied", Toast.LENGTH_SHORT).show()
+                            },
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy logs", tint = c.accent)
+                        }
+                        IconButton(
+                            onClick = {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "Piks Android Diagnostics v${BuildConfig.VERSION_NAME}")
+                                    putExtra(Intent.EXTRA_TEXT, diagnostics.exportText())
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Share diagnostics"))
+                            },
+                        ) {
+                            Icon(Icons.Outlined.Share, contentDescription = "Share logs", tint = c.accent)
+                        }
+                        IconButton(
+                            onClick = {
+                                diagnostics.clear()
+                                entries = emptyList()
+                            },
+                        ) {
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Clear logs", tint = c.danger)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = c.border)
+
+                if (entries.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "No diagnostic events recorded yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.subtle,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(entries, key = { it.id }) { entry ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.surfaceSubtle)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = entry.category,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.accent,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = timeFmt.format(Date(entry.timestampMs)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = c.subtle,
+                                    )
+                                }
+                                Text(
+                                    text = entry.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = c.ink,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
 
     if (showCacheSheet) {
         val maxBytes = maxCacheSizeMb.toLong() * 1024L * 1024L
@@ -1394,16 +1600,9 @@ private fun SettingsNavRow(
     onClick: () -> Unit,
 ) {
     val c = PiksThemeColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        leading()
-        Column(modifier = Modifier.weight(1f)) {
+    ListItem(
+        modifier = Modifier.clickable(onClick = onClick),
+        headlineContent = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1411,6 +1610,8 @@ private fun SettingsNavRow(
                 Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink)
                 badge?.let { (label, fg, bg) -> SettingsStatusBadge(label, fg, bg) }
             }
+        },
+        supportingContent = {
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
@@ -1418,14 +1619,18 @@ private fun SettingsNavRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-            contentDescription = null,
-            tint = c.subtle,
-            modifier = Modifier.size(18.dp),
-        )
-    }
+        },
+        leadingContent = leading,
+        trailingContent = {
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = null,
+                tint = c.subtle,
+                modifier = Modifier.size(18.dp),
+            )
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
 }
 
 @Composable

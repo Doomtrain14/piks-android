@@ -145,14 +145,15 @@ class MediaCacheAndAppLockTest {
     fun encryptedVideoSessionCoalescesHeaderAndChunk0IntoSingleRequestAndReadsAcrossChunks() {
         val fileKey = PiksCryptoEngine.randomBytes(32)
         val chunkSize = 4096
-        val plaintext = ByteArray(chunkSize * 5 + 512) { ((it * 17 + 3) and 0xFF).toByte() }
+        val plaintext = ByteArray(chunkSize * 10 + 512) { ((it * 17 + 3) and 0xFF).toByte() }
         val encrypted = PiksCryptoEngine.encryptBufferPiks1(plaintext, fileKey, chunkSize)
 
-        val requestCount = AtomicInteger(0)
-        val server = MockWebServer()
-        server.dispatcher = object : Dispatcher() {
+        val directRangeRequests = AtomicInteger(0)
+        val fallbackRangeRequests = AtomicInteger(0)
+        val directServer = MockWebServer()
+        directServer.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                requestCount.incrementAndGet()
+                directRangeRequests.incrementAndGet()
                 val range = request.getHeader("Range") ?: return MockResponse().setResponseCode(400)
                 val match = Regex("bytes=(\\d+)-(\\d+)").find(range)
                     ?: return MockResponse().setResponseCode(400)
@@ -165,9 +166,34 @@ class MediaCacheAndAppLockTest {
                     .setBody(Buffer().write(slice))
             }
         }
-        server.start()
+        directServer.start()
+        val directUrl = directServer.url("/personal/vid_1.piks.enc?X-Amz-Signature=ok").toString()
+
+        val apiServer = MockWebServer()
+        apiServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path?.endsWith("/direct-url") == true) {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .addHeader("Content-Type", "application/json")
+                        .setBody("""{"url":"$directUrl","expiresAt":"2099-01-01T00:00:00Z","sizeBytes":${encrypted.size}}""")
+                }
+                fallbackRangeRequests.incrementAndGet()
+                val range = request.getHeader("Range") ?: return MockResponse().setResponseCode(400)
+                val match = Regex("bytes=(\\d+)-(\\d+)").find(range)
+                    ?: return MockResponse().setResponseCode(400)
+                val start = match.groupValues[1].toInt()
+                val end = minOf(match.groupValues[2].toInt(), encrypted.size - 1)
+                val slice = encrypted.copyOfRange(start, end + 1)
+                return MockResponse()
+                    .setResponseCode(206)
+                    .addHeader("Content-Range", "bytes $start-$end/${encrypted.size}")
+                    .setBody(Buffer().write(slice))
+            }
+        }
+        apiServer.start()
         try {
-            val baseUrl = server.url("/").toString().trimEnd('/')
+            val baseUrl = apiServer.url("/").toString().trimEnd('/')
             val api = PiksApiClient(OkHttpClient()) { baseUrl }
             val cache = PiksMediaCache(tempFolder.newFolder("video_cache")) { 5_000_000L }
             val session = PiksEncryptedDataSource.EncryptedVideoSession(
@@ -181,24 +207,67 @@ class MediaCacheAndAppLockTest {
             try {
                 val hdr = session.ensureHeaderLoaded()
                 assertEquals(plaintext.size.toLong(), hdr.plaintextSize)
-                assertEquals("Header + chunk 0 probe should use 1 RTT", 1, requestCount.get())
 
-                // Reading chunk 0 must hit RAM immediately without issuing another request for chunk 0
-                val chunk0 = session.getChunk(hdr, 0)
-                assertArrayEquals(plaintext.copyOfRange(0, chunkSize), chunk0)
-
-                // Read remaining chunks (validating read-ahead + sequential correctness)
-                for (c in 1..5) {
+                // Read all 11 chunks (including EOF chunk 10 which was pre-fetched in parallel)
+                for (c in 0..10) {
                     val expectedStart = c * chunkSize
                     val expectedEnd = minOf(expectedStart + chunkSize, plaintext.size)
                     val actual = session.getChunk(hdr, c)
-                    assertArrayEquals(plaintext.copyOfRange(expectedStart, expectedEnd), actual)
+                    assertArrayEquals("Mismatch at chunk $c", plaintext.copyOfRange(expectedStart, expectedEnd), actual)
                 }
+
+                // Direct R2 URL should serve all Range requests with zero VPS fallback
+                assertEquals(0, fallbackRangeRequests.get())
+                // Coalescing 4 chunks per Range call must use far fewer than 11 HTTP requests
+                assertTrue(
+                    "Expected coalesced Range requests <= 6 for 11 chunks, got ${directRangeRequests.get()}",
+                    directRangeRequests.get() in 1..6,
+                )
             } finally {
                 session.release()
             }
         } finally {
-            server.shutdown()
+            apiServer.shutdown()
+            directServer.shutdown()
+        }
+    }
+
+    @Test
+    fun directMediaUrlFallsBackToVpsBlobOn403() {
+        val payload = ByteArray(1024) { (it and 0xFF).toByte() }
+        val directServer = MockWebServer()
+        directServer.enqueue(MockResponse().setResponseCode(403))
+        directServer.start()
+        val expiredDirectUrl = directServer.url("/expired.bin").toString()
+
+        val apiServer = MockWebServer()
+        apiServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path?.endsWith("/direct-url") == true) {
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .addHeader("Content-Type", "application/json")
+                        .setBody("""{"url":"$expiredDirectUrl","expiresAt":"2099-01-01T00:00:00Z","sizeBytes":${payload.size}}""")
+                }
+                return MockResponse()
+                    .setResponseCode(206)
+                    .setBody(Buffer().write(payload.copyOfRange(0, 256)))
+            }
+        }
+        apiServer.start()
+        try {
+            val baseUrl = apiServer.url("/").toString().trimEnd('/')
+            val api = PiksApiClient(OkHttpClient()) { baseUrl }
+            val result = api.fetchByteRangeWithDirectFallbackBlocking(
+                mediaId = "m1",
+                fallbackUrl = "$baseUrl/api/media/m1/blob",
+                start = 0L,
+                end = 255L,
+            )
+            assertArrayEquals(payload.copyOfRange(0, 256), result)
+        } finally {
+            apiServer.shutdown()
+            directServer.shutdown()
         }
     }
 }

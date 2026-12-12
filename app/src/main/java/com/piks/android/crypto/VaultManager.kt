@@ -1,5 +1,6 @@
 package com.piks.android.crypto
 
+import android.os.SystemClock
 import android.util.LruCache
 import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.api.EncryptedMediaMetadata
@@ -65,6 +66,13 @@ class VaultManager(
     private var autoLockMinutes: Int = 30
     private var autoLockJob: Job? = null
 
+    /** Sleep-aware monotonic deadline (`SystemClock.elapsedRealtime()`) so Doze/deep sleep counts toward Vault auto-lock. */
+    @Volatile
+    private var autoLockDeadlineElapsedMs: Long? = null
+
+    @Volatile
+    private var hasKnownVault: Boolean = false
+
     private val metadataCache = ConcurrentHashMap<String, EncryptedMediaMetadata>()
     private val fileKeyCache = ConcurrentHashMap<String, ByteArray>()
     private val albumShareKeyCache = ConcurrentHashMap<String, ByteArray>()
@@ -94,6 +102,16 @@ class VaultManager(
         return persistedMk to derivedDedup
     }
 
+    fun applyOfflineFallback(hasVault: Boolean, autoLockMins: Int) {
+        this.autoLockMinutes = autoLockMins
+        this.hasKnownVault = hasVault || (masterKey != null)
+        _status.value = when {
+            masterKey != null -> VaultStatus.UNLOCKED
+            hasVault -> VaultStatus.LOCKED
+            else -> VaultStatus.NOT_SETUP
+        }
+    }
+
     suspend fun refreshFromServer(autoLockMins: Int) {
         this.autoLockMinutes = autoLockMins
         _status.value = VaultStatus.LOADING
@@ -101,11 +119,13 @@ class VaultManager(
             val fetched = api.getVaultKeyBundle()
             _bundle.value = fetched
             if (fetched == null) {
+                hasKnownVault = false
                 clearRamKeys()
                 disableBackgroundKeyPersistence()
                 disableAppLockVaultLink()
                 _status.value = VaultStatus.NOT_SETUP
             } else {
+                hasKnownVault = true
                 // If user opted into Keystore persistence and RAM is empty (e.g. cold app start),
                 // we can optionally stay locked for foreground UI or unlock immediately.
                 // Matching web security: keep UI locked until passphrase unless already unlocked in RAM.
@@ -117,7 +137,11 @@ class VaultManager(
                 }
             }
         } catch (_: Exception) {
-            _status.value = if (masterKey != null) VaultStatus.UNLOCKED else VaultStatus.LOCKED
+            _status.value = when {
+                masterKey != null -> VaultStatus.UNLOCKED
+                _bundle.value != null || hasKnownVault -> VaultStatus.LOCKED
+                else -> VaultStatus.NOT_SETUP
+            }
         }
     }
 
@@ -252,12 +276,37 @@ class VaultManager(
     }
 
     fun lockVault() {
+        val hadVault = hasKnownVault || masterKey != null
         clearRamKeys()
         onClearVaultDiskCache()
-        _status.value = if (_bundle.value != null) VaultStatus.LOCKED else VaultStatus.NOT_SETUP
+        _status.value = if (_bundle.value != null || hadVault) VaultStatus.LOCKED else VaultStatus.NOT_SETUP
+    }
+
+    /**
+     * Checks whether the Vault auto-lock deadline elapsed while the device was asleep / in Doze.
+     * Locks immediately if expired, or reschedules the coroutine timer for the exact remaining time.
+     * Returns true if the Vault was locked by this check.
+     */
+    fun checkAutoLockExpiration(): Boolean {
+        if (masterKey == null || autoLockMinutes <= 0) return false
+        val elapsedDl = autoLockDeadlineElapsedMs
+        val wallDl = _autoLockDeadlineEpochMs.value
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val nowWall = System.currentTimeMillis()
+        val expired = (elapsedDl != null && nowElapsed >= elapsedDl) ||
+            (wallDl != null && nowWall >= wallDl)
+        if (expired) {
+            lockVault()
+            return true
+        }
+        if (elapsedDl != null) {
+            armAutoLockJob(elapsedDl, wallDl ?: (nowWall + (elapsedDl - nowElapsed)))
+        }
+        return false
     }
 
     fun resetOnLogout() {
+        hasKnownVault = false
         clearRamKeys()
         onClearVaultDiskCache()
         disableBackgroundKeyPersistence()
@@ -430,6 +479,43 @@ class VaultManager(
         }
     }
 
+    /**
+     * Batch-decrypts uncached encrypted metadata on Dispatchers.Default and triggers
+     * at most ONE metaVersion StateFlow notification for the entire batch.
+     */
+    suspend fun warmDecryptedMetadata(items: List<MediaItem>): Int {
+        if (items.isEmpty()) return 0
+        val pending = items.filter {
+            it.isEncrypted &&
+                metadataCache[it.id] == null &&
+                it.encryptedMetadataB64 != null &&
+                it.metadataIvB64 != null
+        }
+        if (pending.isEmpty()) return 0
+        return withContext(Dispatchers.Default) {
+            var decryptedCount = 0
+            for (item in pending) {
+                if (metadataCache[item.id] != null) continue
+                val encMeta = item.encryptedMetadataB64 ?: continue
+                val metaIv = item.metadataIvB64 ?: continue
+                val fek = unwrapItemFileKey(item) ?: continue
+                try {
+                    val meta = PiksCryptoEngine.decryptMetadata(fek, encMeta, metaIv)
+                    metadataCache[item.id] = meta
+                    decryptedCount += 1
+                } catch (_: Exception) {
+                    // skip corrupt or inaccessible item
+                } finally {
+                    fek.fill(0)
+                }
+            }
+            if (decryptedCount > 0) {
+                _metaVersion.value += 1
+            }
+            decryptedCount
+        }
+    }
+
     fun getCachedDecryptedThumb(mediaId: String): ByteArray? = decryptedThumbCache.get(mediaId)
 
     fun putCachedDecryptedThumb(mediaId: String, bytes: ByteArray) {
@@ -445,6 +531,7 @@ class VaultManager(
     private fun clearRamKeys() {
         autoLockJob?.cancel()
         autoLockJob = null
+        autoLockDeadlineElapsedMs = null
         _autoLockDeadlineEpochMs.value = null
         masterKey?.fill(0)
         masterKey = null
@@ -464,13 +551,26 @@ class VaultManager(
     private fun scheduleAutoLock() {
         autoLockJob?.cancel()
         if (autoLockMinutes <= 0) {
+            autoLockDeadlineElapsedMs = null
             _autoLockDeadlineEpochMs.value = null
             return
         }
         val durationMs = autoLockMinutes * 60_000L
-        _autoLockDeadlineEpochMs.value = System.currentTimeMillis() + durationMs
+        val elapsedDeadline = SystemClock.elapsedRealtime() + durationMs
+        val wallDeadline = System.currentTimeMillis() + durationMs
+        armAutoLockJob(elapsedDeadline, wallDeadline)
+    }
+
+    private fun armAutoLockJob(elapsedDeadlineMs: Long, wallDeadlineMs: Long) {
+        autoLockJob?.cancel()
+        autoLockDeadlineElapsedMs = elapsedDeadlineMs
+        _autoLockDeadlineEpochMs.value = wallDeadlineMs
         autoLockJob = scope.launch {
-            delay(durationMs)
+            while (true) {
+                val remaining = elapsedDeadlineMs - SystemClock.elapsedRealtime()
+                if (remaining <= 0L) break
+                delay(remaining)
+            }
             lockVault()
         }
     }

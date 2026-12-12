@@ -2,24 +2,17 @@ package com.piks.android.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -29,10 +22,16 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,25 +40,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.piks.android.ui.theme.PiksThemeColors
 
 /** Unified compact height shared across text fields, buttons, segmented bars, and adjacent controls. */
@@ -135,6 +126,7 @@ fun PiksSurfaceCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun <T> PiksSegmentedBar(
     options: List<Pair<T, String>>,
@@ -145,54 +137,34 @@ fun <T> PiksSegmentedBar(
     equalWidth: Boolean = false,
 ) {
     val c = PiksThemeColors.current
-    Row(
-        modifier = modifier
-            .height(PiksControlHeight)
-            .clip(RoundedCornerShape(6.dp))
-            .background(c.surfaceSubtle)
-            .border(1.dp, c.border, RoundedCornerShape(6.dp))
-            .padding(3.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    SingleChoiceSegmentedButtonRow(
+        modifier = modifier.height(PiksControlHeight),
     ) {
-        options.forEach { (value, label) ->
+        options.forEachIndexed { index, (value, label) ->
             val active = value == selected
             val isSuccessAccent = active && accentSelectedFor != null && value == accentSelectedFor
-            val bg = when {
-                isSuccessAccent -> c.successSoft
-                active -> c.surfaceRaised
-                else -> Color.Transparent
-            }
-            val fg = when {
-                isSuccessAccent -> c.success
-                active -> c.ink
-                else -> c.muted
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .then(if (equalWidth) Modifier.weight(1f) else Modifier)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(bg)
-                    .then(
-                        if (active) {
-                            Modifier.border(
-                                1.dp,
-                                if (isSuccessAccent) c.success.copy(alpha = 0.3f) else c.border,
-                                RoundedCornerShape(4.dp),
-                            )
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .clickable { onSelect(value) }
-                    .padding(horizontal = if (equalWidth) 4.dp else 10.dp),
-                contentAlignment = Alignment.Center,
+            SegmentedButton(
+                selected = active,
+                onClick = { onSelect(value) },
+                shape = SegmentedButtonDefaults.itemShape(
+                    index = index,
+                    count = options.size,
+                    baseShape = RoundedCornerShape(8.dp),
+                ),
+                icon = {},
+                colors = SegmentedButtonDefaults.colors(
+                    activeContainerColor = if (isSuccessAccent) c.successSoft else c.accentSoft,
+                    activeContentColor = if (isSuccessAccent) c.success else c.accentInk,
+                    activeBorderColor = if (isSuccessAccent) c.success.copy(alpha = 0.4f) else c.accent.copy(alpha = 0.45f),
+                    inactiveContainerColor = c.surfaceSubtle,
+                    inactiveContentColor = c.muted,
+                    inactiveBorderColor = c.border,
+                ),
             ) {
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    color = fg,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -217,113 +189,42 @@ fun PiksTextField(
 ) {
     val c = PiksThemeColors.current
     var showPassword by remember { mutableStateOf(false) }
-    var focused by remember { mutableStateOf(false) }
-
     val maskedPassword = isPassword && !showPassword
-    val borderColor = if (focused) c.accent else c.border
-    val borderWidth = if (focused) 1.5.dp else 1.dp
-    val containerColor = if (focused) c.surface else c.surfaceSubtle.copy(alpha = 0.7f)
 
-    val textStyle = when {
-        maskedPassword && value.isNotEmpty() -> MaterialTheme.typography.bodyMedium.copy(
-            color = c.ink,
-            fontFamily = FontFamily.SansSerif,
-            fontSize = 15.sp,
-            lineHeight = 18.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 3.5.sp,
-            textAlign = TextAlign.Center,
-        )
-        isPassword -> MaterialTheme.typography.bodyMedium.copy(
-            color = c.ink,
-            textAlign = TextAlign.Center,
-        )
-        else -> MaterialTheme.typography.bodyMedium.copy(
-            color = c.ink,
-            textAlign = TextAlign.Start,
-        )
-    }
-
-    Column(modifier = modifier) {
-        if (label.isNotEmpty()) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = c.muted,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(bottom = 5.dp),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(
-                    if (singleLine) {
-                        Modifier.height(PiksControlHeight)
-                    } else {
-                        Modifier.heightIn(min = 84.dp)
-                    },
-                )
-                .alpha(if (enabled) 1f else 0.55f)
-                .clip(RoundedCornerShape(6.dp))
-                .background(containerColor)
-                .border(borderWidth, borderColor, RoundedCornerShape(6.dp)),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (singleLine) Modifier.fillMaxHeight() else Modifier)
-                    .padding(
-                        start = if (isPassword) 40.dp else 12.dp,
-                        end = if (isPassword) 40.dp else 12.dp,
-                        top = if (singleLine) 0.dp else 10.dp,
-                        bottom = if (singleLine) 0.dp else 10.dp,
-                    ),
-                contentAlignment = when {
-                    isPassword -> Alignment.Center
-                    singleLine -> Alignment.CenterStart
-                    else -> Alignment.TopStart
-                },
-            ) {
-                if (value.isEmpty() && placeholder.isNotEmpty()) {
-                    Text(
-                        text = placeholder,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.subtle,
-                        textAlign = if (isPassword) TextAlign.Center else TextAlign.Start,
-                        maxLines = if (singleLine) 1 else Int.MAX_VALUE,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { focused = it.isFocused },
-                    enabled = enabled,
-                    singleLine = singleLine,
-                    textStyle = textStyle,
-                    cursorBrush = SolidColor(c.accent),
-                    keyboardOptions = keyboardOptions,
-                    keyboardActions = keyboardActions,
-                    visualTransformation = if (maskedPassword) {
-                        PiksPasswordTransformation
-                    } else {
-                        VisualTransformation.None
-                    },
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.fillMaxWidth(),
+        enabled = enabled,
+        singleLine = singleLine,
+        minLines = if (singleLine) 1 else 3,
+        label = if (label.isNotEmpty()) {
+            { Text(label, style = MaterialTheme.typography.labelMedium) }
+        } else {
+            null
+        },
+        placeholder = if (placeholder.isNotEmpty()) {
+            {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = if (singleLine) 1 else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-
-            if (isPassword) {
+        } else {
+            null
+        },
+        supportingText = if (!supportingText.isNullOrBlank()) {
+            { Text(supportingText, style = MaterialTheme.typography.bodySmall, color = c.subtle) }
+        } else {
+            null
+        },
+        trailingIcon = if (isPassword) {
+            {
                 IconButton(
                     onClick = { showPassword = !showPassword },
                     enabled = enabled,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 3.dp)
-                        .size(34.dp),
                 ) {
                     Icon(
                         imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
@@ -333,16 +234,30 @@ fun PiksTextField(
                     )
                 }
             }
-        }
-        if (!supportingText.isNullOrBlank()) {
-            Text(
-                text = supportingText,
-                style = MaterialTheme.typography.bodySmall,
-                color = c.subtle,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-    }
+        } else {
+            null
+        },
+        visualTransformation = if (maskedPassword) {
+            PiksPasswordTransformation
+        } else {
+            VisualTransformation.None
+        },
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        shape = RoundedCornerShape(10.dp),
+        textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = c.accent,
+            unfocusedBorderColor = c.borderStrong,
+            focusedContainerColor = c.surface,
+            unfocusedContainerColor = c.surfaceSubtle.copy(alpha = 0.65f),
+            focusedLabelColor = c.accent,
+            unfocusedLabelColor = c.muted,
+            focusedPlaceholderColor = c.subtle,
+            unfocusedPlaceholderColor = c.subtle,
+            cursorColor = c.accent,
+        ),
+    )
 }
 
 @Composable

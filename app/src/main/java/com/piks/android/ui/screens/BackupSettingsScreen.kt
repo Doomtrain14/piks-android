@@ -3,7 +3,6 @@ package com.piks.android.ui.screens
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -29,21 +28,34 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Compress
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.PhotoAlbum
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,15 +72,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.db.BackupFolderEntity
 import com.piks.android.data.prefs.BackupSettings
 import com.piks.android.data.prefs.StorageSaverTarget
 import com.piks.android.data.prefs.UploadQuality
+import com.piks.android.data.upload.BackupConditionEvaluator
+import com.piks.android.data.upload.BackupDiagnosticBanner
+import com.piks.android.data.upload.BackupDiagnosticSeverity
 import com.piks.android.data.upload.DeviceMediaFolder
+import com.piks.android.data.upload.MediaPermissionLevel
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSecondaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
@@ -78,14 +94,17 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BackupSettingsScreen(
     settings: BackupSettings,
+    albums: List<AlbumSummary> = emptyList(),
     savedFolders: List<BackupFolderEntity>,
     deviceFolders: List<DeviceMediaFolder>,
     loadingFolders: Boolean,
     backedUpCount: Int,
     pendingUploadCount: Int,
+    diagnosticBanner: BackupDiagnosticBanner? = null,
     vaultStatus: VaultStatus,
     backgroundKeyPersisted: Boolean,
     imageLoader: ImageLoader,
@@ -115,20 +134,13 @@ fun BackupSettingsScreen(
         }.toTypedArray()
     }
 
-    fun checkMediaGranted(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        }
-    }
-
-    var hasMediaPermission by remember { mutableStateOf(checkMediaGranted()) }
+    var permissionLevel by remember { mutableStateOf(BackupConditionEvaluator.getMediaPermissionLevel(context)) }
+    val hasMediaPermission = permissionLevel != MediaPermissionLevel.DENIED
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
-        hasMediaPermission = checkMediaGranted()
-        if (hasMediaPermission) onRefreshFolders()
+        permissionLevel = BackupConditionEvaluator.getMediaPermissionLevel(context)
+        if (permissionLevel != MediaPermissionLevel.DENIED) onRefreshFolders()
     }
 
     LaunchedEffect(hasMediaPermission) {
@@ -171,8 +183,9 @@ fun BackupSettingsScreen(
             }
         }
 
-        // Permissions card if missing
-        if (!hasMediaPermission) {
+        // Permissions card if missing or Android 14+ partial selection only
+        if (permissionLevel != MediaPermissionLevel.FULL) {
+            val isPartial = permissionLevel == MediaPermissionLevel.PARTIAL
             PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -180,15 +193,23 @@ fun BackupSettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(Icons.Outlined.Security, contentDescription = null, tint = c.warning)
-                        Text("Media Access Required", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                        Text(
+                            text = if (isPartial) "Full Photo Access Needed" else "Media Access Required",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = c.ink,
+                        )
                     }
                     Text(
-                        text = "Grant photo, video, and notification permissions so Piks can monitor your Camera folder and show background upload progress.",
+                        text = if (isPartial) {
+                            "Only selected photos are shared with Piks. Choose 'Allow all' so newly taken photos and videos can back up automatically."
+                        } else {
+                            "Grant photo, video, and notification permissions so Piks can monitor your Camera folder and show background upload progress."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = c.muted,
                     )
                     PiksPrimaryButton(
-                        text = "Grant Permissions",
+                        text = if (isPartial) "Allow All Photos & Videos" else "Grant Permissions",
                         onClick = { permissionLauncher.launch(requiredPermissions) },
                     )
                 }
@@ -243,6 +264,41 @@ fun BackupSettingsScreen(
                             onUpdateSettings { it.copy(autoBackupEnabled = enabled) }
                         },
                     )
+                }
+
+                // Live Backup Status Diagnostic Banner
+                diagnosticBanner?.let { banner ->
+                    val (tint, bg, icon) = when (banner.severity) {
+                        BackupDiagnosticSeverity.HEALTHY -> Triple(c.success, c.successSoft, Icons.Outlined.CheckCircle)
+                        BackupDiagnosticSeverity.ACTIVE -> Triple(c.accent, c.accentSoft, Icons.Outlined.CloudUpload)
+                        BackupDiagnosticSeverity.WARNING -> Triple(c.warning, c.warningSoft, Icons.Outlined.Schedule)
+                        BackupDiagnosticSeverity.ERROR -> Triple(c.danger, c.dangerSoft, Icons.Outlined.ErrorOutline)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(bg)
+                            .border(1.dp, tint.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = banner.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = tint,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = banner.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.muted,
+                            )
+                        }
+                    }
                 }
 
                 // Stats strip
@@ -396,12 +452,79 @@ fun BackupSettingsScreen(
                 )
                 HorizontalDivider(color = c.border)
                 SettingToggleRow(
+                    icon = Icons.Outlined.BatteryAlert,
+                    title = "Pause on low battery (<15%)",
+                    subtitle = "Skip automatic backup while battery is critically low",
+                    checked = settings.batteryNotLow,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(batteryNotLow = v) } },
+                )
+                HorizontalDivider(color = c.border)
+                SettingToggleRow(
                     icon = Icons.Outlined.CloudUpload,
                     title = "Include videos",
                     subtitle = "Automatically back up recorded videos in selected folders",
                     checked = settings.includeVideos,
                     onCheckedChange = { v -> onUpdateSettings { it.copy(includeVideos = v) } },
                 )
+                if (albums.isNotEmpty()) {
+                    HorizontalDivider(color = c.border)
+                    var targetAlbumExpanded by remember { mutableStateOf(false) }
+                    val selectedAlbumLabel = albums.firstOrNull { it.id == settings.targetAlbumId }?.let { alb ->
+                        if (alb.isSharedWithMe) "${alb.name} (Shared)" else alb.name
+                    } ?: "None (Library only)"
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Outlined.PhotoAlbum, contentDescription = null, tint = c.muted, modifier = Modifier.size(18.dp))
+                            Text("Target album", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                        }
+                        ExposedDropdownMenuBox(
+                            expanded = targetAlbumExpanded,
+                            onExpandedChange = { targetAlbumExpanded = it },
+                        ) {
+                            OutlinedTextField(
+                                value = selectedAlbumLabel,
+                                onValueChange = {},
+                                readOnly = true,
+                                singleLine = true,
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = targetAlbumExpanded) },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = c.accent,
+                                    unfocusedBorderColor = c.borderStrong,
+                                    focusedContainerColor = c.surface,
+                                    unfocusedContainerColor = c.surfaceSubtle.copy(alpha = 0.65f),
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                            )
+                            ExposedDropdownMenu(
+                                expanded = targetAlbumExpanded,
+                                onDismissRequest = { targetAlbumExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("None (Library only)") },
+                                    onClick = {
+                                        onUpdateSettings { it.copy(targetAlbumId = "") }
+                                        targetAlbumExpanded = false
+                                    },
+                                )
+                                albums.forEach { album ->
+                                    DropdownMenuItem(
+                                        text = { Text(if (album.isSharedWithMe) "${album.name} (Shared)" else album.name) },
+                                        onClick = {
+                                            onUpdateSettings { it.copy(targetAlbumId = album.id) }
+                                            targetAlbumExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 HorizontalDivider(color = c.border)
                 SettingToggleRow(
                     icon = Icons.Outlined.Shield,
@@ -587,6 +710,19 @@ fun BackupSettingsScreen(
                             context.startActivity(details)
                         }
                         isUnrestricted = powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
+                    },
+                )
+
+                HorizontalDivider(color = c.border)
+
+                SettingToggleRow(
+                    icon = Icons.Outlined.Bolt,
+                    title = "Always-On Instant Monitor",
+                    subtitle = "Keeps a silent notification active so new photos upload immediately even on aggressive battery-saving phones (Xiaomi, Samsung, OnePlus).",
+                    checked = settings.alwaysOnMonitor,
+                    enabled = settings.autoBackupEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdateSettings { it.copy(alwaysOnMonitor = enabled) }
                     },
                 )
             }

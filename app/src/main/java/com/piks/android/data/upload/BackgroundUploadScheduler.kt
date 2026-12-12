@@ -12,6 +12,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.piks.android.data.db.PiksDatabase
@@ -23,6 +24,8 @@ import com.piks.android.data.prefs.SettingsStore
 import com.piks.android.data.prefs.StorageSaverTarget
 import com.piks.android.data.prefs.UploadQuality
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -117,49 +120,85 @@ class BackgroundUploadScheduler(
         tasks.size
     }
 
+    fun observeUploadWorkerDiagnostic(): Flow<UploadWorkerDiagnostic> =
+        workManager.getWorkInfosForUniqueWorkFlow(WORK_UPLOAD_QUEUE).map { infos ->
+            val running = infos.firstOrNull { it.state == WorkInfo.State.RUNNING }
+            if (running != null) {
+                return@map UploadWorkerDiagnostic(
+                    state = UploadWorkerState.RUNNING,
+                    runAttemptCount = running.runAttemptCount,
+                )
+            }
+            val enqueued = infos.firstOrNull { it.state == WorkInfo.State.ENQUEUED }
+            if (enqueued != null) {
+                return@map UploadWorkerDiagnostic(
+                    state = UploadWorkerState.ENQUEUED,
+                    runAttemptCount = enqueued.runAttemptCount,
+                )
+            }
+            val blocked = infos.firstOrNull { it.state == WorkInfo.State.BLOCKED }
+            if (blocked != null) {
+                return@map UploadWorkerDiagnostic(
+                    state = UploadWorkerState.BLOCKED,
+                    runAttemptCount = blocked.runAttemptCount,
+                )
+            }
+            UploadWorkerDiagnostic(state = UploadWorkerState.IDLE, runAttemptCount = 0)
+        }
+
     suspend fun enqueueUploadWorker(
         respectBackupConstraints: Boolean,
+        forceImmediate: Boolean = !respectBackupConstraints,
         policy: ExistingWorkPolicy = ExistingWorkPolicy.APPEND_OR_REPLACE,
     ) {
         val settings = settingsStore.getBackupSettings()
-        val constraints = if (respectBackupConstraints) {
-            Constraints.Builder()
-                .setRequiredNetworkType(
-                    if (settings.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED,
-                )
-                .setRequiresCharging(settings.chargingOnly)
-                .setRequiresBatteryNotLow(settings.batteryNotLow)
-                .build()
-        } else {
-            Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
-        }
+        val conditionsMetNow = !respectBackupConstraints ||
+            BackupConditionEvaluator.evaluate(context, settings) == BackupConditionBlocker.NONE
 
-        val builder = OneTimeWorkRequestBuilder<UploadQueueWorker>()
-            .setConstraints(constraints)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-
-        if (!respectBackupConstraints) {
-            builder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-        }
+        val request = buildUploadWorkRequest(
+            settings = settings,
+            respectBackupConstraints = respectBackupConstraints,
+            forceImmediate = forceImmediate,
+            conditionsMetNow = conditionsMetNow,
+        )
 
         workManager.enqueueUniqueWork(
             WORK_UPLOAD_QUEUE,
             policy,
-            builder.build(),
+            request,
         )
         scheduleQueueWatchdog()
     }
 
     /**
      * Safe recovery call for Application start, BootReceiver, and AutoBackupScanWorker:
-     * keeps any currently active upload worker running while starting one if killed/missing.
+     * keeps an actively RUNNING upload worker untouched, while replacing any stale/backed-off
+     * ENQUEUED or BLOCKED worker so pending uploads wake immediately when conditions are met.
      */
-    suspend fun ensureUploadWorkerRunning(respectBackupConstraints: Boolean) {
+    suspend fun wakeUploadWorkerIfIdle(
+        respectBackupConstraints: Boolean,
+        forceImmediate: Boolean = !respectBackupConstraints,
+    ) {
+        val isRunning = withContext(Dispatchers.IO) {
+            try {
+                workManager.getWorkInfosForUniqueWork(WORK_UPLOAD_QUEUE).get()
+                    .any { it.state == WorkInfo.State.RUNNING }
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        if (isRunning) return
         enqueueUploadWorker(
             respectBackupConstraints = respectBackupConstraints,
-            policy = ExistingWorkPolicy.KEEP,
+            forceImmediate = forceImmediate,
+            policy = ExistingWorkPolicy.REPLACE,
+        )
+    }
+
+    suspend fun ensureUploadWorkerRunning(respectBackupConstraints: Boolean) {
+        wakeUploadWorkerIfIdle(
+            respectBackupConstraints = respectBackupConstraints,
+            forceImmediate = !respectBackupConstraints,
         )
     }
 
@@ -182,18 +221,19 @@ class BackgroundUploadScheduler(
         )
     }
 
-    suspend fun syncAutoBackupSchedules(settings: BackupSettings) {
+    suspend fun syncAutoBackupSchedules(
+        settings: BackupSettings,
+        resetContentObserver: Boolean = false,
+    ) {
         if (!settings.autoBackupEnabled) {
             workManager.cancelUniqueWork(WORK_AUTO_SCAN_PERIODIC)
             workManager.cancelUniqueWork(WORK_AUTO_SCAN_CONTENT_TRIGGER)
             return
         }
 
-        // 1. Periodic fallback sweep every 15 minutes
+        // 1. Periodic full reconciliation sweep every 15 minutes (VPN-safe CONNECTED network)
         val periodicConstraints = Constraints.Builder()
-            .setRequiredNetworkType(
-                if (settings.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED,
-            )
+            .setRequiredNetworkType(NetworkType.CONNECTED)
             .setRequiresCharging(settings.chargingOnly)
             .setRequiresBatteryNotLow(settings.batteryNotLow)
             .build()
@@ -211,29 +251,52 @@ class BackgroundUploadScheduler(
             periodicReq,
         )
 
-        // 2. Real-time MediaStore ContentUriTrigger so new camera shots upload promptly
-        scheduleContentUriObserver(settings)
+        // 2. Real-time MediaStore ContentUriTrigger (use KEEP on routine syncs so JobScheduler's change window isn't wiped)
+        scheduleContentUriObserver(settings, replace = resetContentObserver)
     }
 
-    fun scheduleContentUriObserver(settings: BackupSettings) {
+    fun scheduleContentUriObserver(
+        settings: BackupSettings,
+        replace: Boolean = false,
+    ) {
         if (!settings.autoBackupEnabled) return
         val builder = Constraints.Builder()
             .addContentUriTrigger(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true)
-            .setTriggerContentUpdateDelay(5, TimeUnit.SECONDS)
-            .setTriggerContentMaxDelay(60, TimeUnit.SECONDS)
+            .setTriggerContentUpdateDelay(3, TimeUnit.SECONDS)
+            .setTriggerContentMaxDelay(30, TimeUnit.SECONDS)
         if (settings.includeVideos) {
             builder.addContentUriTrigger(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
         }
 
         val triggerReq = OneTimeWorkRequestBuilder<AutoBackupScanWorker>()
             .setConstraints(builder.build())
-            .setInputData(workDataOf(AutoBackupScanWorker.KEY_FROM_CONTENT_TRIGGER to true))
+            .setInputData(
+                workDataOf(
+                    AutoBackupScanWorker.KEY_FROM_CONTENT_TRIGGER to true,
+                    AutoBackupScanWorker.KEY_INCREMENTAL_SCAN to true,
+                ),
+            )
             .build()
 
         workManager.enqueueUniqueWork(
             WORK_AUTO_SCAN_CONTENT_TRIGGER,
-            ExistingWorkPolicy.REPLACE,
+            if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
             triggerReq,
+        )
+    }
+
+    /**
+     * Fast expedited incremental scan used by LiveMediaObserver, app foregrounding, and Wi-Fi reconnect.
+     */
+    fun triggerIncrementalBackupScan() {
+        val req = OneTimeWorkRequestBuilder<AutoBackupScanWorker>()
+            .setInputData(workDataOf(AutoBackupScanWorker.KEY_INCREMENTAL_SCAN to true))
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .build()
+        workManager.enqueueUniqueWork(
+            WORK_AUTO_SCAN_INCREMENTAL,
+            ExistingWorkPolicy.REPLACE,
+            req,
         )
     }
 
@@ -336,6 +399,42 @@ class BackgroundUploadScheduler(
         private const val WORK_UPLOAD_WATCHDOG = "piks_upload_queue_watchdog"
         private const val WORK_AUTO_SCAN_PERIODIC = "piks_auto_backup_periodic"
         private const val WORK_AUTO_SCAN_CONTENT_TRIGGER = "piks_auto_backup_content_trigger"
+        private const val WORK_AUTO_SCAN_INCREMENTAL = "piks_auto_backup_incremental"
         private const val WORK_AUTO_SCAN_NOW = "piks_auto_backup_now"
+
+        /**
+         * Builds a WorkManager upload request respecting WorkManager's strict rule that expedited jobs
+         * ONLY allow network/storage constraints (never requiresCharging or requiresBatteryNotLow).
+         * UploadQueueWorker enforces Wi-Fi, charging, and batteryNotLow for AUTO_BACKUP tasks internally.
+         */
+        fun buildUploadWorkRequest(
+            settings: BackupSettings,
+            respectBackupConstraints: Boolean,
+            forceImmediate: Boolean,
+            conditionsMetNow: Boolean,
+        ): androidx.work.OneTimeWorkRequest {
+            val shouldExpedite = forceImmediate || conditionsMetNow
+            val constraints = if (shouldExpedite || !respectBackupConstraints) {
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+            } else {
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .setRequiresCharging(settings.chargingOnly)
+                    .setRequiresBatteryNotLow(settings.batteryNotLow)
+                    .build()
+            }
+
+            val builder = OneTimeWorkRequestBuilder<UploadQueueWorker>()
+                .setConstraints(constraints)
+                .setInputData(workDataOf(UploadQueueWorker.KEY_FORCE_IMMEDIATE to forceImmediate))
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+
+            if (shouldExpedite) {
+                builder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            }
+            return builder.build()
+        }
     }
 }

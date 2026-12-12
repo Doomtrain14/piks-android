@@ -47,7 +47,7 @@ class UploadPipeline(
     private val mediaUploadMetaDao = db.mediaUploadMetaDao()
     private val mediaCompressor = MediaCompressor(context)
     // Bound memory/hardware codec pressure while multiple uploads run in parallel
-    private val photoCompressionSemaphore = Semaphore(2)
+    private val photoCompressionSemaphore = Semaphore(1)
     private val videoCompressionSemaphore = Semaphore(1)
 
     suspend fun execute(

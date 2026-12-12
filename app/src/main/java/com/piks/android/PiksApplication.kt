@@ -16,16 +16,32 @@ class PiksApplication : Application() {
 
         // Warm cached server URL, re-arm auto-backup schedules, and resume any interrupted background uploads
         container.appScope.launch {
-            val url = container.settingsStore.getServerUrl()
-            container.updateCachedServerUrl(url)
-            if (container.cookieJar.hasSessionCookie()) {
-                val backupSettings = container.settingsStore.backupSettingsFlow.first()
-                if (backupSettings.autoBackupEnabled) {
-                    container.uploadScheduler.syncAutoBackupSchedules(backupSettings)
+            try {
+                val url = container.settingsStore.getServerUrl()
+                container.updateCachedServerUrl(url)
+                if (container.cookieJar.hasSessionCookie()) {
+                    val backupSettings = container.settingsStore.backupSettingsFlow.first()
+                    container.syncLiveBackupMonitors(
+                        autoBackupEnabled = backupSettings.autoBackupEnabled,
+                        includeVideos = backupSettings.includeVideos,
+                        alwaysOnMonitor = backupSettings.alwaysOnMonitor,
+                        allowStartForegroundService = false,
+                    )
+                    if (backupSettings.autoBackupEnabled) {
+                        container.uploadScheduler.syncAutoBackupSchedules(
+                            settings = backupSettings,
+                            resetContentObserver = false,
+                        )
+                    }
+                    if (container.database.uploadQueueDao().getRunnableTasks().isNotEmpty()) {
+                        container.uploadScheduler.wakeUploadWorkerIfIdle(
+                            respectBackupConstraints = true,
+                            forceImmediate = false,
+                        )
+                    }
                 }
-                if (container.database.uploadQueueDao().getRunnableTasks().isNotEmpty()) {
-                    container.uploadScheduler.ensureUploadWorkerRunning(respectBackupConstraints = false)
-                }
+            } catch (_: Throwable) {
+                // Never allow background scheduler initialization to crash app startup
             }
         }
     }

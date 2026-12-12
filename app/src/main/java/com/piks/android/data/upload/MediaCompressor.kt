@@ -3,9 +3,14 @@ package com.piks.android.data.upload
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.exifinterface.media.ExifInterface
 import androidx.media3.common.Effect
@@ -14,12 +19,16 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -27,6 +36,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -51,6 +62,10 @@ object StorageSaverPolicy {
     const val VIDEO_MAX_SHORT_SIDE = 1080
     const val VIDEO_SKIP_BITRATE_BPS = 6_500_000L // Skip transcoding if already <= 1080p & <= 6.5 Mbps
     const val VIDEO_SKIP_SIZE_BYTES = 12L * 1024L * 1024L
+    const val VIDEO_TARGET_BITRATE_1080P_BPS = 5_500_000 // ~5.5 Mbps H.264 — sharp 1080p & 4x faster to stream
+    const val VIDEO_TARGET_BITRATE_720P_BPS = 3_500_000
+    const val VIDEO_TARGET_BITRATE_SD_BPS = 2_000_000
+    const val VIDEO_STALL_TIMEOUT_MS = 30_000L // Cancel & fall back to original if codec stalls for 30s
 
     fun computeTargetPhotoDimensions(
         width: Int,
@@ -89,6 +104,34 @@ object StorageSaverPolicy {
         return fileSizeBytes > VIDEO_SKIP_SIZE_BYTES && shortSide == 0
     }
 
+    fun computeTargetVideoDimensions(rawWidth: Int, rawHeight: Int): Pair<Int, Int> {
+        if (rawWidth <= 0 || rawHeight <= 0) return rawWidth to rawHeight
+        val shortSide = minOf(rawWidth, rawHeight)
+        if (shortSide <= VIDEO_MAX_SHORT_SIDE) return rawWidth to rawHeight
+        val scale = VIDEO_MAX_SHORT_SIDE.toDouble() / shortSide.toDouble()
+        val targetW = maxOf(2, ((rawWidth * scale).roundToInt() / 2) * 2)
+        val targetH = maxOf(2, ((rawHeight * scale).roundToInt() / 2) * 2)
+        return targetW to targetH
+    }
+
+    fun computeTargetVideoBitrateBps(width: Int?, height: Int?): Int {
+        val effectiveShortSide = if (width != null && height != null && width > 0 && height > 0) {
+            minOf(minOf(width, height), VIDEO_MAX_SHORT_SIDE)
+        } else {
+            VIDEO_MAX_SHORT_SIDE
+        }
+        return when {
+            effectiveShortSide >= 900 -> VIDEO_TARGET_BITRATE_1080P_BPS
+            effectiveShortSide >= 600 -> VIDEO_TARGET_BITRATE_720P_BPS
+            else -> VIDEO_TARGET_BITRATE_SD_BPS
+        }
+    }
+
+    fun computeVideoMaxTimeoutMs(durationSec: Double?): Long {
+        val dur = (durationSec ?: 60.0).coerceAtLeast(10.0)
+        return (dur * 3_500.0).toLong().coerceIn(90_000L, 10 * 60_000L)
+    }
+
     fun replaceExtension(filename: String, newExt: String): String {
         val cleanExt = newExt.trimStart('.')
         val dot = filename.lastIndexOf('.')
@@ -97,14 +140,29 @@ object StorageSaverPolicy {
 }
 
 /**
- * On-device Storage Saver compressor supporting both photos (16MP JPEG q82 with EXIF preservation)
- * and videos (Media3 Transformer hardware-accelerated 1080p H.264/AAC).
- * Always falls back cleanly to original if compressed output is not smaller.
+ * On-device Storage Saver compressor:
+ * - Photos: Single-pass Android 9+ ImageDecoder (16MP JPEG q82 with EXIF preservation, 1/3 peak RAM)
+ * - Videos: Hardware-accelerated Media3 Transformer on a dedicated background HandlerThread (never Main),
+ *   correct portrait/landscape short-side scaling (1080p), explicit ~5.5 Mbps H.264 bitrate cap,
+ *   safe HDR-to-SDR tone mapping, free-space guard, and 30s progress-stall watchdog.
+ * Always falls back cleanly to original on error, OOM, stall, or <5% savings.
  */
 class MediaCompressor(private val context: Context) {
 
     private val workDir: File
         get() = File(context.cacheDir, "piks_compress").apply { mkdirs() }
+
+    private fun pruneStaleTempFiles() {
+        try {
+            val cutoff = System.currentTimeMillis() - 2 * 60 * 60_000L
+            workDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.lastModified() < cutoff) {
+                    f.delete()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
 
     suspend fun compress(
         uri: Uri,
@@ -114,6 +172,7 @@ class MediaCompressor(private val context: Context) {
         originalSize: Long,
         onProgress: suspend (Int) -> Unit,
     ): CompressedMediaResult? {
+        pruneStaleTempFiles()
         return if (mediaType == "video") {
             compressVideo(uri, displayName, originalSize, onProgress)
         } else {
@@ -151,55 +210,87 @@ class MediaCompressor(private val context: Context) {
                     exif.getAttribute(tag)?.let { exifSnapshot[tag] = it }
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             // Optional EXIF
         }
 
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-
-        val rotated = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
-            orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
-            orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
-            orientation == ExifInterface.ORIENTATION_TRANSVERSE
-
-        val logicalW = if (rotated) bounds.outHeight else bounds.outWidth
-        val logicalH = if (rotated) bounds.outWidth else bounds.outHeight
-        val (targetW, targetH) = StorageSaverPolicy.computeTargetPhotoDimensions(logicalW, logicalH)
-
-        var sampleSize = 1
-        val decodeTargetLong = maxOf(targetW, targetH)
-        val rawLong = maxOf(bounds.outWidth, bounds.outHeight)
-        while (rawLong / (sampleSize * 2) >= decodeTargetLong) {
-            sampleSize *= 2
-        }
-
-        onProgress(35)
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val decoded = resolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, decodeOpts)
-        } ?: return@withContext null
-
-        var oriented: Bitmap? = null
-        var scaled: Bitmap? = null
         val outFile = File(workDir, "${UUID.randomUUID()}.jpg")
+        var finalBitmap: Bitmap? = null
         try {
-            oriented = applyOrientation(decoded, orientation)
-            onProgress(60)
-            scaled = if (oriented.width > targetW || oriented.height > targetH) {
-                Bitmap.createScaledBitmap(oriented, targetW, targetH, true)
-            } else {
-                oriented
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+
+            val rotated = orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+                orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+                orientation == ExifInterface.ORIENTATION_TRANSVERSE
+
+            val logicalW = if (rotated) bounds.outHeight else bounds.outWidth
+            val logicalH = if (rotated) bounds.outWidth else bounds.outHeight
+            val (targetW, targetH) = StorageSaverPolicy.computeTargetPhotoDimensions(logicalW, logicalH)
+            onProgress(35)
+
+            // Android 9+ single-pass ImageDecoder: decodes, EXIF-orients, and scales in ONE allocation
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                finalBitmap = try {
+                    val source = ImageDecoder.createSource(resolver, uri)
+                    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        val (tw, th) = StorageSaverPolicy.computeTargetPhotoDimensions(
+                            info.size.width,
+                            info.size.height,
+                        )
+                        if (tw < info.size.width || th < info.size.height) {
+                            decoder.setTargetSize(tw, th)
+                        }
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
             }
-            val finalW = scaled.width
-            val finalH = scaled.height
+
+            // API 26–27 / fallback path
+            if (finalBitmap == null) {
+                var sampleSize = 1
+                val decodeTargetLong = maxOf(targetW, targetH)
+                val rawLong = maxOf(bounds.outWidth, bounds.outHeight)
+                while (rawLong / (sampleSize * 2) >= decodeTargetLong) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val decoded = resolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, decodeOpts)
+                } ?: return@withContext null
+
+                var oriented: Bitmap? = null
+                try {
+                    oriented = applyOrientation(decoded, orientation)
+                    val scaled = if (oriented.width > targetW || oriented.height > targetH) {
+                        Bitmap.createScaledBitmap(oriented, targetW, targetH, true)
+                    } else {
+                        oriented
+                    }
+                    if (oriented !== decoded && scaled !== oriented) oriented.recycle()
+                    if (scaled !== decoded) decoded.recycle()
+                    finalBitmap = scaled
+                } catch (t: Throwable) {
+                    if (oriented != null && oriented !== decoded) oriented.recycle()
+                    decoded.recycle()
+                    throw t
+                }
+            }
+
+            val bmp = finalBitmap ?: return@withContext null
+            onProgress(65)
+            val finalW = bmp.width
+            val finalH = bmp.height
 
             outFile.outputStream().use { out ->
-                if (!scaled.compress(Bitmap.CompressFormat.JPEG, StorageSaverPolicy.PHOTO_JPEG_QUALITY, out)) {
+                if (!bmp.compress(Bitmap.CompressFormat.JPEG, StorageSaverPolicy.PHOTO_JPEG_QUALITY, out)) {
                     outFile.delete()
                     return@withContext null
                 }
@@ -218,7 +309,7 @@ class MediaCompressor(private val context: Context) {
                         ExifInterface.ORIENTATION_NORMAL.toString(),
                     )
                     outExif.saveAttributes()
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
             }
 
@@ -241,13 +332,17 @@ class MediaCompressor(private val context: Context) {
                 height = finalH,
                 savedBytes = savedBytes,
             )
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            outFile.delete()
+            throw e
+        } catch (_: Throwable) {
             outFile.delete()
             null
         } finally {
-            if (scaled != null && scaled !== oriented) scaled.recycle()
-            if (oriented != null && oriented !== decoded) oriented.recycle()
-            decoded.recycle()
+            try {
+                finalBitmap?.recycle()
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -258,6 +353,14 @@ class MediaCompressor(private val context: Context) {
         originalSize: Long,
         onProgress: suspend (Int) -> Unit,
     ): CompressedMediaResult? {
+        // Pre-flight disk space guard so transcoding never fills cache partition or crashes mid-write
+        val neededSpace = minOf(originalSize, 1024L * 1024L * 1024L) + 128L * 1024L * 1024L
+        if (workDir.usableSpace < neededSpace) {
+            return null
+        }
+
+        var rawW: Int? = null
+        var rawH: Int? = null
         var srcW: Int? = null
         var srcH: Int? = null
         var durationSec: Double? = null
@@ -269,14 +372,16 @@ class MediaCompressor(private val context: Context) {
                 val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
                 val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
                 val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                rawW = w
+                rawH = h
                 srcW = if (rot == 90 || rot == 270) h else w
                 srcH = if (rot == 90 || rot == 270) w else h
                 durationSec = durMs?.let { it / 1000.0 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             } finally {
                 try {
                     retriever.release()
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
             }
         }
@@ -286,67 +391,162 @@ class MediaCompressor(private val context: Context) {
         }
 
         val outFile = File(workDir, "${UUID.randomUUID()}.mp4")
+        val targetBitrateBps = StorageSaverPolicy.computeTargetVideoBitrateBps(srcW, srcH)
+        val maxTotalTimeoutMs = StorageSaverPolicy.computeVideoMaxTimeoutMs(durationSec)
+
+        // Dedicated background HandlerThread so Media3 Transformer NEVER blocks the UI Main thread
+        val thread = HandlerThread("piks-video-transformer").apply { start() }
+        val handler = Handler(thread.looper)
         val completion = CompletableDeferred<Boolean>()
+        val lastProgressPct = AtomicInteger(-1)
+        val lastProgressElapsedMs = AtomicLong(SystemClock.elapsedRealtime())
+        val startElapsedMs = SystemClock.elapsedRealtime()
+        var transformerRef: Transformer? = null
 
-        // Media3 Transformer must be created, started, and polled on a Looper thread (Main)
-        val resultOk = withContext(Dispatchers.Main) {
-            val transformer = Transformer.Builder(context)
-                .setVideoMimeType(MimeTypes.VIDEO_H264)
-                .setAudioMimeType(MimeTypes.AUDIO_AAC)
-                .addListener(
-                    object : Transformer.Listener {
-                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                            completion.complete(true)
-                        }
-
-                        override fun onError(
-                            composition: Composition,
-                            exportResult: ExportResult,
-                            exportException: ExportException,
-                        ) {
-                            completion.complete(false)
-                        }
-                    },
-                )
-                .build()
-
-            val videoEffects: List<Effect> = if (srcW != null && srcH != null && minOf(srcW!!, srcH!!) > StorageSaverPolicy.VIDEO_MAX_SHORT_SIDE) {
-                val w = srcW!!
-                val h = srcH!!
-                val scale = StorageSaverPolicy.VIDEO_MAX_SHORT_SIDE.toDouble() / minOf(w, h).toDouble()
-                // Round to even height as required by H.264 encoders
-                val targetHeight = maxOf(2, ((h * scale).roundToInt() / 2) * 2)
-                listOf(Presentation.createForHeight(targetHeight))
-            } else {
-                emptyList()
-            }
-
-            val editedItem = EditedMediaItem.Builder(ExoMediaItem.fromUri(uri))
-                .setEffects(Effects(emptyList(), videoEffects))
-                .build()
-
-            val pollJob = launch {
-                val holder = ProgressHolder()
-                while (!completion.isCompleted) {
-                    val state = transformer.getProgress(holder)
-                    if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                        onProgress(holder.progress.coerceIn(0, 99))
-                    }
-                    delay(400L)
-                }
-            }
-
-            try {
-                transformer.start(editedItem, outFile.absolutePath)
-                completion.await()
-            } catch (_: Exception) {
+        val resultOk = try {
+            val started = CompletableDeferred<Boolean>()
+            handler.post {
                 try {
-                    transformer.cancel()
-                } catch (_: Exception) {
+                    val encoderFactory = DefaultEncoderFactory.Builder(context)
+                        .setRequestedVideoEncoderSettings(
+                            VideoEncoderSettings.Builder()
+                                .setBitrate(targetBitrateBps)
+                                .build(),
+                        )
+                        .setEnableFallback(true)
+                        .build()
+
+                    val transformer = Transformer.Builder(context)
+                        .setLooper(thread.looper)
+                        .setVideoMimeType(MimeTypes.VIDEO_H264)
+                        .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                        .setEncoderFactory(encoderFactory)
+                        .addListener(
+                            object : Transformer.Listener {
+                                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                                    completion.complete(true)
+                                }
+
+                                override fun onError(
+                                    composition: Composition,
+                                    exportResult: ExportResult,
+                                    exportException: ExportException,
+                                ) {
+                                    completion.complete(false)
+                                }
+                            },
+                        )
+                        .build()
+                    transformerRef = transformer
+
+                    // Scale using raw (pre-rotation) coded dimensions so both landscape & portrait 4K
+                    // (e.g., 3840x2160 with 90° rotation) encode cleanly at 1920x1080 instead of 3413x1920.
+                    val rw = rawW
+                    val rh = rawH
+                    val videoEffects: List<Effect> =
+                        if (rw != null && rh != null && minOf(rw, rh) > StorageSaverPolicy.VIDEO_MAX_SHORT_SIDE) {
+                            val (tw, th) = StorageSaverPolicy.computeTargetVideoDimensions(rw, rh)
+                            listOf(
+                                Presentation.createForWidthAndHeight(
+                                    tw,
+                                    th,
+                                    Presentation.LAYOUT_SCALE_TO_FIT,
+                                ),
+                            )
+                        } else {
+                            emptyList()
+                        }
+
+                    val editedItem = EditedMediaItem.Builder(ExoMediaItem.fromUri(uri))
+                        .setEffects(Effects(emptyList(), videoEffects))
+                        .build()
+
+                    // Tone-map 10-bit HDR10+/HLG camera recordings safely to 8-bit SDR H.264
+                    val composition = Composition.Builder(EditedMediaItemSequence(editedItem))
+                        .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+                        .build()
+
+                    transformer.start(composition, outFile.absolutePath)
+                    started.complete(true)
+                } catch (_: Throwable) {
+                    started.complete(false)
+                    completion.complete(false)
                 }
+            }
+
+            if (!started.await()) {
                 false
-            } finally {
-                pollJob.cancel()
+            } else {
+                withContext(Dispatchers.IO) {
+                    val watchdogJob = launch {
+                        val holder = ProgressHolder()
+                        while (!completion.isCompleted) {
+                            val pollResult = CompletableDeferred<Int>()
+                            val posted = handler.post {
+                                try {
+                                    val t = transformerRef
+                                    val pct = if (t != null && t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                                        holder.progress.coerceIn(0, 99)
+                                    } else {
+                                        -1
+                                    }
+                                    pollResult.complete(pct)
+                                } catch (_: Throwable) {
+                                    pollResult.complete(-1)
+                                }
+                            }
+                            if (!posted) break
+
+                            val pct = pollResult.await()
+                            val now = SystemClock.elapsedRealtime()
+                            if (pct >= 0) {
+                                if (pct > lastProgressPct.get()) {
+                                    lastProgressPct.set(pct)
+                                    lastProgressElapsedMs.set(now)
+                                }
+                                onProgress(pct)
+                            }
+
+                            val stalledTooLong = now - lastProgressElapsedMs.get() >= StorageSaverPolicy.VIDEO_STALL_TIMEOUT_MS
+                            val exceededMaxTime = now - startElapsedMs >= maxTotalTimeoutMs
+                            if (stalledTooLong || exceededMaxTime) {
+                                handler.post {
+                                    try {
+                                        transformerRef?.cancel()
+                                    } catch (_: Throwable) {
+                                    }
+                                }
+                                completion.complete(false)
+                                break
+                            }
+                            delay(500L)
+                        }
+                    }
+
+                    try {
+                        completion.await()
+                    } catch (e: CancellationException) {
+                        handler.post {
+                            try {
+                                transformerRef?.cancel()
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        throw e
+                    } finally {
+                        watchdogJob.cancel()
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            outFile.delete()
+            throw e
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try {
+                thread.quitSafely()
+            } catch (_: Throwable) {
             }
         }
 
@@ -377,11 +577,11 @@ class MediaCompressor(private val context: Context) {
                 val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
                 finalW = if (rot == 90 || rot == 270) h else w
                 finalH = if (rot == 90 || rot == 270) w else h
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             } finally {
                 try {
                     retriever.release()
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
             }
         }

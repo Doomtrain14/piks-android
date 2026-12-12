@@ -26,12 +26,25 @@ class PiksBootReceiver : BroadcastReceiver() {
                 app.container.ensureServerUrlLoaded()
                 if (!app.container.cookieJar.hasSessionCookie()) return@launch
                 val backupSettings = app.container.settingsStore.backupSettingsFlow.first()
+                app.container.syncLiveBackupMonitors(
+                    autoBackupEnabled = backupSettings.autoBackupEnabled,
+                    includeVideos = backupSettings.includeVideos,
+                    alwaysOnMonitor = backupSettings.alwaysOnMonitor,
+                    allowStartForegroundService = false,
+                )
                 if (backupSettings.autoBackupEnabled) {
-                    app.container.uploadScheduler.syncAutoBackupSchedules(backupSettings)
+                    app.container.uploadScheduler.syncAutoBackupSchedules(
+                        settings = backupSettings,
+                        resetContentObserver = false,
+                    )
                 }
                 if (app.container.database.uploadQueueDao().getRunnableTasks().isNotEmpty()) {
-                    app.container.uploadScheduler.ensureUploadWorkerRunning(respectBackupConstraints = false)
+                    app.container.uploadScheduler.wakeUploadWorkerIfIdle(
+                        respectBackupConstraints = true,
+                        forceImmediate = false,
+                    )
                 }
+            } catch (_: Throwable) {
             } finally {
                 pendingResult.finish()
             }

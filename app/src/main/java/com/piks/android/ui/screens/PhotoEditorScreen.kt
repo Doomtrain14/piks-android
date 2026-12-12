@@ -154,13 +154,19 @@ fun PhotoEditorScreen(
                         val fileKey = container.vaultManager.unwrapItemFileKey(item)
                             ?: throw IllegalStateException("Unlock Vault to edit encrypted photo")
                         try {
-                            val enc = container.api.fetchBytesWithProgress(container.api.mediaBlobUrl(item.id)) { _, _ -> }
+                            val enc = container.api.fetchBytesWithProgressDirect(
+                                mediaId = item.id,
+                                fallbackUrl = container.api.mediaBlobUrl(item.id),
+                            ) { _, _ -> }
                             PiksCryptoEngine.decryptBufferPiks1(enc, fileKey)
                         } finally {
                             fileKey.fill(0)
                         }
                     } else {
-                        container.api.fetchBytesWithProgress(container.api.mediaBlobUrl(item.id)) { _, _ -> }
+                        container.api.fetchBytesWithProgressDirect(
+                            mediaId = item.id,
+                            fallbackUrl = container.api.mediaBlobUrl(item.id),
+                        ) { _, _ -> }
                     }
                     container.mediaCache.put(cacheKey, fetched, vault = item.isEncrypted)
                     fetched

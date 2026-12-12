@@ -53,12 +53,23 @@ class DeviceMediaScanner(private val context: Context) {
     fun scanEnabledFolders(
         enabledBucketIds: Set<String>,
         includeVideos: Boolean,
+        minDateAddedSec: Long? = null,
     ): List<DeviceMediaEntry> {
         if (enabledBucketIds.isEmpty()) return emptyList()
         val results = mutableListOf<DeviceMediaEntry>()
-        results += queryEntries(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "photo", enabledBucketIds)
+        results += queryEntries(
+            contentUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            mediaType = "photo",
+            enabledBucketIds = enabledBucketIds,
+            minDateAddedSec = minDateAddedSec,
+        )
         if (includeVideos) {
-            results += queryEntries(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video", enabledBucketIds)
+            results += queryEntries(
+                contentUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                mediaType = "video",
+                enabledBucketIds = enabledBucketIds,
+                minDateAddedSec = minDateAddedSec,
+            )
         }
         return results.sortedByDescending { it.dateModifiedSec }
     }
@@ -126,6 +137,7 @@ class DeviceMediaScanner(private val context: Context) {
         contentUri: Uri,
         mediaType: String,
         enabledBucketIds: Set<String>,
+        minDateAddedSec: Long? = null,
     ): List<DeviceMediaEntry> {
         val projection = arrayOf(
             MediaStore.MediaColumns._ID,
@@ -136,8 +148,21 @@ class DeviceMediaScanner(private val context: Context) {
             MediaStore.MediaColumns.BUCKET_ID,
         )
         val placeholders = enabledBucketIds.joinToString(",") { "?" }
-        val selection = "${MediaStore.MediaColumns.BUCKET_ID} IN ($placeholders) AND ${MediaStore.MediaColumns.SIZE} > 0"
-        val args = enabledBucketIds.toTypedArray()
+        val pendingClause = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            " AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+        } else {
+            ""
+        }
+        val baseSelection = "${MediaStore.MediaColumns.BUCKET_ID} IN ($placeholders) AND ${MediaStore.MediaColumns.SIZE} > 0$pendingClause"
+        val argsList = enabledBucketIds.toMutableList()
+        val selection = if (minDateAddedSec != null && minDateAddedSec > 0L) {
+            argsList.add(minDateAddedSec.toString())
+            argsList.add(minDateAddedSec.toString())
+            "$baseSelection AND (${MediaStore.MediaColumns.DATE_ADDED} >= ? OR ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?)"
+        } else {
+            baseSelection
+        }
+        val args = argsList.toTypedArray()
 
         val list = mutableListOf<DeviceMediaEntry>()
         try {

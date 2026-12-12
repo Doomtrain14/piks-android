@@ -15,9 +15,11 @@ import com.piks.android.MainActivity
 object UploadNotifications {
     const val CHANNEL_PROGRESS = "piks_upload_progress"
     const val CHANNEL_ALERTS = "piks_upload_alerts"
+    const val CHANNEL_MONITOR = "piks_backup_monitor"
     const val NOTIFICATION_ID_PROGRESS = 4201
     const val NOTIFICATION_ID_SUMMARY = 4202
     const val NOTIFICATION_ID_VAULT_LOCKED = 4203
+    const val NOTIFICATION_ID_MONITOR = 4204
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -39,8 +41,41 @@ object UploadNotifications {
             description = "Alerts for completed backups or encrypted uploads waiting for Vault unlock"
         }
 
+        val monitorChannel = NotificationChannel(
+            CHANNEL_MONITOR,
+            "Instant Backup Monitor",
+            NotificationManager.IMPORTANCE_MIN,
+        ).apply {
+            description = "Silent persistent monitor for instant photo & video backup detection"
+            setShowBadge(false)
+        }
+
         manager.createNotificationChannel(progressChannel)
         manager.createNotificationChannel(alertsChannel)
+        manager.createNotificationChannel(monitorChannel)
+    }
+
+    fun buildMonitorNotification(context: Context, subtitle: String): Notification {
+        ensureChannels(context)
+        val openIntent = PendingIntent.getActivity(
+            context,
+            3,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_upload_queue", true)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(context, CHANNEL_MONITOR)
+            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setContentTitle("Piks Instant Backup")
+            .setContentText(subtitle)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentIntent(openIntent)
+            .build()
     }
 
     fun buildForegroundInfo(

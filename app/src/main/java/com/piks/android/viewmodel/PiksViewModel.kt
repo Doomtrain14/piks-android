@@ -38,11 +38,14 @@ import com.piks.android.data.prefs.SettingsStore
 import com.piks.android.data.prefs.StorageSaverTarget
 import com.piks.android.data.prefs.ThemeMode
 import com.piks.android.data.prefs.UploadQuality
+import com.piks.android.data.upload.BackupConditionBlocker
+import com.piks.android.data.upload.BackupConditionEvaluator
 import com.piks.android.data.upload.DeviceMediaFolder
 import com.piks.android.data.upload.LocalCleanupProgress
 import com.piks.android.data.upload.LocalCleanupScanResult
 import com.piks.android.data.upload.LocalCleanupSummary
 import com.piks.android.data.upload.ReclaimableLocalItem
+import com.piks.android.data.upload.UploadWorkerDiagnostic
 import com.piks.android.media.MediaCacheStats
 import com.piks.android.media.MemoriesHelper
 import com.piks.android.media.PreparedShareFile
@@ -260,6 +263,14 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     val savedBackupFolders = container.database.backupFolderDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val uploadWorkerDiagnostic = container.uploadScheduler.observeUploadWorkerDiagnostic()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UploadWorkerDiagnostic())
+
+    private val _conditionRefreshTick = MutableStateFlow(0L)
+    val conditionRefreshTick: StateFlow<Long> = _conditionRefreshTick.asStateFlow()
+
+    private var lastForegroundAutoScanMs: Long = 0L
+
     private var mediaFetchJob: Job? = null
     private var emptyTrashPollJob: Job? = null
     private var searchRecordJob: Job? = null
@@ -302,8 +313,19 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 override fun onAvailable(network: Network) {
                     val wasOffline = !_state.value.isOnline || _state.value.serverUnreachable
                     _state.update { it.copy(isOnline = true, serverUnreachable = false) }
+                    _conditionRefreshTick.value += 1L
                     if (wasOffline && _state.value.user != null) {
                         refreshLibrary()
+                    }
+                    wakeBackgroundUploadsOnNetworkChange()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    _conditionRefreshTick.value += 1L
+                    if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    ) {
+                        wakeBackgroundUploadsOnNetworkChange()
                     }
                 }
 
@@ -312,6 +334,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         cm.getNetworkCapabilities(net)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
                     } ?: false
                     _state.update { it.copy(isOnline = stillOnline) }
+                    _conditionRefreshTick.value += 1L
                 }
             }
             networkCallback = cb
@@ -320,9 +343,58 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    private fun wakeBackgroundUploadsOnNetworkChange() {
+        viewModelScope.launch {
+            try {
+                if (_state.value.user == null || !container.cookieJar.hasSessionCookie()) return@launch
+                val bk = container.settingsStore.getBackupSettings()
+                val pending = container.database.uploadQueueDao().getRunnableTasks()
+                if (pending.isNotEmpty()) {
+                    val conditionsMet = BackupConditionEvaluator.evaluate(container.appContext, bk) == BackupConditionBlocker.NONE
+                    if (conditionsMet) {
+                        container.uploadScheduler.wakeUploadWorkerIfIdle(
+                            respectBackupConstraints = true,
+                            forceImmediate = false,
+                        )
+                    }
+                } else if (bk.autoBackupEnabled &&
+                    BackupConditionEvaluator.evaluate(container.appContext, bk) == BackupConditionBlocker.NONE
+                ) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastForegroundAutoScanMs > 30_000L) {
+                        lastForegroundAutoScanMs = now
+                        container.uploadScheduler.triggerIncrementalBackupScan()
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     fun retryConnection() {
         _state.update { it.copy(serverUnreachable = false) }
-        refreshLibrary()
+        viewModelScope.launch {
+            try {
+                val refreshed = container.api.me()
+                _state.update { it.copy(user = refreshed, serverConnected = true, serverUnreachable = false) }
+                container.settingsStore.saveCachedUserProfile(refreshed, container.api.baseUrl())
+                applyServerUserPrefs(refreshed)
+                if (container.vaultManager.bundle.value == null && refreshed.hasVault) {
+                    container.vaultManager.refreshFromServer(refreshed.autoLockMinutes)
+                }
+            } catch (e: ApiException) {
+                if (e.status == 401) {
+                    logout()
+                    return@launch
+                }
+                _state.update { it.copy(serverUnreachable = true) }
+                return@launch
+            } catch (_: Exception) {
+                _state.update { it.copy(serverUnreachable = true) }
+                return@launch
+            }
+            refreshLibrary()
+        }
     }
 
     private fun bootstrap() {
@@ -351,13 +423,49 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         onAuthenticatedInternal(user)
                         _state.update { it.copy(booting = false) }
                         return@launch
+                    } catch (e: ApiException) {
+                        if (e.status == 401) {
+                            container.cookieJar.clear()
+                            container.settingsStore.saveCachedUserProfile(null, savedUrl)
+                        } else {
+                            val cachedUser = container.settingsStore.getCachedUserProfile(savedUrl)
+                            if (cachedUser != null) {
+                                restoreOfflineSession(cachedUser)
+                                _state.update { it.copy(booting = false) }
+                                return@launch
+                            }
+                        }
                     } catch (_: Exception) {
-                        // Cookie expired or invalid
+                        // Cold-starting offline with an existing session cookie: keep the user signed in
+                        // with the cached profile and show the offline/unreachable banner instead of AuthScreen.
+                        val cachedUser = container.settingsStore.getCachedUserProfile(savedUrl)
+                        if (cachedUser != null) {
+                            restoreOfflineSession(cachedUser)
+                            _state.update { it.copy(booting = false) }
+                            return@launch
+                        }
                     }
                 }
             }
             _state.update { it.copy(booting = false) }
         }
+    }
+
+    private suspend fun restoreOfflineSession(cachedUser: UserProfile) {
+        _state.update {
+            it.copy(
+                user = cachedUser,
+                serverConnected = true,
+                serverUnreachable = true,
+                authError = null,
+                showInitialSetupWizard = false,
+            )
+        }
+        applyServerUserPrefs(cachedUser)
+        container.vaultManager.applyOfflineFallback(
+            hasVault = cachedUser.hasVault,
+            autoLockMins = cachedUser.autoLockMinutes,
+        )
     }
 
     fun showToast(message: String) {
@@ -534,6 +642,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             container.uploadScheduler.cancelActiveUploads()
         }
         container.settingsStore.setLastAccountKey(newAccountKey)
+        container.settingsStore.saveCachedUserProfile(user, container.api.baseUrl())
 
         val needsWizard = when (user.setupWizardCompleted) {
             false -> true
@@ -554,9 +663,20 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         loadMemories()
         checkEmptyTrashStatus()
         val bk = container.settingsStore.backupSettingsFlow.first()
+        container.syncLiveBackupMonitors(
+            autoBackupEnabled = bk.autoBackupEnabled,
+            includeVideos = bk.includeVideos,
+            alwaysOnMonitor = bk.alwaysOnMonitor,
+            allowStartForegroundService = true,
+        )
         if (bk.autoBackupEnabled) {
-            container.uploadScheduler.syncAutoBackupSchedules(bk)
+            container.uploadScheduler.syncAutoBackupSchedules(bk, resetContentObserver = false)
         }
+    }
+
+    fun reopenSetupWizard() {
+        container.diagnostics.log("Setup", "Re-opened setup wizard from Settings")
+        _state.update { it.copy(showInitialSetupWizard = true) }
     }
 
     fun skipInitialSetup() {
@@ -631,11 +751,22 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     }
                 }
                 val updatedBk = container.settingsStore.getBackupSettings()
-                container.uploadScheduler.syncAutoBackupSchedules(updatedBk)
+                container.syncLiveBackupMonitors(
+                    autoBackupEnabled = updatedBk.autoBackupEnabled,
+                    includeVideos = updatedBk.includeVideos,
+                    alwaysOnMonitor = updatedBk.alwaysOnMonitor,
+                    allowStartForegroundService = true,
+                )
+                container.uploadScheduler.syncAutoBackupSchedules(updatedBk, resetContentObserver = true)
                 container.uploadScheduler.triggerImmediateBackupScan()
             } else {
                 val updatedBk = container.settingsStore.getBackupSettings()
-                container.uploadScheduler.syncAutoBackupSchedules(updatedBk)
+                container.syncLiveBackupMonitors(
+                    autoBackupEnabled = false,
+                    includeVideos = updatedBk.includeVideos,
+                    alwaysOnMonitor = false,
+                )
+                container.uploadScheduler.syncAutoBackupSchedules(updatedBk, resetContentObserver = false)
             }
 
             // 3. App Lock, Biometrics & Vault unlock link
@@ -703,8 +834,14 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             } catch (_: Exception) {
             }
             container.cookieJar.clear()
+            container.settingsStore.saveCachedUserProfile(null, container.api.baseUrl())
             container.vaultManager.resetOnLogout()
             container.uploadScheduler.cancelActiveUploads()
+            container.syncLiveBackupMonitors(
+                autoBackupEnabled = false,
+                includeVideos = false,
+                alwaysOnMonitor = false,
+            )
             withContext(Dispatchers.IO) {
                 container.database.uploadQueueDao().clearAll()
                 container.mediaCache.clearAll()
@@ -729,6 +866,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             try {
                 val updated = container.api.me()
                 _state.update { it.copy(user = updated) }
+                container.settingsStore.saveCachedUserProfile(updated, container.api.baseUrl())
                 applyServerUserPrefs(updated)
             } catch (_: Exception) {
             }
@@ -1216,6 +1354,39 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 _isAppLocked.value = true
             }
         }
+        if (container.vaultManager.checkAutoLockExpiration()) {
+            refreshCacheStats()
+            showToast("Vault auto-locked")
+        }
+        _conditionRefreshTick.value += 1L
+
+        // Proactively scan for newly captured photos & wake any stalled uploads when opening/returning to Piks
+        viewModelScope.launch {
+            try {
+                if (_state.value.user == null || !container.cookieJar.hasSessionCookie()) return@launch
+                val bk = container.settingsStore.getBackupSettings()
+                container.syncLiveBackupMonitors(
+                    autoBackupEnabled = bk.autoBackupEnabled,
+                    includeVideos = bk.includeVideos,
+                    alwaysOnMonitor = bk.alwaysOnMonitor,
+                    allowStartForegroundService = true,
+                )
+                if (bk.autoBackupEnabled) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastForegroundAutoScanMs >= 15_000L) {
+                        lastForegroundAutoScanMs = now
+                        container.uploadScheduler.triggerIncrementalBackupScan()
+                    }
+                }
+                if (container.database.uploadQueueDao().getRunnableTasks().isNotEmpty()) {
+                    container.uploadScheduler.wakeUploadWorkerIfIdle(
+                        respectBackupConstraints = true,
+                        forceImmediate = false,
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     // --- Navigation & Filters ---
@@ -1397,9 +1568,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 if (container.vaultManager.isUnlocked()) {
                     val encItems = nonEmpty.flatMap { it.items }.filter { it.isEncrypted }
                     if (encItems.isNotEmpty()) {
-                        withContext(Dispatchers.Default) {
-                            encItems.forEach { container.vaultManager.getDecryptedMetadata(it) }
-                        }
+                        container.vaultManager.warmDecryptedMetadata(encItems)
                     }
                 }
             } catch (_: Exception) {
@@ -1419,9 +1588,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 if (container.vaultManager.isUnlocked()) {
                     val encItems = items.filter { it.isEncrypted }
                     if (encItems.isNotEmpty()) {
-                        withContext(Dispatchers.Default) {
-                            encItems.forEach { container.vaultManager.getDecryptedMetadata(it) }
-                        }
+                        container.vaultManager.warmDecryptedMetadata(encItems)
                     }
                 }
             } catch (_: Exception) {
@@ -1476,15 +1643,21 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     serverUnreachable = false,
                 )
             }
-            // If searching while vault is unlocked, prefetch encrypted metadata for search filtering
+            // Batch-warm encrypted metadata for client-side search filtering with a single UI update
             if (s.searchQuery.isNotBlank() && container.vaultManager.isUnlocked()) {
-                res.items.filter { it.isEncrypted }.forEach { item ->
-                    viewModelScope.launch { container.vaultManager.getDecryptedMetadata(item) }
+                val encItems = res.items.filter { it.isEncrypted }
+                if (encItems.isNotEmpty()) {
+                    viewModelScope.launch { container.vaultManager.warmDecryptedMetadata(encItems) }
                 }
             }
+            container.diagnostics.log(
+                "Media",
+                "Loaded ${res.items.size} items (section=${s.section.name}, total=${res.totalCount})",
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            container.diagnostics.log("Media", "Load error: ${e.message ?: e::class.simpleName}")
             val isUnreachable = (e is ApiException && e.status >= 500) || (e is IOException && e !is ApiException)
             _state.update {
                 it.copy(
@@ -1736,7 +1909,18 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     private fun replaceItem(updated: MediaItem) {
         _state.update { cur ->
-            cur.copy(items = cur.items.map { if (it.id == updated.id) updated else it })
+            cur.copy(
+                items = cur.items.map { if (it.id == updated.id) updated else it },
+                customLightboxItems = cur.customLightboxItems?.map { if (it.id == updated.id) updated else it },
+                placesItems = cur.placesItems.map { if (it.id == updated.id) updated else it },
+                memories = cur.memories.map { g ->
+                    if (g.items.any { it.id == updated.id }) {
+                        g.copy(items = g.items.map { if (it.id == updated.id) updated else it })
+                    } else {
+                        g
+                    }
+                },
+            )
         }
     }
 
@@ -2214,6 +2398,14 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     // --- Albums ---
+
+    fun refreshAlbums() {
+        viewModelScope.launch {
+            _state.update { it.copy(refreshing = true) }
+            loadAlbums()
+            _state.update { it.copy(refreshing = false) }
+        }
+    }
 
     suspend fun loadAlbums() {
         try {
@@ -2835,6 +3027,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         enabled = true,
                     ),
                 )
+                if (backupSettings.value.autoBackupEnabled) {
+                    container.uploadScheduler.triggerImmediateBackupScan()
+                }
             } else {
                 container.database.backupFolderDao().delete(folder.bucketId)
             }
@@ -2843,11 +3038,42 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     fun updateBackupSettings(transform: (BackupSettings) -> BackupSettings) {
         viewModelScope.launch {
-            container.settingsStore.updateBackupSettings(transform)
-            val updated = container.settingsStore.getBackupSettings()
-            container.uploadScheduler.syncAutoBackupSchedules(updated)
-            if (updated.autoBackupEnabled) {
-                container.uploadScheduler.triggerImmediateBackupScan()
+            try {
+                val previous = container.settingsStore.getBackupSettings()
+                container.settingsStore.updateBackupSettings(transform)
+                val updated = container.settingsStore.getBackupSettings()
+                _conditionRefreshTick.value += 1L
+
+                container.syncLiveBackupMonitors(
+                    autoBackupEnabled = updated.autoBackupEnabled,
+                    includeVideos = updated.includeVideos,
+                    alwaysOnMonitor = updated.alwaysOnMonitor,
+                    allowStartForegroundService = true,
+                )
+
+                val observerConfigChanged = previous.autoBackupEnabled != updated.autoBackupEnabled ||
+                    previous.includeVideos != updated.includeVideos
+                container.uploadScheduler.syncAutoBackupSchedules(
+                    settings = updated,
+                    resetContentObserver = observerConfigChanged,
+                )
+
+                if (updated.autoBackupEnabled) {
+                    val conditionsRelaxed = (previous.wifiOnly && !updated.wifiOnly) ||
+                        (previous.chargingOnly && !updated.chargingOnly) ||
+                        (!previous.autoBackupEnabled && updated.autoBackupEnabled)
+                    if (conditionsRelaxed) {
+                        container.uploadScheduler.wakeUploadWorkerIfIdle(
+                            respectBackupConstraints = true,
+                            forceImmediate = false,
+                        )
+                    }
+                    if (!previous.autoBackupEnabled || previous.includeVideos != updated.includeVideos) {
+                        container.uploadScheduler.triggerImmediateBackupScan()
+                    }
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update backup settings")
             }
         }
     }

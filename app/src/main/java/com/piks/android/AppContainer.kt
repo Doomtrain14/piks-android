@@ -7,12 +7,15 @@ import coil3.ImageLoader
 import com.piks.android.crypto.AndroidKeyStoreHelper
 import com.piks.android.crypto.AppLockManager
 import com.piks.android.crypto.VaultManager
+import com.piks.android.data.DiagnosticLogger
 import com.piks.android.data.api.PiksApiClient
 import com.piks.android.data.api.SessionCookieJar
 import com.piks.android.data.db.PiksDatabase
 import com.piks.android.data.prefs.SettingsStore
+import com.piks.android.data.upload.AlwaysOnBackupService
 import com.piks.android.data.upload.BackgroundUploadScheduler
 import com.piks.android.data.upload.DeviceMediaScanner
+import com.piks.android.data.upload.LiveMediaObserver
 import com.piks.android.data.upload.LocalSpaceCleaner
 import com.piks.android.data.upload.UploadPipeline
 import com.piks.android.media.MediaDownloader
@@ -38,6 +41,7 @@ class AppContainer(context: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val keyStore = AndroidKeyStoreHelper(appContext)
+    val diagnostics = DiagnosticLogger()
     val settingsStore = SettingsStore(appContext)
     val cookieJar = SessionCookieJar(keyStore)
     val appLockManager = AppLockManager(appContext, keyStore)
@@ -121,7 +125,31 @@ class AppContainer(context: Context) {
     val localSpaceCleaner = LocalSpaceCleaner(appContext, database)
     val uploadPipeline = UploadPipeline(appContext, api, vaultManager, database)
     val uploadScheduler = BackgroundUploadScheduler(appContext, database, settingsStore)
-    val mediaDownloader = MediaDownloader(appContext, api, vaultManager, mediaCache)
+    val liveMediaObserver = LiveMediaObserver(appContext, appScope) {
+        if (cookieJar.hasSessionCookie()) {
+            uploadScheduler.triggerIncrementalBackupScan()
+        }
+    }
+
+    fun syncLiveBackupMonitors(
+        autoBackupEnabled: Boolean,
+        includeVideos: Boolean,
+        alwaysOnMonitor: Boolean,
+        allowStartForegroundService: Boolean = false,
+    ) {
+        val active = autoBackupEnabled && cookieJar.hasSessionCookie()
+        if (active) {
+            liveMediaObserver.start(includeVideos = includeVideos)
+        } else {
+            liveMediaObserver.stop()
+        }
+        AlwaysOnBackupService.sync(
+            context = appContext,
+            shouldRun = active && alwaysOnMonitor,
+            allowStart = allowStartForegroundService,
+        )
+    }
+    val mediaDownloader = MediaDownloader(appContext, api, vaultManager, mediaCache, diagnostics)
     val mediaPrefetcher = MediaPrefetcher(api, vaultManager, mediaCache, hdBitmapCache)
     val placeNameResolver = PlaceNameResolver(appContext, api)
     val imageLoader: ImageLoader = buildPiksImageLoader(appContext, api, vaultManager, mediaCache)

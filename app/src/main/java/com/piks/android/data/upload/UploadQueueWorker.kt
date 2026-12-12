@@ -3,8 +3,10 @@ package com.piks.android.data.upload
 import android.content.Context
 import android.os.SystemClock
 import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.piks.android.PiksApplication
+import com.piks.android.data.db.UploadOrigin
 import com.piks.android.data.db.UploadTaskEntity
 import com.piks.android.data.db.UploadTaskStatus
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +26,15 @@ class UploadQueueWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
 
+    override suspend fun getForegroundInfo(): ForegroundInfo =
+        UploadNotifications.buildForegroundInfo(
+            context = applicationContext,
+            title = "Backing up to Piks",
+            subtitle = "Preparing background upload…",
+            progress = 0,
+            indeterminate = true,
+        )
+
     override suspend fun doWork(): Result {
         val container = (applicationContext as PiksApplication).container
         val queueDao = container.database.uploadQueueDao()
@@ -34,9 +45,22 @@ class UploadQueueWorker(
             return Result.success()
         }
 
-        val initialTasks = queueDao.getRunnableTasks()
-        if (initialTasks.isEmpty()) {
+        val forceImmediate = inputData.getBoolean(KEY_FORCE_IMMEDIATE, false)
+        val backupSettings = container.settingsStore.getBackupSettings()
+
+        fun isTaskAllowedNow(task: UploadTaskEntity): Boolean {
+            if (forceImmediate || task.origin != UploadOrigin.AUTO_BACKUP) return true
+            return BackupConditionEvaluator.evaluate(applicationContext, backupSettings) == BackupConditionBlocker.NONE
+        }
+
+        val allInitialTasks = queueDao.getRunnableTasks()
+        if (allInitialTasks.isEmpty()) {
             return Result.success()
+        }
+        val initialTasks = allInitialTasks.filter(::isTaskAllowedNow)
+        if (initialTasks.isEmpty()) {
+            // Auto-backup tasks exist, but device conditions (e.g. Wi-Fi only while on cellular) are not met yet.
+            return Result.retry()
         }
 
         val stateMutex = Mutex()
@@ -115,7 +139,7 @@ class UploadQueueWorker(
                 launch(Dispatchers.IO) {
                     while (!isStopped) {
                         val claimed: UploadTaskEntity = stateMutex.withLock {
-                            val pending = queueDao.getRunnableTasks()
+                            val pending = queueDao.getRunnableTasks().filter(::isTaskAllowedNow)
                             val next = pending.firstOrNull { it.id !in inFlightIds } ?: return@withLock null
                             inFlightIds.add(next.id)
                             activeProgress[next.id] = next.progress.coerceIn(0, 99)
@@ -193,9 +217,9 @@ class UploadQueueWorker(
             container.notifyMediaLibraryChanged()
         }
 
-        // If the OS stopped/preempted this worker while runnable tasks still remain, retry so the queue never stalls
+        // If the OS stopped/preempted this worker or deferred auto-backup items still remain, retry cleanly
         val remainingRunnable = queueDao.getRunnableTasks()
-        if (isStopped && remainingRunnable.isNotEmpty()) {
+        if (remainingRunnable.isNotEmpty() && (isStopped || remainingRunnable.any { !isTaskAllowedNow(it) })) {
             return Result.retry()
         }
 
@@ -208,6 +232,7 @@ class UploadQueueWorker(
     }
 
     companion object {
+        const val KEY_FORCE_IMMEDIATE = "force_immediate"
         const val MAX_CONCURRENT_UPLOADS = 4
         private const val NOTIFY_MIN_INTERVAL_MS = 450L
     }
