@@ -178,13 +178,21 @@ fun PlacesScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED
 
-    // Configure osmdroid tile cache cleanly inside app cacheDir (zero external tracking)
+    // Configure high-throughput persistent osmdroid tile cache inside app cacheDir (zero external tracking)
     remember(context) {
         val cfg = Configuration.getInstance()
         cfg.userAgentValue = "PiksAndroid/1.0 (Self-Hosted Photo Library)"
         val baseDir = File(context.cacheDir, "osmdroid").apply { mkdirs() }
         cfg.osmdroidBasePath = baseDir
         cfg.osmdroidTileCache = File(baseDir, "tiles").apply { mkdirs() }
+        cfg.tileDownloadThreads = 8
+        cfg.tileFileSystemThreads = 4
+        cfg.tileDownloadMaxQueueSize = 80
+        cfg.tileFileSystemMaxQueueSize = 80
+        cfg.cacheMapTileCount = 64
+        cfg.tileFileSystemCacheMaxBytes = 128L * 1024L * 1024L
+        cfg.tileFileSystemCacheTrimBytes = 96L * 1024L * 1024L
+        cfg.isMapViewHardwareAccelerated = true
         true
     }
 
@@ -228,6 +236,7 @@ fun PlacesScreen(
         MapView(context).apply {
             setMultiTouchControls(true)
             isFlingEnabled = true
+            isTilesScaledToDpi = true
             isHorizontalMapRepetitionEnabled = true
             isVerticalMapRepetitionEnabled = false
             setScrollableAreaLimitLatitude(85.0, -85.0, 0)
@@ -236,6 +245,7 @@ fun PlacesScreen(
             maxZoomLevel = 19.0
             controller.setZoom(3.5)
             controller.setCenter(GeoPoint(20.0, 0.0))
+            overlayManager.tilesOverlay.loadingLineColor = android.graphics.Color.TRANSPARENT
             // Keep all pan/drag gestures owned by the map so parent drawers/pagers never steal swipes
             setOnTouchListener { v, event ->
                 when (event.actionMasked) {
@@ -266,7 +276,15 @@ fun PlacesScreen(
         }
     }
 
+    // Manage basemap & Esri reference overlay ONLY when map style/theme actually changes (never cleared on zoom!)
+    val mapLoadingBgArgb = remember(mapDark) {
+        if (mapDark) android.graphics.Color.rgb(34, 38, 44) else android.graphics.Color.rgb(238, 240, 244)
+    }
     LaunchedEffect(mapDark, simpleMap) {
+        mapView.overlayManager.tilesOverlay.loadingBackgroundColor = mapLoadingBgArgb
+        mapView.overlayManager.tilesOverlay.loadingLineColor = android.graphics.Color.TRANSPARENT
+        mapView.overlays.remove(lightRefOverlay)
+        mapView.overlays.remove(darkRefOverlay)
         if (simpleMap) {
             mapView.maxZoomLevel = 16.0
             if (mapView.zoomLevelDouble > 16.0) {
@@ -275,6 +293,7 @@ fun PlacesScreen(
             }
             mapView.setTileSource(if (mapDark) ESRI_DARK_GRAY_BASE else ESRI_LIGHT_GRAY_BASE)
             mapView.overlayManager.tilesOverlay.setColorFilter(null)
+            mapView.overlays.add(0, if (mapDark) darkRefOverlay else lightRefOverlay)
         } else {
             mapView.maxZoomLevel = 19.0
             mapView.setTileSource(TileSourceFactory.MAPNIK)
@@ -337,7 +356,7 @@ fun PlacesScreen(
             override fun onScroll(event: ScrollEvent?): Boolean = false
             override fun onZoom(event: ZoomEvent?): Boolean {
                 val z = event?.zoomLevel ?: mapView.zoomLevelDouble
-                if (abs(z - mapZoom) >= 0.45) {
+                if (abs(z - mapZoom) >= 0.65) {
                     mapZoom = z
                 }
                 return false
@@ -360,31 +379,70 @@ fun PlacesScreen(
         }
     }
 
-    // Rebuild overlays (optional minimal place labels beneath pins, then cluster markers on top)
+    // Diff cluster markers incrementally with cached pin drawables (never clears tile overlays -> zero flicker!)
     val accentArgb = c.accent.toArgb()
-    LaunchedEffect(clusters, accentArgb, simpleMap, mapDark) {
-        mapView.overlays.clear()
-        if (simpleMap) {
-            mapView.overlays.add(if (mapDark) darkRefOverlay else lightRefOverlay)
+    val pinDrawableCache = remember { HashMap<String, BitmapDrawable>() }
+    val activeMarkers = remember { LinkedHashMap<String, Marker>() }
+    var lastMarkerAccentArgb by remember { mutableStateOf(accentArgb) }
+
+    LaunchedEffect(clusters, accentArgb) {
+        val accentChanged = lastMarkerAccentArgb != accentArgb
+        if (accentChanged) {
+            lastMarkerAccentArgb = accentArgb
+            pinDrawableCache.clear()
         }
+
+        fun cachedPinDrawable(count: Int): BitmapDrawable {
+            val label = if (count > 99) "99+" else count.toString()
+            val key = "$accentArgb:$label"
+            return pinDrawableCache.getOrPut(key) {
+                createClusterPinDrawable(context, count, accentArgb)
+            }
+        }
+
+        val desiredById = clusters.associateBy { it.id }
+        var changed = false
+
+        // Remove only vanished cluster markers
+        val removedIds = activeMarkers.keys.filter { it !in desiredById }
+        for (id in removedIds) {
+            activeMarkers.remove(id)?.let { marker ->
+                mapView.overlays.remove(marker)
+                changed = true
+            }
+        }
+
+        // Update existing or add newly formed cluster markers
         for (cluster in clusters) {
-            val marker = Marker(mapView).apply {
-                position = GeoPoint(cluster.latitude, cluster.longitude)
-                setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                icon = createClusterPinDrawable(context, cluster.count, accentArgb)
-                setOnMarkerClickListener { _, _ ->
-                    if (cluster.count > 1 && mapView.zoomLevelDouble < 14.5) {
-                        // Gently zoom in or open cluster sheet immediately for quick browsing
-                        selectedCluster = cluster
-                    } else {
-                        selectedCluster = cluster
-                    }
+            val existing = activeMarkers[cluster.id]
+            if (existing != null) {
+                if (accentChanged) {
+                    existing.icon = cachedPinDrawable(cluster.count)
+                    changed = true
+                }
+                existing.setOnMarkerClickListener { _, _ ->
+                    selectedCluster = cluster
                     true
                 }
+            } else {
+                val marker = Marker(mapView).apply {
+                    position = GeoPoint(cluster.latitude, cluster.longitude)
+                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                    icon = cachedPinDrawable(cluster.count)
+                    setOnMarkerClickListener { _, _ ->
+                        selectedCluster = cluster
+                        true
+                    }
+                }
+                activeMarkers[cluster.id] = marker
+                mapView.overlays.add(marker)
+                changed = true
             }
-            mapView.overlays.add(marker)
         }
-        mapView.invalidate()
+
+        if (changed) {
+            mapView.invalidate()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {

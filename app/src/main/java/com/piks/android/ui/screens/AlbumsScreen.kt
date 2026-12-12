@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Sort
@@ -66,6 +67,7 @@ import com.piks.android.data.prefs.AlbumSortMode
 import com.piks.android.media.PiksAlbumCoverRequest
 import com.piks.android.ui.components.EmptyStateArtwork
 import com.piks.android.ui.components.EmptyStateKind
+import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksControlHeight
 import com.piks.android.ui.components.PiksPrimaryButton
@@ -85,6 +87,7 @@ fun AlbumsScreen(
     vaultStatus: VaultStatus,
     shareKeyVersion: Long = 0L,
     imageLoader: ImageLoader,
+    avatarUrlFor: (userId: String, avatarUpdatedAt: String?) -> String? = { _, _ -> null },
     onOpenAlbum: (String) -> Unit,
     onCreateAlbum: (name: String, description: String) -> Unit,
     onRenameAlbum: (id: String, name: String, description: String) -> Unit,
@@ -471,7 +474,14 @@ fun AlbumsScreen(
                                 .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            val ownerName = album.ownerDisplayName ?: album.ownerUsername ?: "Owner"
+                            val ownerAvatar = album.ownerId?.takeIf { it.isNotBlank() }?.let { uid ->
+                                avatarUrlFor(uid, album.ownerAvatarUpdatedAt)
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
                                 Text(
                                     text = album.name,
                                     style = MaterialTheme.typography.titleSmall,
@@ -479,13 +489,42 @@ fun AlbumsScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    text = "By ${album.ownerDisplayName ?: album.ownerUsername ?: "user"} · ${album.itemCount} ${if (album.itemCount == 1) "item" else "items"}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = c.subtle,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(c.accentSoft)
+                                            .border(0.8.dp, c.borderStrong, CircleShape),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = FormatUtils.initials(ownerName),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.accentInk,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (ownerAvatar != null && album.ownerHasAvatar != false) {
+                                            AsyncImage(
+                                                model = ownerAvatar,
+                                                contentDescription = ownerName,
+                                                imageLoader = imageLoader,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "$ownerName · ${album.itemCount}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = c.muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             Box {
                                 IconButton(

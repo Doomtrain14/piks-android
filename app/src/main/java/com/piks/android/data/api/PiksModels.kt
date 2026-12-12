@@ -190,6 +190,8 @@ data class AlbumSummary(
     val ownerId: String? = null,
     val ownerUsername: String? = null,
     val ownerDisplayName: String? = null,
+    val ownerHasAvatar: Boolean? = null,
+    val ownerAvatarUpdatedAt: String? = null,
     val canUpload: Boolean = true,
     val allowDownload: Boolean = true,
     val includeEncrypted: Boolean = true,

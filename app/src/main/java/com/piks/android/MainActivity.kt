@@ -574,9 +574,17 @@ private fun PiksRootApp(
                             vaultStatus = vaultStatus,
                             shareKeyVersion = shareKeyVersion,
                             selectedIds = state.selectedIds,
+                            deletingIds = state.deletingIds,
                             memories = state.memories,
                             matchingAlbums = matchingAlbums,
                             imageLoader = viewModel.container.imageLoader,
+                            avatarUrlFor = { userId, updatedAt ->
+                                if (state.serverUrl.isNotBlank()) {
+                                    viewModel.container.api.userAvatarUrl(userId, updatedAt)
+                                } else {
+                                    null
+                                }
+                            },
                             onBackFromAlbum = viewModel::closeAlbum,
                             onSetAlbumCover = viewModel::setAlbumCover,
                             onShareAlbum = { sharingAlbum = it },
@@ -660,6 +668,13 @@ private fun PiksRootApp(
                             vaultStatus = vaultStatus,
                             shareKeyVersion = shareKeyVersion,
                             imageLoader = viewModel.container.imageLoader,
+                            avatarUrlFor = { userId, updatedAt ->
+                                if (state.serverUrl.isNotBlank()) {
+                                    viewModel.container.api.userAvatarUrl(userId, updatedAt)
+                                } else {
+                                    null
+                                }
+                            },
                             onOpenAlbum = viewModel::openAlbum,
                             onCreateAlbum = { name, desc -> viewModel.createAlbum(name, desc) },
                             onRenameAlbum = viewModel::renameAlbum,

@@ -2,6 +2,7 @@ package com.piks.android.ui.components
 
 import android.provider.Settings
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
@@ -15,8 +16,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * GPU-composited crisp spring "bubble-grow" entrance reveal for grid tiles and album cards.
- * Plays on initial load (with capped wave stagger), tab switch, album entry, and scroll-in.
+ * GPU-composited spring "bubble-grow" entrance reveal & bubble-shrink exit for grid tiles and album cards.
+ * Plays on initial load (with capped wave stagger), tab switch, album entry, and scroll-in,
+ * and shrinks smoothly away when `isDeleting` becomes true (delete / empty trash).
  * Automatically damps during active scrolling/flings for locked 120fps performance and
  * respects system reduced-motion (ANIMATOR_DURATION_SCALE == 0).
  */
@@ -26,6 +28,7 @@ fun Modifier.piksBubbleReveal(
     revealKey: Any,
     staggerIndex: Int = 0,
     isScrolling: () -> Boolean = { false },
+    isDeleting: Boolean = false,
 ): Modifier {
     val context = LocalContext.current
     val animationsDisabled = remember(context) {
@@ -41,30 +44,45 @@ fun Modifier.piksBubbleReveal(
     if (animationsDisabled) return this
 
     val fast = remember(itemKey, revealKey) { isScrolling() }
-    val initialScale = if (fast) 0.90f else 0.78f
-    val initialAlpha = if (fast) 0.35f else 0f
+    val initialScale = if (fast) 0.86f else 0.62f
+    val initialAlpha = if (fast) 0.25f else 0f
 
     val scale = remember(itemKey, revealKey) { Animatable(initialScale) }
     val alpha = remember(itemKey, revealKey) { Animatable(initialAlpha) }
 
     LaunchedEffect(itemKey, revealKey) {
-        if (!fast && staggerIndex in 1..12) {
-            delay(staggerIndex * 18L)
+        if (!fast && staggerIndex in 1..14) {
+            delay(staggerIndex * 24L)
         }
         launch {
             alpha.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = if (fast) 110 else 190),
+                animationSpec = tween(durationMillis = if (fast) 120 else 220),
             )
         }
         scale.animateTo(
             targetValue = 1f,
             animationSpec = if (fast) {
-                spring(dampingRatio = 0.88f, stiffness = 620f)
+                spring(dampingRatio = 0.85f, stiffness = 560f)
             } else {
-                spring(dampingRatio = 0.72f, stiffness = 410f)
+                spring(dampingRatio = 0.64f, stiffness = 340f)
             },
         )
+    }
+
+    LaunchedEffect(isDeleting) {
+        if (isDeleting) {
+            launch {
+                alpha.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+                )
+            }
+            scale.animateTo(
+                targetValue = 0.42f,
+                animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing),
+            )
+        }
     }
 
     return this.graphicsLayer {

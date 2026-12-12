@@ -146,6 +146,7 @@ data class MainUiState(
     val albums: List<AlbumSummary> = emptyList(),
     val sharedAlbums: List<AlbumSummary> = emptyList(),
     val selectedIds: Set<String> = emptySet(),
+    val deletingIds: Set<String> = emptySet(),
 
     val lightboxIndex: Int? = null,
     val customLightboxItems: List<MediaItem>? = null,
@@ -1392,11 +1393,28 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     // --- Navigation & Filters ---
 
     fun navigate(section: NavSection) {
+        val prevSection = _state.value.section
+        val sectionChanged = prevSection != section
+        if (sectionChanged) {
+            mediaFetchJob?.cancel()
+        }
+        val nextAlbumId = if (section == NavSection.ALBUMS) _state.value.selectedAlbumId else null
+        val clearForNewGallery = sectionChanged && (
+            section == NavSection.PHOTOS ||
+                section == NavSection.FAVORITES ||
+                section == NavSection.TRASH ||
+                section == NavSection.ALBUMS
+            )
         _state.update {
             it.copy(
                 section = section,
-                selectedAlbumId = if (section == NavSection.ALBUMS) it.selectedAlbumId else null,
+                selectedAlbumId = nextAlbumId,
                 selectedIds = emptySet(),
+                deletingIds = emptySet(),
+                items = if (clearForNewGallery) emptyList() else it.items,
+                nextCursor = if (clearForNewGallery) null else it.nextCursor,
+                totalCount = if (clearForNewGallery) 0 else it.totalCount,
+                loadingMedia = if (clearForNewGallery && (section != NavSection.ALBUMS || nextAlbumId != null)) true else it.loadingMedia,
             )
         }
         when (section) {
@@ -1424,7 +1442,19 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun openAlbum(albumId: String) {
-        _state.update { it.copy(section = NavSection.ALBUMS, selectedAlbumId = albumId, selectedIds = emptySet()) }
+        mediaFetchJob?.cancel()
+        _state.update {
+            it.copy(
+                section = NavSection.ALBUMS,
+                selectedAlbumId = albumId,
+                selectedIds = emptySet(),
+                deletingIds = emptySet(),
+                items = emptyList(),
+                nextCursor = null,
+                totalCount = 0,
+                loadingMedia = true,
+            )
+        }
         viewModelScope.launch {
             val target = (_state.value.albums + _state.value.sharedAlbums).firstOrNull { it.id == albumId }
             if (target != null && container.vaultManager.isUnlocked() &&
@@ -1432,12 +1462,25 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             ) {
                 container.vaultManager.resolveAlbumShareKey(target)
             }
-            fetchMediaPage(null)
+            if (_state.value.selectedAlbumId == albumId) {
+                fetchMediaPage(null)
+            }
         }
     }
 
     fun closeAlbum() {
-        _state.update { it.copy(selectedAlbumId = null, selectedIds = emptySet()) }
+        mediaFetchJob?.cancel()
+        _state.update {
+            it.copy(
+                selectedAlbumId = null,
+                selectedIds = emptySet(),
+                deletingIds = emptySet(),
+                items = emptyList(),
+                nextCursor = null,
+                totalCount = 0,
+                loadingMedia = false,
+            )
+        }
         viewModelScope.launch { loadAlbums() }
     }
 
@@ -1634,6 +1677,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 from = s.dateFrom.takeIf { it.isNotBlank() }?.let { "${it}T00:00:00.000Z" },
                 to = s.dateTo.takeIf { it.isNotBlank() }?.let { "${it}T23:59:59.999Z" },
             )
+            val curAfter = _state.value
+            if (curAfter.section != s.section || curAfter.selectedAlbumId != s.selectedAlbumId) {
+                return
+            }
             _state.update { cur ->
                 cur.copy(
                     items = if (cursor != null) cur.items + res.items else res.items,
@@ -1977,27 +2024,42 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    private fun animateAndApplyRemoval(ids: Set<String>, apply: () -> Unit) {
+        if (ids.isEmpty()) {
+            apply()
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(deletingIds = it.deletingIds + ids) }
+            delay(215L)
+            apply()
+            _state.update { it.copy(deletingIds = it.deletingIds - ids) }
+        }
+    }
+
     private fun onItemRemoved(id: String, permanent: Boolean) {
         val prevItems = _state.value.items
         val prevTotal = _state.value.totalCount
-        _state.update { cur ->
-            val nextList = cur.items.filterNot { it.id == id }
-            val nextCustom = cur.customLightboxItems?.filterNot { it.id == id }
-            val activeList = nextCustom ?: nextList
-            val nextLb = cur.lightboxIndex?.let { idx ->
-                if (activeList.isEmpty()) null else idx.coerceAtMost(activeList.lastIndex)
+        animateAndApplyRemoval(setOf(id)) {
+            _state.update { cur ->
+                val nextList = cur.items.filterNot { it.id == id }
+                val nextCustom = cur.customLightboxItems?.filterNot { it.id == id }
+                val activeList = nextCustom ?: nextList
+                val nextLb = cur.lightboxIndex?.let { idx ->
+                    if (activeList.isEmpty()) null else idx.coerceAtMost(activeList.lastIndex)
+                }
+                cur.copy(
+                    items = nextList,
+                    customLightboxItems = nextCustom?.takeIf { it.isNotEmpty() },
+                    memories = cur.memories.mapNotNull { g ->
+                        val filtered = g.items.filterNot { it.id == id }
+                        if (filtered.isEmpty()) null else g.copy(items = filtered)
+                    },
+                    placesItems = cur.placesItems.filterNot { it.id == id },
+                    lightboxIndex = nextLb,
+                    totalCount = maxOf(0, cur.totalCount - 1),
+                )
             }
-            cur.copy(
-                items = nextList,
-                customLightboxItems = nextCustom?.takeIf { it.isNotEmpty() },
-                memories = cur.memories.mapNotNull { g ->
-                    val filtered = g.items.filterNot { it.id == id }
-                    if (filtered.isEmpty()) null else g.copy(items = filtered)
-                },
-                placesItems = cur.placesItems.filterNot { it.id == id },
-                lightboxIndex = nextLb,
-                totalCount = maxOf(0, cur.totalCount - 1),
-            )
         }
         if (permanent) {
             showToast("Permanently deleted")
@@ -2076,7 +2138,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         confirmLabel = if (action == "delete_permanent") "Delete forever" else "Move to Trash",
                         onVerify = { pw ->
                             container.api.bulkMediaAction(ids, action, pw)
-                            _state.update(::applyOptimistic)
+                            animateAndApplyRemoval(idSet) {
+                                _state.update(::applyOptimistic)
+                            }
                             if (action == "trash") {
                                 showUndoToast(
                                     message = toastLabel(),
@@ -2098,10 +2162,19 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             return
         }
 
-        // Optimistic instant UI response — zero waiting for network or full-grid reload
+        // Optimistic UI response with bubble-shrink disappear animation for removals
         val prevItems = _state.value.items
         val prevTotal = _state.value.totalCount
-        _state.update(::applyOptimistic)
+        val removesFromGrid = action == "trash" || action == "restore" || action == "delete_permanent" ||
+            (action == "unfavorite" && _state.value.section == NavSection.FAVORITES)
+        if (removesFromGrid) {
+            _state.update { it.copy(selectedIds = emptySet()) }
+            animateAndApplyRemoval(idSet) {
+                _state.update(::applyOptimistic)
+            }
+        } else {
+            _state.update(::applyOptimistic)
+        }
         if (action == "trash") {
             showUndoToast(
                 message = toastLabel(),
@@ -2177,15 +2250,41 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    private fun animateTrashEmptyClear(onDone: () -> Unit) {
+        val trashIds = if (_state.value.section == NavSection.TRASH) {
+            _state.value.items.map { it.id }.toSet()
+        } else {
+            emptySet()
+        }
+        if (trashIds.isEmpty()) {
+            onDone()
+            return
+        }
+        animateAndApplyRemoval(trashIds) {
+            _state.update { cur ->
+                if (cur.section == NavSection.TRASH) {
+                    cur.copy(items = emptyList(), totalCount = 0, nextCursor = null, selectedIds = emptySet())
+                } else {
+                    cur
+                }
+            }
+            onDone()
+        }
+    }
+
     private fun handleStartedEmptyTrashJob(job: EmptyTrashJobStatus) {
         if (job.isRunning) {
             _state.update { it.copy(emptyTrashJob = job) }
-            startEmptyTrashPolling()
+            animateTrashEmptyClear {
+                startEmptyTrashPolling()
+            }
         } else {
             val freedPart = if (job.freedBytes > 0L) " · Freed ${FormatUtils.formatBytes(job.freedBytes)}" else ""
             showToast("Deleted ${job.deleted} ${if (job.deleted == 1) "item" else "items"} permanently$freedPart")
             _state.update { it.copy(emptyTrashJob = null) }
-            refreshLibrary()
+            animateTrashEmptyClear {
+                refreshLibrary()
+            }
         }
     }
 

@@ -29,6 +29,8 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -71,14 +73,17 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PhotoAlbum
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ViewComfy
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.Window
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePickerDefaults
@@ -194,7 +199,7 @@ private val gridDensityZoomOrder = listOf(
     GridDensity.CONDENSED,   // 5 columns (most zoomed out)
 )
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun GalleryScreen(
     section: NavSection,
@@ -215,9 +220,11 @@ fun GalleryScreen(
     vaultStatus: VaultStatus,
     shareKeyVersion: Long = 0L,
     selectedIds: Set<String>,
+    deletingIds: Set<String> = emptySet(),
     memories: List<MemoryYearGroup> = emptyList(),
     matchingAlbums: List<AlbumSummary> = emptyList(),
     imageLoader: ImageLoader,
+    avatarUrlFor: (userId: String, avatarUpdatedAt: String?) -> String? = { _, _ -> null },
     onBackFromAlbum: () -> Unit,
     onSetAlbumCover: (albumId: String, coverMediaId: String?) -> Unit = { _, _ -> },
     onShareAlbum: (AlbumSummary) -> Unit = {},
@@ -521,187 +528,327 @@ fun GalleryScreen(
                         )
                     },
             ) {
-                // Album header bar when viewing a specific album
+                // Clean, spacious 2-row album & shared album detail header with owner avatar photo
                 if (album != null) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "album-header") {
-                        Row(
+                        val ownerName = album.ownerDisplayName ?: album.ownerUsername ?: "Owner"
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.surface)
+                                .border(1.dp, c.border, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            IconButton(onClick = onBackFromAlbum) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                    contentDescription = "Back to Albums",
-                                    tint = c.ink,
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = album.name,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        color = c.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (album.isSharedWithMe) {
-                                        Text(
-                                            text = if (album.canUpload) "Can upload" else "View only",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = c.accentInk,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(c.accentSoft)
-                                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                                        )
-                                    }
-                                }
-                                val subtitle = if (album.isSharedWithMe) {
-                                    val ownerText = album.ownerDisplayName ?: album.ownerUsername ?: "user"
-                                    buildString {
-                                        append("Shared by $ownerText")
-                                        if (album.description.isNotBlank()) append(" · ${album.description}")
-                                    }
-                                } else {
-                                    album.description
-                                }
-                                if (subtitle.isNotBlank()) {
-                                    Text(
-                                        text = subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = c.muted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            if (!album.isSharedWithMe) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (album.isShared) c.accentSoft else c.surfaceSubtle)
-                                        .border(
-                                            1.dp,
-                                            if (album.isShared) c.accent.copy(alpha = 0.45f) else c.border,
-                                            RoundedCornerShape(8.dp),
-                                        )
-                                        .clickable { onShareAlbum(album) }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            // Row 1: Back + clear bold Album Title + clean actions
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                IconButton(
+                                    onClick = onBackFromAlbum,
+                                    modifier = Modifier.size(34.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Share,
-                                        contentDescription = "Share album",
-                                        tint = if (album.isShared) c.accentInk else c.muted,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                    Text(
-                                        text = if (album.isShared) "Shared" else "Share",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (album.isShared) c.accentInk else c.ink,
+                                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                        contentDescription = "Back to Albums",
+                                        tint = c.ink,
                                     )
                                 }
-                                Box {
-                                    IconButton(
-                                        onClick = { albumMenuExpanded = true },
-                                        modifier = Modifier.size(34.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.MoreVert,
-                                            contentDescription = "Album options",
-                                            tint = c.ink,
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = albumMenuExpanded,
-                                        onDismissRequest = { albumMenuExpanded = false },
-                                    ) {
-                                        if (items.isNotEmpty()) {
-                                            DropdownMenuItem(
-                                                text = { Text("Choose cover photo") },
-                                                leadingIcon = { Icon(Icons.Outlined.Image, contentDescription = null) },
-                                                onClick = {
-                                                    albumMenuExpanded = false
-                                                    showCoverPickerSheet = true
-                                                },
-                                            )
-                                        }
-                                        if (album.coverMediaId != null) {
-                                            DropdownMenuItem(
-                                                text = { Text("Reset cover") },
-                                                leadingIcon = { Icon(Icons.Outlined.RestartAlt, contentDescription = null) },
-                                                onClick = {
-                                                    albumMenuExpanded = false
-                                                    onSetAlbumCover(album.id, null)
-                                                },
-                                            )
-                                        }
-                                        DropdownMenuItem(
-                                            text = { Text("Delete album", color = c.danger) },
-                                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = c.danger) },
-                                            onClick = {
-                                                albumMenuExpanded = false
-                                                showDeleteAlbumConfirm = true
-                                            },
-                                        )
-                                    }
-                                }
-                            } else {
-                                if (album.canUpload) {
+                                Text(
+                                    text = album.name,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = c.ink,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (!album.isSharedWithMe) {
                                     Row(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(c.accentSoft)
-                                            .border(1.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                            .clickable { onOpenUpload() }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .clip(CircleShape)
+                                            .background(if (album.isShared) c.accentSoft else c.surfaceSubtle)
+                                            .border(
+                                                1.dp,
+                                                if (album.isShared) c.accent.copy(alpha = 0.4f) else c.border,
+                                                CircleShape,
+                                            )
+                                            .clickable { onShareAlbum(album) }
+                                            .padding(horizontal = 11.dp, vertical = 7.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.CloudUpload,
-                                            contentDescription = "Upload to shared album",
-                                            tint = c.accentInk,
-                                            modifier = Modifier.size(15.dp),
+                                            imageVector = Icons.Outlined.Share,
+                                            contentDescription = "Share album",
+                                            tint = if (album.isShared) c.accentInk else c.muted,
+                                            modifier = Modifier.size(14.dp),
                                         )
                                         Text(
-                                            text = "Upload",
+                                            text = if (album.isShared) "Shared" else "Share",
                                             style = MaterialTheme.typography.labelMedium,
+                                            color = if (album.isShared) c.accentInk else c.ink,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    Box {
+                                        IconButton(
+                                            onClick = { albumMenuExpanded = true },
+                                            modifier = Modifier.size(34.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.MoreVert,
+                                                contentDescription = "Album options",
+                                                tint = c.ink,
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = albumMenuExpanded,
+                                            onDismissRequest = { albumMenuExpanded = false },
+                                        ) {
+                                            if (items.isNotEmpty()) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Choose cover photo") },
+                                                    leadingIcon = { Icon(Icons.Outlined.Image, contentDescription = null) },
+                                                    onClick = {
+                                                        albumMenuExpanded = false
+                                                        showCoverPickerSheet = true
+                                                    },
+                                                )
+                                            }
+                                            if (album.coverMediaId != null) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Reset cover") },
+                                                    leadingIcon = { Icon(Icons.Outlined.RestartAlt, contentDescription = null) },
+                                                    onClick = {
+                                                        albumMenuExpanded = false
+                                                        onSetAlbumCover(album.id, null)
+                                                    },
+                                                )
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text("Delete album", color = c.danger) },
+                                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = c.danger) },
+                                                onClick = {
+                                                    albumMenuExpanded = false
+                                                    showDeleteAlbumConfirm = true
+                                                },
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    if (album.canUpload) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(c.accentSoft)
+                                                .border(1.dp, c.accent.copy(alpha = 0.4f), CircleShape)
+                                                .clickable { onOpenUpload() }
+                                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.CloudUpload,
+                                                contentDescription = "Upload to shared album",
+                                                tint = c.accentInk,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = "Upload",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = c.accentInk,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                    Box {
+                                        IconButton(
+                                            onClick = { albumMenuExpanded = true },
+                                            modifier = Modifier.size(34.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.MoreVert,
+                                                contentDescription = "Shared album options",
+                                                tint = c.ink,
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = albumMenuExpanded,
+                                            onDismissRequest = { albumMenuExpanded = false },
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Leave shared album", color = c.danger) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Outlined.Logout,
+                                                        contentDescription = null,
+                                                        tint = c.danger,
+                                                    )
+                                                },
+                                                onClick = {
+                                                    albumMenuExpanded = false
+                                                    showLeaveSharedConfirm = true
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Row 2: Owner avatar photo + metadata + uncramped permission pills
+                            if (album.isSharedWithMe) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    val ownerAvatar = album.ownerId?.takeIf { it.isNotBlank() }?.let { uid ->
+                                        avatarUrlFor(uid, album.ownerAvatarUpdatedAt)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(c.accentSoft)
+                                            .border(1.dp, c.borderStrong, CircleShape),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = FormatUtils.initials(ownerName),
+                                            style = MaterialTheme.typography.labelSmall,
                                             color = c.accentInk,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (ownerAvatar != null && album.ownerHasAvatar != false) {
+                                            AsyncImage(
+                                                model = ownerAvatar,
+                                                contentDescription = ownerName,
+                                                imageLoader = imageLoader,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Shared by $ownerName",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = c.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${album.itemCount} ${if (album.itemCount == 1) "item" else "items"}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = c.muted,
                                         )
                                     }
                                 }
+
+                                FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (album.canUpload) c.accentSoft else c.surfaceSubtle)
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (album.canUpload) Icons.Outlined.CloudUpload else Icons.Outlined.Visibility,
+                                            contentDescription = null,
+                                            tint = if (album.canUpload) c.accentInk else c.muted,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = if (album.canUpload) "Can upload" else "View only",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (album.canUpload) c.accentInk else c.muted,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (album.allowDownload) c.surfaceSubtle else c.warningSoft)
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Download,
+                                            contentDescription = null,
+                                            tint = if (album.allowDownload) c.muted else c.warning,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = if (album.allowDownload) "Downloads allowed" else "No downloads",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (album.allowDownload) c.muted else c.warning,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                            } else {
                                 Row(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(c.surfaceSubtle)
-                                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
-                                        .clickable { showLeaveSharedConfirm = true }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        .fillMaxWidth()
+                                        .padding(start = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.Logout,
-                                        contentDescription = "Leave shared album",
-                                        tint = c.danger,
-                                        modifier = Modifier.size(15.dp),
-                                    )
                                     Text(
-                                        text = "Leave",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = c.danger,
+                                        text = "${album.itemCount} ${if (album.itemCount == 1) "item" else "items"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = c.muted,
                                     )
+                                    if (album.hasPublicLink || album.isShared) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(c.accentSoft)
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (album.hasPublicLink) Icons.Outlined.Public else Icons.Outlined.People,
+                                                contentDescription = null,
+                                                tint = c.accentInk,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                            Text(
+                                                text = if (album.hasPublicLink) "Public link" else "Shared",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = c.accentInk,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
                                 }
+                            }
+
+                            if (album.description.isNotBlank()) {
+                                Text(
+                                    text = album.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.muted,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = 4.dp),
+                                )
                             }
                         }
                     }
@@ -1058,7 +1205,7 @@ fun GalleryScreen(
                             dampingRatio = Spring.DampingRatioNoBouncy,
                             stiffness = Spring.StiffnessMediumLow,
                         ),
-                        fadeOutSpec = null,
+                        fadeOutSpec = tween(200),
                     )
                     when (row) {
                         is TimelineRowItem.DayHeader -> {
@@ -1161,6 +1308,7 @@ fun GalleryScreen(
                                     revealKey = revealKey,
                                     staggerIndex = if (row.flatIndex < 15) row.flatIndex else 0,
                                     isScrolling = { gridState.isScrollInProgress },
+                                    isDeleting = row.item.id in deletingIds,
                                 ),
                                 onClick = {
                                     if (longPressSelectionActive || SystemClock.uptimeMillis() < suppressTileClickUntilMs) {
