@@ -1,10 +1,13 @@
 package com.piks.android
 
+import android.Manifest
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -297,6 +300,27 @@ private fun PiksRootApp(
     ) { uri ->
         if (uri != null) {
             viewModel.uploadProfileAvatar(uri)
+        }
+    }
+
+    // Request Android 13+ POST_NOTIFICATIONS runtime permission once signed in so
+    // shared album chat messages, uploads, and downloads can post to the system notification bar.
+    val notifContext = LocalContext.current
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
+    var askedNotificationPerm by remember { mutableStateOf(false) }
+    LaunchedEffect(state.user?.id, state.showInitialSetupWizard) {
+        if (state.user != null && !state.showInitialSetupWizard && !askedNotificationPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                notifContext,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                askedNotificationPerm = true
+                viewModel.container.appLockManager.suppressNextLockOnce()
+                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 

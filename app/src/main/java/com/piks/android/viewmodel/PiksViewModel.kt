@@ -53,6 +53,7 @@ import com.piks.android.media.PreparedShareFile
 import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.NavSection
 import java.io.File
+import com.piks.android.data.upload.NotificationSyncWorker
 import com.piks.android.data.upload.UploadNotifications
 import java.io.IOException
 import java.time.LocalDate
@@ -1432,7 +1433,12 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         forceImmediate = false,
                     )
                 }
-                pollNotificationsOnce()
+                notificationsEndpointUnsupported = false
+                if (notificationPollJob?.isActive != true) {
+                    startNotificationPolling()
+                } else {
+                    pollNotificationsOnce()
+                }
             } catch (_: Throwable) {
             }
         }
@@ -2849,10 +2855,11 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     fun startNotificationPolling() {
         notificationPollJob?.cancel()
         notificationsEndpointUnsupported = false
+        NotificationSyncWorker.schedule(container.appContext)
         notificationPollJob = viewModelScope.launch {
             pollNotificationsOnce()
             while (true) {
-                delay(30_000L)
+                delay(10_000L)
                 if (notificationsEndpointUnsupported) break
                 pollNotificationsOnce()
             }
@@ -2863,6 +2870,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         notificationPollJob?.cancel()
         notificationPollJob = null
         seenNotificationIds.clear()
+        NotificationSyncWorker.cancel(container.appContext)
+        UploadNotifications.clearSeenNotifications(container.appContext)
         _state.update { it.copy(unreadAlbumCommentCounts = emptyMap(), chatTargetAlbum = null, chatAttachedMedia = null) }
     }
 
@@ -2877,8 +2886,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 if (!notif.isRead) {
                     counts[notif.albumId] = (counts[notif.albumId] ?: 0) + 1
                 }
-                if (notif.id !in seenNotificationIds) {
-                    seenNotificationIds.add(notif.id)
+                val isNew = seenNotificationIds.add(notif.id) &&
+                    UploadNotifications.markSeenIfNew(container.appContext, notif.id)
+                if (isNew) {
                     val isSelf = notif.actorUserId == currentUser.id
                     val isViewingChat = activeChatAlbumId == notif.albumId
                     if (!isSelf && !isViewingChat && !notif.isRead) {

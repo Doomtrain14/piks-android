@@ -13,9 +13,12 @@ import androidx.core.content.ContextCompat
 import com.piks.android.PiksApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -29,6 +32,7 @@ class AlwaysOnBackupService : Service() {
     private var mediaObserver: LiveMediaObserver? = null
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var notificationLoopJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -86,9 +90,46 @@ class AlwaysOnBackupService : Service() {
             }
             mediaObserver?.start(includeVideos = settings.includeVideos)
             registerWifiWakeup(container)
+            startNotificationLoop(container)
         }
 
         return START_STICKY
+    }
+
+    private fun startNotificationLoop(container: com.piks.android.AppContainer) {
+        if (notificationLoopJob?.isActive == true) return
+        notificationLoopJob = serviceScope.launch {
+            while (isActive) {
+                try {
+                    if (container.cookieJar.hasSessionCookie()) {
+                        val serverUrl = container.settingsStore.getServerUrl()
+                        val selfId = if (serverUrl.isNotBlank()) {
+                            container.settingsStore.getCachedUserProfile(serverUrl)?.id
+                        } else {
+                            null
+                        }
+                        val res = container.api.listNotifications(unreadOnly = true, limit = 30)
+                        for (notif in res.notifications) {
+                            if (notif.isRead) continue
+                            if (selfId != null && notif.actorUserId == selfId) continue
+                            if (UploadNotifications.markSeenIfNew(applicationContext, notif.id)) {
+                                UploadNotifications.notifyAlbumComment(
+                                    context = applicationContext,
+                                    albumId = notif.albumId,
+                                    albumName = notif.albumName.ifBlank { "Shared album" },
+                                    senderName = notif.actorDisplayName.ifBlank { "Member" },
+                                    messagePreview = notif.messagePreview,
+                                    isReply = notif.type == "album_reply" || notif.type == "reply",
+                                )
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Retry on next cycle
+                }
+                delay(30_000L)
+            }
+        }
     }
 
     private fun registerWifiWakeup(container: com.piks.android.AppContainer) {

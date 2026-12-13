@@ -263,6 +263,44 @@ object UploadNotifications {
         }
     }
 
+    private const val PREFS_SEEN_NOTIFS = "piks_seen_social_notifs"
+    private const val KEY_SEEN_IDS = "seen_ids_csv"
+    private const val MAX_SEEN_IDS = 200
+    private val seenLock = Any()
+
+    /**
+     * Persistently marks a server notification ID as seen across foreground polling,
+     * WorkManager background sync, and AlwaysOnBackupService. Returns true only on first sight.
+     */
+    fun markSeenIfNew(context: Context, id: String): Boolean {
+        if (id.isBlank()) return false
+        synchronized(seenLock) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_SEEN_NOTIFS, Context.MODE_PRIVATE)
+            val existing = prefs.getString(KEY_SEEN_IDS, "")
+                .orEmpty()
+                .split(',')
+                .filter { it.isNotBlank() }
+                .toMutableList()
+            if (existing.contains(id)) return false
+            existing.add(id)
+            while (existing.size > MAX_SEEN_IDS) {
+                existing.removeAt(0)
+            }
+            prefs.edit().putString(KEY_SEEN_IDS, existing.joinToString(",")).apply()
+            return true
+        }
+    }
+
+    fun clearSeenNotifications(context: Context) {
+        synchronized(seenLock) {
+            context.applicationContext
+                .getSharedPreferences(PREFS_SEEN_NOTIFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_SEEN_IDS)
+                .apply()
+        }
+    }
+
     fun notifyAlbumComment(
         context: Context,
         albumId: String,
@@ -293,6 +331,11 @@ object UploadNotifications {
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(false)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .build()

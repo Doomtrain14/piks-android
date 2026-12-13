@@ -1,5 +1,14 @@
 package com.piks.android.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,10 +29,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Reply
@@ -57,9 +68,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,6 +99,97 @@ import java.time.Duration
 import java.time.Instant
 
 private val QUICK_CHAT_EMOJIS = listOf("❤️", "😂", "👍", "🔥", "😮", "🎉")
+
+/**
+ * Speech-bubble shape with a smooth curved tail on the bottom-right (`isMine`)
+ * or bottom-left (`!isMine`).
+ */
+@Composable
+private fun rememberChatBubbleShape(isMine: Boolean): Shape {
+    val density = LocalDensity.current
+    val rPx = with(density) { 16.dp.toPx() }
+    val tailPx = with(density) { 7.dp.toPx() }
+    val tailCurveY = with(density) { 12.dp.toPx() }
+    val tailInsetX = with(density) { 9.dp.toPx() }
+    val tailCtrlY = with(density) { 3.dp.toPx() }
+    val tailCtrlX = with(density) { 2.dp.toPx() }
+
+    return remember(isMine, rPx, tailPx) {
+        GenericShape { size, _ ->
+            val w = size.width
+            val h = size.height
+            val r = minOf(rPx, h / 2f, (w - tailPx) / 2f).coerceAtLeast(2f)
+
+            if (isMine) {
+                val right = w - tailPx
+                moveTo(r, 0f)
+                lineTo(right - r, 0f)
+                arcTo(Rect(right - 2 * r, 0f, right, 2 * r), -90f, 90f, false)
+                lineTo(right, (h - tailCurveY).coerceAtLeast(r))
+                quadraticTo(right, h - tailCtrlY, w, h - 1f)
+                quadraticTo(right - tailCtrlX, h + 1f, (right - tailInsetX).coerceAtLeast(r), h)
+                lineTo(r, h)
+                arcTo(Rect(0f, h - 2 * r, 2 * r, h), 90f, 90f, false)
+                lineTo(0f, r)
+                arcTo(Rect(0f, 0f, 2 * r, 2 * r), 180f, 90f, false)
+            } else {
+                val left = tailPx
+                moveTo(left + r, 0f)
+                lineTo(w - r, 0f)
+                arcTo(Rect(w - 2 * r, 0f, w, 2 * r), -90f, 90f, false)
+                lineTo(w, h - r)
+                arcTo(Rect(w - 2 * r, h - 2 * r, w, h), 0f, 90f, false)
+                lineTo((left + tailInsetX).coerceAtMost(w - r), h)
+                quadraticTo(left + tailCtrlX, h + 1f, 0f, h - 1f)
+                quadraticTo(left, h - tailCtrlY, left, (h - tailCurveY).coerceAtLeast(r))
+                lineTo(left, r)
+                arcTo(Rect(left, 0f, left + 2 * r, 2 * r), 180f, 90f, false)
+            }
+            close()
+        }
+    }
+}
+
+@Composable
+private fun ChatBubblePopBox(
+    isMine: Boolean,
+    animate: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val slideX = with(density) { (if (isMine) 32.dp else (-32).dp).toPx() }
+    val slideY = with(density) { 14.dp.toPx() }
+    val progress = remember { Animatable(if (animate) 0f else 1f) }
+
+    LaunchedEffect(animate) {
+        if (animate && progress.value < 1f) {
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+        }
+    }
+
+    val p = progress.value
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                alpha = p.coerceIn(0f, 1f)
+                val s = 0.84f + 0.16f * p
+                scaleX = s
+                scaleY = s
+                translationX = slideX * (1f - p)
+                translationY = slideY * (1f - p)
+                transformOrigin = TransformOrigin(if (isMine) 1f else 0f, 1f)
+            },
+    ) {
+        content()
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -109,6 +216,9 @@ fun AlbumChatSheet(
     val listState = rememberLazyListState()
 
     var comments by remember(album.id) { mutableStateOf<List<AlbumComment>>(emptyList()) }
+    var initialLoadDone by remember(album.id) { mutableStateOf(false) }
+    var animatedCommentIds by remember(album.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var sendPulse by remember { mutableStateOf(false) }
     var loading by remember(album.id) { mutableStateOf(true) }
     var sending by remember { mutableStateOf(false) }
     var serverUnsupported by remember(album.id) { mutableStateOf(false) }
@@ -120,11 +230,24 @@ fun AlbumChatSheet(
     var reactionPickerTargetId by remember { mutableStateOf<String?>(null) }
 
     val commentsById = remember(comments) { comments.associateBy { it.id } }
+    val myBubbleShape = rememberChatBubbleShape(isMine = true)
+    val otherBubbleShape = rememberChatBubbleShape(isMine = false)
 
     suspend fun refresh(initial: Boolean) {
         if (initial) loading = true
         try {
-            comments = onLoadComments(album.id)
+            val fetched = onLoadComments(album.id)
+            if (initialLoadDone) {
+                val existingIds = comments.map { it.id }.toSet()
+                val newlyArrived = fetched.filter { it.id !in existingIds }
+                if (newlyArrived.isNotEmpty()) {
+                    animatedCommentIds = animatedCommentIds + newlyArrived.map { it.id }
+                    onMarkRead(album.id)
+                }
+            } else {
+                initialLoadDone = true
+            }
+            comments = fetched
             serverUnsupported = false
             errorMessage = null
         } catch (e: ApiException) {
@@ -144,12 +267,12 @@ fun AlbumChatSheet(
         refresh(initial = true)
         onMarkRead(album.id)
         while (isActive && !serverUnsupported) {
-            delay(8_000L)
+            delay(4_000L)
             refresh(initial = false)
         }
     }
 
-    LaunchedEffect(comments.size) {
+    LaunchedEffect(comments.lastOrNull()?.id) {
         if (comments.isNotEmpty()) {
             listState.animateScrollToItem(comments.lastIndex)
         }
@@ -267,220 +390,249 @@ fun AlbumChatSheet(
                                 val replySnippet = comment.replyToBody ?: parent?.body
                                 val displayName = comment.displayName.ifBlank { comment.username.ifBlank { "Member" } }
 
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(c.surface)
-                                        .border(1.dp, c.border, RoundedCornerShape(12.dp))
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                val bubbleShape = if (isMine) myBubbleShape else otherBubbleShape
+                                val primaryText = if (isMine) Color.White else c.ink
+                                val secondaryText = if (isMine) Color.White.copy(alpha = 0.78f) else c.subtle
+                                val actionTint = if (isMine) Color.White.copy(alpha = 0.85f) else c.muted
+                                val innerCardBg = if (isMine) Color.White.copy(alpha = 0.16f) else c.surfaceSubtle
+                                val innerCardBorder = if (isMine) Color.White.copy(alpha = 0.24f) else c.border
+
+                                ChatBubblePopBox(
+                                    isMine = isMine,
+                                    animate = comment.id in animatedCommentIds,
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.Top,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
+                                        verticalAlignment = Alignment.Bottom,
                                     ) {
-                                        // Author Avatar
-                                        val avatarUrl = if (comment.hasAvatar) avatarUrlFor(comment.userId, comment.avatarUpdatedAt) else null
-                                        Box(
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .background(c.accentSoft)
-                                                .border(1.dp, c.borderStrong, CircleShape),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = FormatUtils.initials(displayName),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = c.accentInk,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                            if (avatarUrl != null) {
-                                                AsyncImage(
-                                                    model = avatarUrl,
-                                                    contentDescription = displayName,
-                                                    imageLoader = imageLoader,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize(),
+                                        if (!isMine) {
+                                            val avatarUrl = if (comment.hasAvatar) avatarUrlFor(comment.userId, comment.avatarUpdatedAt) else null
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(bottom = 2.dp)
+                                                    .size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .background(c.accentSoft)
+                                                    .border(1.dp, c.borderStrong, CircleShape),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = FormatUtils.initials(displayName),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = c.accentInk,
+                                                    fontWeight = FontWeight.Bold,
                                                 )
+                                                if (avatarUrl != null) {
+                                                    AsyncImage(
+                                                        model = avatarUrl,
+                                                        contentDescription = displayName,
+                                                        imageLoader = imageLoader,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                }
                                             }
+                                            Spacer(Modifier.width(6.dp))
                                         }
 
                                         Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                                            modifier = Modifier.widthIn(min = 120.dp, max = 300.dp),
+                                            horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
+                                            // Speech bubble with left/right curved tail
+                                            Column(
+                                                modifier = Modifier
+                                                    .clip(bubbleShape)
+                                                    .background(if (isMine) c.accent else c.surface)
+                                                    .then(
+                                                        if (isMine) Modifier else Modifier.border(1.dp, c.border, bubbleShape),
+                                                    )
+                                                    .padding(
+                                                        start = if (isMine) 12.dp else 19.dp,
+                                                        end = if (isMine) 19.dp else 12.dp,
+                                                        top = 8.dp,
+                                                        bottom = 9.dp,
+                                                    ),
+                                                verticalArrangement = Arrangement.spacedBy(5.dp),
                                             ) {
-                                                Text(
-                                                    text = displayName,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = if (isMine) c.accent else c.ink,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(
-                                                    text = formatChatRelativeTime(comment.createdAt),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = c.subtle,
-                                                )
-                                                Spacer(Modifier.weight(1f))
-                                                IconButton(
-                                                    onClick = {
-                                                        reactionPickerTargetId = if (reactionPickerTargetId == comment.id) null else comment.id
-                                                    },
-                                                    modifier = Modifier.size(26.dp),
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
                                                 ) {
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.SentimentSatisfiedAlt,
-                                                        contentDescription = "React",
-                                                        tint = c.muted,
-                                                        modifier = Modifier.size(16.dp),
+                                                    if (!isMine) {
+                                                        Text(
+                                                            text = displayName,
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = c.accent,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Spacer(Modifier.width(6.dp))
+                                                    }
+                                                    Text(
+                                                        text = formatChatRelativeTime(comment.createdAt),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = secondaryText,
                                                     )
-                                                }
-                                                IconButton(
-                                                    onClick = { replyingTo = comment },
-                                                    modifier = Modifier.size(26.dp),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.AutoMirrored.Outlined.Reply,
-                                                        contentDescription = "Reply",
-                                                        tint = c.muted,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                }
-                                                if (canDelete) {
+                                                    Spacer(Modifier.weight(1f))
                                                     IconButton(
                                                         onClick = {
-                                                            scope.launch {
-                                                                runCatching { onDeleteComment(album.id, comment.id) }
-                                                                    .onSuccess { comments = comments.filterNot { it.id == comment.id } }
-                                                                    .onFailure { errorMessage = it.message ?: "Delete failed" }
-                                                            }
+                                                            reactionPickerTargetId = if (reactionPickerTargetId == comment.id) null else comment.id
                                                         },
-                                                        modifier = Modifier.size(26.dp),
+                                                        modifier = Modifier.size(24.dp),
                                                     ) {
                                                         Icon(
-                                                            imageVector = Icons.Outlined.DeleteOutline,
-                                                            contentDescription = "Delete message",
-                                                            tint = c.danger.copy(alpha = 0.85f),
+                                                            imageVector = Icons.Outlined.SentimentSatisfiedAlt,
+                                                            contentDescription = "React",
+                                                            tint = actionTint,
                                                             modifier = Modifier.size(15.dp),
                                                         )
                                                     }
-                                                }
-                                            }
-
-                                            // Quoted reply block
-                                            if (!replyAuthor.isNullOrBlank() && !replySnippet.isNullOrBlank()) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(c.surfaceSubtle)
-                                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .width(3.dp)
-                                                            .height(28.dp)
-                                                            .clip(RoundedCornerShape(2.dp))
-                                                            .background(c.accent),
-                                                    )
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = replyAuthor,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = c.accentInk,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            maxLines = 1,
-                                                        )
-                                                        Text(
-                                                            text = replySnippet,
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = c.muted,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis,
+                                                    IconButton(
+                                                        onClick = { replyingTo = comment },
+                                                        modifier = Modifier.size(24.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.AutoMirrored.Outlined.Reply,
+                                                            contentDescription = "Reply",
+                                                            tint = actionTint,
+                                                            modifier = Modifier.size(15.dp),
                                                         )
                                                     }
-                                                }
-                                            }
-
-                                            // Inline photo thumbnail card for photo-linked comments
-                                            if (!comment.mediaId.isNullOrBlank()) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(c.surfaceSubtle)
-                                                        .border(1.dp, c.border, RoundedCornerShape(10.dp))
-                                                        .clickable {
-                                                            onDismiss()
-                                                            onOpenMedia(album, comment.mediaId)
-                                                        }
-                                                        .padding(6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(46.dp)
-                                                            .clip(RoundedCornerShape(7.dp))
-                                                            .background(c.surfaceRaised),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        if (comment.mediaIsEncrypted && !vaultUnlocked) {
-                                                            Icon(Icons.Outlined.Lock, contentDescription = null, tint = c.warning, modifier = Modifier.size(18.dp))
-                                                        } else {
-                                                            AsyncImage(
-                                                                model = PiksAlbumCoverRequest(comment.mediaId, comment.mediaIsEncrypted, vaultUnlocked, shareKeyVersion),
-                                                                contentDescription = "Commented photo",
-                                                                imageLoader = imageLoader,
-                                                                contentScale = ContentScale.Crop,
-                                                                modifier = Modifier.fillMaxSize(),
+                                                    if (canDelete) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                scope.launch {
+                                                                    runCatching { onDeleteComment(album.id, comment.id) }
+                                                                        .onSuccess { comments = comments.filterNot { it.id == comment.id } }
+                                                                        .onFailure { errorMessage = it.message ?: "Delete failed" }
+                                                                }
+                                                            },
+                                                            modifier = Modifier.size(24.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                                contentDescription = "Delete message",
+                                                                tint = if (isMine) Color.White.copy(alpha = 0.85f) else c.danger.copy(alpha = 0.85f),
+                                                                modifier = Modifier.size(14.dp),
                                                             )
                                                         }
                                                     }
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = "Commented on a photo",
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            color = c.ink,
-                                                            fontWeight = FontWeight.SemiBold,
+                                                }
+
+                                                // Quoted reply block
+                                                if (!replyAuthor.isNullOrBlank() && !replySnippet.isNullOrBlank()) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(innerCardBg)
+                                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .width(3.dp)
+                                                                .height(28.dp)
+                                                                .clip(RoundedCornerShape(2.dp))
+                                                                .background(if (isMine) Color.White.copy(alpha = 0.85f) else c.accent),
                                                         )
-                                                        Text(
-                                                            text = "Tap to view in Lightbox",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = c.accent,
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = replyAuthor,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = if (isMine) Color.White else c.accentInk,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1,
+                                                            )
+                                                            Text(
+                                                                text = replySnippet,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = if (isMine) Color.White.copy(alpha = 0.85f) else c.muted,
+                                                                maxLines = 2,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                // Inline photo thumbnail card for photo-linked comments
+                                                if (!comment.mediaId.isNullOrBlank()) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(innerCardBg)
+                                                            .border(1.dp, innerCardBorder, RoundedCornerShape(10.dp))
+                                                            .clickable {
+                                                                onDismiss()
+                                                                onOpenMedia(album, comment.mediaId)
+                                                            }
+                                                            .padding(6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(44.dp)
+                                                                .clip(RoundedCornerShape(7.dp))
+                                                                .background(c.surfaceRaised),
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            if (comment.mediaIsEncrypted && !vaultUnlocked) {
+                                                                Icon(Icons.Outlined.Lock, contentDescription = null, tint = c.warning, modifier = Modifier.size(18.dp))
+                                                            } else {
+                                                                AsyncImage(
+                                                                    model = PiksAlbumCoverRequest(comment.mediaId, comment.mediaIsEncrypted, vaultUnlocked, shareKeyVersion),
+                                                                    contentDescription = "Commented photo",
+                                                                    imageLoader = imageLoader,
+                                                                    contentScale = ContentScale.Crop,
+                                                                    modifier = Modifier.fillMaxSize(),
+                                                                )
+                                                            }
+                                                        }
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = "Commented on a photo",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                color = primaryText,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                            )
+                                                            Text(
+                                                                text = "Tap to view",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = if (isMine) Color.White.copy(alpha = 0.85f) else c.accent,
+                                                            )
+                                                        }
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.ChevronRight,
+                                                            contentDescription = null,
+                                                            tint = secondaryText,
+                                                            modifier = Modifier.size(16.dp),
                                                         )
                                                     }
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.ChevronRight,
-                                                        contentDescription = null,
-                                                        tint = c.subtle,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
                                                 }
+
+                                                Text(
+                                                    text = comment.body,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = primaryText,
+                                                )
                                             }
 
-                                            Text(
-                                                text = comment.body,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = c.ink,
-                                            )
-
                                             // Quick emoji picker bar
-                                            if (reactionPickerTargetId == comment.id) {
+                                            AnimatedVisibility(
+                                                visible = reactionPickerTargetId == comment.id,
+                                                enter = scaleIn(initialScale = 0.85f) + fadeIn(),
+                                                exit = scaleOut(targetScale = 0.85f) + fadeOut(),
+                                            ) {
                                                 Row(
                                                     modifier = Modifier
                                                         .clip(CircleShape)
-                                                        .background(c.surfaceSubtle)
+                                                        .background(c.surface)
                                                         .border(1.dp, c.border, CircleShape)
                                                         .padding(horizontal = 6.dp, vertical = 4.dp),
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -511,6 +663,10 @@ fun AlbumChatSheet(
                                             val activeReactions = comment.reactions.filter { it.count > 0 }
                                             if (activeReactions.isNotEmpty()) {
                                                 FlowRow(
+                                                    modifier = Modifier.padding(
+                                                        start = if (isMine) 0.dp else 8.dp,
+                                                        end = if (isMine) 8.dp else 0.dp,
+                                                    ),
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
@@ -518,7 +674,7 @@ fun AlbumChatSheet(
                                                         Row(
                                                             modifier = Modifier
                                                                 .clip(CircleShape)
-                                                                .background(if (rx.reactedByMe) c.accentSoft else c.surfaceSubtle)
+                                                                .background(if (rx.reactedByMe) c.accentSoft else c.surface)
                                                                 .border(
                                                                     1.dp,
                                                                     if (rx.reactedByMe) c.accent.copy(alpha = 0.45f) else c.border,
@@ -689,18 +845,36 @@ fun AlbumChatSheet(
                         modifier = Modifier.weight(1f),
                     )
                     val canSend = draftText.trim().isNotEmpty() && !sending && !serverUnsupported
+                    val sendScale by animateFloatAsState(
+                        targetValue = if (sendPulse) 0.82f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "sendBtnScale",
+                    )
                     Box(
                         modifier = Modifier
                             .size(40.dp)
+                            .graphicsLayer {
+                                scaleX = sendScale
+                                scaleY = sendScale
+                            }
                             .clip(CircleShape)
                             .background(if (canSend) c.accent else c.subtle.opacity(0.35f))
                             .clickable(enabled = canSend) {
                                 val text = draftText.trim()
                                 scope.launch {
+                                    sendPulse = true
+                                    launch {
+                                        delay(140L)
+                                        sendPulse = false
+                                    }
                                     sending = true
                                     errorMessage = null
                                     try {
                                         val created = onPostComment(album.id, text, replyingTo?.id, attachedMedia?.id)
+                                        animatedCommentIds = animatedCommentIds + created.id
                                         comments = comments + created
                                         draftText = ""
                                         replyingTo = null
