@@ -148,6 +148,8 @@ fun PiksAppShell(
     vaultStatus: VaultStatus,
     vaultAutoLockDeadlineMs: Long? = null,
     pendingUploadCount: Int,
+    activeDownloadCount: Int = 0,
+    overallDownloadProgressPct: Int = 0,
     activeEmptyTrash: EmptyTrashJobStatus? = null,
     activeBulkTransfer: BulkTransferProgress? = null,
     offlineBannerState: String = "online", // "online" | "offline" | "unreachable"
@@ -164,6 +166,7 @@ fun PiksAppShell(
     onNavigate: (NavSection) -> Unit,
     onVaultAction: () -> Unit,
     onOpenUpload: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
     onToggleTheme: () -> Unit,
     onLogout: () -> Unit,
     snackbarHostState: SnackbarHostState,
@@ -209,6 +212,7 @@ fun PiksAppShell(
                     vaultStatus = vaultStatus,
                     vaultAutoLockDeadlineMs = vaultAutoLockDeadlineMs,
                     hasActiveBackgroundTask = pendingUploadCount > 0 ||
+                        activeDownloadCount > 0 ||
                         activeEmptyTrash?.isRunning == true ||
                         activeBulkTransfer != null,
                     onSelect = ::selectSection,
@@ -248,6 +252,8 @@ fun PiksAppShell(
                     onClearRecentSearches = onClearRecentSearches,
                     onQuickSearchFilter = onQuickSearchFilter,
                     pendingUploadCount = pendingUploadCount,
+                    activeDownloadCount = activeDownloadCount,
+                    overallDownloadProgressPct = overallDownloadProgressPct,
                     activeEmptyTrash = activeEmptyTrash,
                     activeBulkTransfer = activeBulkTransfer,
                     offlineBannerState = offlineBannerState,
@@ -266,6 +272,11 @@ fun PiksAppShell(
                         shellFocusManager.clearFocus()
                         searchFocused = false
                         onOpenUpload()
+                    },
+                    onOpenDownloads = {
+                        shellFocusManager.clearFocus()
+                        searchFocused = false
+                        onOpenDownloads()
                     },
                     searchFocused = searchFocused,
                     onSearchFocusedChange = { searchFocused = it },
@@ -319,6 +330,8 @@ private fun PiksTopBar(
     onClearRecentSearches: () -> Unit,
     onQuickSearchFilter: (String) -> Unit,
     pendingUploadCount: Int,
+    activeDownloadCount: Int,
+    overallDownloadProgressPct: Int,
     activeEmptyTrash: EmptyTrashJobStatus?,
     activeBulkTransfer: BulkTransferProgress?,
     offlineBannerState: String,
@@ -326,6 +339,7 @@ private fun PiksTopBar(
     onOpenDrawer: () -> Unit,
     onLogoClick: () -> Unit,
     onOpenUpload: () -> Unit,
+    onOpenDownloads: () -> Unit,
     searchFocused: Boolean,
     onSearchFocusedChange: (Boolean) -> Unit,
 ) {
@@ -334,7 +348,7 @@ private fun PiksTopBar(
     var showActivityPopup by remember { mutableStateOf(false) }
     val runningTrashJob = activeEmptyTrash?.takeIf { it.isRunning }
     val isTrashEmptying = runningTrashJob != null
-    val hasPopupActivity = pendingUploadCount > 0 || isTrashEmptying || activeBulkTransfer != null
+    val hasPopupActivity = pendingUploadCount > 0 || activeDownloadCount > 0 || isTrashEmptying || activeBulkTransfer != null
     val hasActiveTask = hasPopupActivity
     if (!hasPopupActivity && showActivityPopup) {
         showActivityPopup = false
@@ -437,6 +451,69 @@ private fun PiksTopBar(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = c.accent,
                                     fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            if (activeDownloadCount > 0 || isTrashEmptying || activeBulkTransfer != null) {
+                                HorizontalDivider(color = c.border)
+                            }
+                        }
+
+                        if (activeDownloadCount > 0) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        showActivityPopup = false
+                                        onOpenDownloads()
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(c.successSoft),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Download,
+                                                contentDescription = null,
+                                                tint = c.success,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = "$activeDownloadCount ${if (activeDownloadCount == 1) "download" else "downloads"} ($overallDownloadProgressPct%)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = c.ink,
+                                        )
+                                    }
+                                    Text(
+                                        text = "View",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = c.accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { (overallDownloadProgressPct / 100f).coerceIn(0.04f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
+                                    color = c.success,
+                                    trackColor = c.border,
                                 )
                             }
                             if (isTrashEmptying || activeBulkTransfer != null) {
@@ -656,6 +733,38 @@ private fun PiksTopBar(
                             .size(16.dp)
                             .clickable { onSearchChange("") },
                     )
+                }
+            }
+
+            // Live Downloads shortcut pill whenever downloads are in progress
+            if (activeDownloadCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.successSoft)
+                        .border(1.dp, c.success.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenDownloads)
+                        .padding(horizontal = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Download,
+                            contentDescription = "Downloads",
+                            tint = c.success,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Text(
+                            text = activeDownloadCount.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.success,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
 

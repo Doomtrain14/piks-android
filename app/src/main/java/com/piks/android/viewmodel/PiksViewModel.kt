@@ -52,8 +52,12 @@ import com.piks.android.media.PreparedShareFile
 import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.NavSection
 import java.io.File
+import com.piks.android.data.upload.UploadNotifications
 import java.io.IOException
 import java.time.LocalDate
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,7 +72,39 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+
+enum class TransfersTab { UPLOADS, DOWNLOADS }
+
+enum class DownloadTaskStatus {
+    QUEUED,
+    DOWNLOADING,
+    DECRYPTING,
+    SAVING,
+    COMPLETED,
+    FAILED,
+    CANCELLED,
+    ;
+
+    val isActive: Boolean
+        get() = this == QUEUED || this == DOWNLOADING || this == DECRYPTING || this == SAVING
+
+    val isFinished: Boolean
+        get() = this == COMPLETED || this == FAILED || this == CANCELLED
+}
+
+data class DownloadTaskItem(
+    val id: String = UUID.randomUUID().toString(),
+    val item: MediaItem,
+    val displayName: String,
+    val fileSize: Long,
+    val status: DownloadTaskStatus = DownloadTaskStatus.QUEUED,
+    val stage: String = "Queued",
+    val progress: Int = 0,
+    val errorMessage: String? = null,
+)
 
 data class DownloadProgressState(
     val mediaId: String,
@@ -152,6 +188,8 @@ data class MainUiState(
     val customLightboxItems: List<MediaItem>? = null,
     val editingMedia: MediaItem? = null,
     val activeDownload: DownloadProgressState? = null,
+    val downloadQueue: List<DownloadTaskItem> = emptyList(),
+    val activeTransfersTab: TransfersTab = TransfersTab.UPLOADS,
     val emptyTrashJob: EmptyTrashJobStatus? = null,
     val bulkTransferProgress: BulkTransferProgress? = null,
     val activeToast: ToastBannerState? = null,
@@ -1971,22 +2009,208 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    private val downloadSemaphore = Semaphore(3)
+    private val downloadJobs = ConcurrentHashMap<String, Job>()
+    private val downloadWaveSaved = AtomicInteger(0)
+    private val downloadWaveFailed = AtomicInteger(0)
+    @Volatile
+    private var downloadWaveLastSavedName: String? = null
+
     fun downloadItem(item: MediaItem) {
-        if (_state.value.activeDownload != null) return
-        viewModelScope.launch {
-            _state.update { it.copy(activeDownload = DownloadProgressState(item.id, "Downloading", 0)) }
-            try {
-                val filename = container.mediaDownloader.downloadToDevice(item) { stage, pct ->
-                    _state.update { cur ->
-                        cur.copy(activeDownload = DownloadProgressState(item.id, stage, pct))
-                    }
+        enqueueDownloads(listOf(item))
+    }
+
+    fun enqueueDownloads(targetItems: List<MediaItem>) {
+        if (targetItems.isEmpty()) return
+        val unlocked = container.vaultManager.isUnlocked()
+        val downloadable = targetItems.filter { item ->
+            if (!item.isEncrypted || unlocked) {
+                true
+            } else {
+                val key = container.vaultManager.unwrapItemFileKey(item)
+                if (key != null) {
+                    key.fill(0)
+                    true
+                } else {
+                    false
                 }
-                showToast("Saved $filename to Downloads/Piks")
-            } catch (e: Exception) {
-                showToast(e.message ?: "Download failed")
-            } finally {
-                _state.update { it.copy(activeDownload = null) }
             }
+        }
+        val skippedLocked = targetItems.size - downloadable.size
+        if (downloadable.isEmpty()) {
+            showToast("Unlock your Vault to download encrypted items")
+            openVaultUnlock()
+            return
+        }
+
+        if (_state.value.downloadQueue.none { it.status.isActive }) {
+            downloadWaveSaved.set(0)
+            downloadWaveFailed.set(0)
+            downloadWaveLastSavedName = null
+        }
+
+        val created = downloadable.map { item ->
+            val name = if (item.isEncrypted) {
+                container.vaultManager.getCachedMetadata(item.id)?.filename
+                    ?: "Encrypted ${if (item.isVideo) "video" else "photo"}"
+            } else {
+                item.filename ?: "piks_${item.id.take(8)}"
+            }
+            DownloadTaskItem(
+                item = item,
+                displayName = name,
+                fileSize = item.sizeBytes,
+            )
+        }
+
+        _state.update { cur ->
+            cur.copy(downloadQueue = created + cur.downloadQueue)
+        }
+
+        if (created.size == 1) {
+            showToast("Downloading ${created[0].displayName}…")
+        } else {
+            val suffix = if (skippedLocked > 0) " ($skippedLocked locked skipped)" else ""
+            showToast("Queued ${created.size} downloads$suffix")
+        }
+
+        created.forEach { entry ->
+            launchDownloadWorker(entry.id, entry.item, entry.displayName)
+        }
+    }
+
+    private fun launchDownloadWorker(taskId: String, item: MediaItem, displayName: String) {
+        downloadJobs.remove(taskId)?.cancel()
+        val job = viewModelScope.launch {
+            try {
+                downloadSemaphore.withPermit {
+                    updateDownloadTask(taskId, DownloadTaskStatus.DOWNLOADING, "Starting…", 0)
+                    val savedName = container.mediaDownloader.downloadToDevice(item) { stage, pct ->
+                        val lower = stage.lowercase()
+                        val nextStatus = when {
+                            lower.contains("decrypt") -> DownloadTaskStatus.DECRYPTING
+                            lower.contains("sav") -> DownloadTaskStatus.SAVING
+                            else -> DownloadTaskStatus.DOWNLOADING
+                        }
+                        val clamped = pct?.coerceIn(0, 99)
+                        updateDownloadTask(taskId, nextStatus, stage, clamped)
+                        _state.update { cur ->
+                            cur.copy(activeDownload = DownloadProgressState(item.id, stage, pct))
+                        }
+                    }
+                    updateDownloadTask(taskId, DownloadTaskStatus.COMPLETED, "Saved to Downloads/Piks", 100)
+                    downloadWaveSaved.incrementAndGet()
+                    downloadWaveLastSavedName = savedName.ifBlank { displayName }
+                }
+            } catch (_: CancellationException) {
+                updateDownloadTask(taskId, DownloadTaskStatus.CANCELLED, "Cancelled", null)
+            } catch (e: Exception) {
+                updateDownloadTask(
+                    taskId,
+                    DownloadTaskStatus.FAILED,
+                    "Failed",
+                    null,
+                    errorMessage = e.message ?: "Download failed",
+                )
+                downloadWaveFailed.incrementAndGet()
+            } finally {
+                downloadJobs.remove(taskId)
+                _state.update { cur ->
+                    if (cur.activeDownload?.mediaId == item.id) cur.copy(activeDownload = null) else cur
+                }
+                checkDownloadWaveCompleted()
+            }
+        }
+        downloadJobs[taskId] = job
+    }
+
+    private fun updateDownloadTask(
+        taskId: String,
+        status: DownloadTaskStatus,
+        stage: String,
+        progress: Int?,
+        errorMessage: String? = null,
+    ) {
+        _state.update { cur ->
+            val idx = cur.downloadQueue.indexOfFirst { it.id == taskId }
+            if (idx < 0) return@update cur
+            val existing = cur.downloadQueue[idx]
+            if (existing.status == DownloadTaskStatus.CANCELLED && status != DownloadTaskStatus.QUEUED) {
+                return@update cur
+            }
+            val nextProg = progress ?: existing.progress
+            if (existing.status == status &&
+                existing.stage == stage &&
+                kotlin.math.abs(existing.progress - nextProg) < 2 &&
+                nextProg < 100 &&
+                errorMessage == null
+            ) {
+                return@update cur
+            }
+            val updated = cur.downloadQueue.toMutableList()
+            updated[idx] = existing.copy(
+                status = status,
+                stage = stage,
+                progress = nextProg,
+                errorMessage = errorMessage,
+            )
+            cur.copy(downloadQueue = updated)
+        }
+    }
+
+    private fun checkDownloadWaveCompleted() {
+        if (_state.value.downloadQueue.any { it.status.isActive }) return
+        val saved = downloadWaveSaved.getAndSet(0)
+        val failed = downloadWaveFailed.getAndSet(0)
+        val singleName = if (saved == 1 && failed == 0) downloadWaveLastSavedName else null
+        downloadWaveLastSavedName = null
+        if (saved > 0 || failed > 0) {
+            UploadNotifications.notifyDownloadSummary(
+                context = container.appContext,
+                saved = saved,
+                failed = failed,
+                singleFilename = singleName,
+            )
+            when {
+                saved > 0 && failed > 0 -> showToast("Saved $saved to Downloads/Piks ($failed failed)")
+                saved == 1 && !singleName.isNullOrBlank() -> showToast("Saved $singleName to Downloads/Piks")
+                saved > 0 -> showToast("Saved $saved items to Downloads/Piks")
+                else -> showToast("$failed download${if (failed == 1) "" else "s"} failed")
+            }
+        }
+    }
+
+    fun cancelDownloadTask(taskId: String) {
+        downloadJobs.remove(taskId)?.cancel()
+        updateDownloadTask(taskId, DownloadTaskStatus.CANCELLED, "Cancelled", null)
+    }
+
+    fun retryDownloadTask(taskId: String) {
+        val target = _state.value.downloadQueue.firstOrNull { it.id == taskId } ?: return
+        _state.update { cur ->
+            cur.copy(
+                downloadQueue = cur.downloadQueue.map {
+                    if (it.id == taskId) {
+                        it.copy(status = DownloadTaskStatus.QUEUED, stage = "Queued", progress = 0, errorMessage = null)
+                    } else {
+                        it
+                    }
+                },
+            )
+        }
+        launchDownloadWorker(target.id, target.item, target.displayName)
+    }
+
+    fun retryFailedDownloads() {
+        val ids = _state.value.downloadQueue
+            .filter { it.status == DownloadTaskStatus.FAILED || it.status == DownloadTaskStatus.CANCELLED }
+            .map { it.id }
+        ids.forEach(::retryDownloadTask)
+    }
+
+    fun clearCompletedDownloads() {
+        _state.update { cur ->
+            cur.copy(downloadQueue = cur.downloadQueue.filterNot { it.status.isFinished })
         }
     }
 
@@ -2357,61 +2581,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun bulkDownloadItems(ids: List<String>) {
-        if (ids.isEmpty() || _state.value.bulkTransferProgress != null) return
-        val unlocked = container.vaultManager.isUnlocked()
+        if (ids.isEmpty()) return
         val selected = _state.value.items.filter { it.id in ids }
-        val downloadable = selected.filter { !it.isEncrypted || unlocked }
-        val skippedLocked = selected.size - downloadable.size
-        if (downloadable.isEmpty()) {
-            showToast("Unlock your Vault to download encrypted items")
-            openVaultUnlock()
-            return
-        }
         _state.update { it.copy(selectedIds = emptySet()) }
-        viewModelScope.launch {
-            var saved = 0
-            var failed = 0
-            try {
-                downloadable.forEachIndexed { idx, item ->
-                    val name = if (item.isEncrypted) {
-                        container.vaultManager.getCachedMetadata(item.id)?.filename ?: "Encrypted item"
-                    } else {
-                        item.filename ?: "Media item"
-                    }
-                    _state.update {
-                        it.copy(
-                            bulkTransferProgress = BulkTransferProgress(
-                                label = "Downloading ${downloadable.size} ${if (downloadable.size == 1) "item" else "items"}",
-                                processed = idx,
-                                total = downloadable.size,
-                                currentFileName = name,
-                                isShare = false,
-                            ),
-                        )
-                    }
-                    try {
-                        container.mediaDownloader.downloadToDevice(item)
-                        saved++
-                    } catch (_: Exception) {
-                        failed++
-                    }
-                }
-                val suffix = buildList {
-                    if (skippedLocked > 0) add("$skippedLocked locked skipped")
-                    if (failed > 0) add("$failed failed")
-                }.joinToString(", ")
-                showToast(
-                    if (saved > 0) {
-                        "Saved $saved ${if (saved == 1) "item" else "items"} to Downloads/Piks" +
-                            if (suffix.isNotEmpty()) " ($suffix)" else ""
-                    } else {
-                        "Failed to download selected items"
-                    },
-                )
-            } finally {
-                _state.update { it.copy(bulkTransferProgress = null) }
-            }
-        }
+        enqueueDownloads(selected)
     }
 
     fun bulkShareItems(ids: List<String>, onPrepared: (List<PreparedShareFile>) -> Unit) {
@@ -3049,7 +3222,13 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     // --- Manual / Share Uploads & Background Auto-Backup ---
 
-    fun openUploadSheet() = _state.update { it.copy(showUploadSheet = true) }
+    fun openUploadSheet() = _state.update {
+        it.copy(showUploadSheet = true, activeTransfersTab = TransfersTab.UPLOADS)
+    }
+    fun openDownloadsSheet() = _state.update {
+        it.copy(showUploadSheet = true, activeTransfersTab = TransfersTab.DOWNLOADS)
+    }
+    fun setActiveTransfersTab(tab: TransfersTab) = _state.update { it.copy(activeTransfersTab = tab) }
     fun closeUploadSheet() = _state.update { it.copy(showUploadSheet = false) }
 
     fun enqueueManualUploads(

@@ -29,7 +29,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lock
@@ -83,11 +85,15 @@ import com.piks.android.data.prefs.StorageSaverTarget
 import com.piks.android.data.prefs.UploadQuality
 import com.piks.android.data.upload.BackupDiagnosticBanner
 import com.piks.android.data.upload.BackupDiagnosticSeverity
+import com.piks.android.media.PiksImageRequest
 import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSecondaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.theme.PiksThemeColors
+import com.piks.android.viewmodel.DownloadTaskItem
+import com.piks.android.viewmodel.DownloadTaskStatus
+import com.piks.android.viewmodel.TransfersTab
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -95,6 +101,10 @@ import kotlinx.coroutines.withContext
 @Composable
 fun UploadQueueSheet(
     tasks: List<UploadTaskEntity>,
+    downloadTasks: List<DownloadTaskItem> = emptyList(),
+    activeTab: TransfersTab = TransfersTab.UPLOADS,
+    onSelectTab: (TransfersTab) -> Unit = {},
+    shareKeyVersion: Long = 0L,
     albums: List<AlbumSummary>,
     imageLoader: ImageLoader,
     defaultEncrypt: Boolean,
@@ -124,6 +134,10 @@ fun UploadQueueSheet(
     onRetryTask: (Long) -> Unit,
     onCancelTask: (Long) -> Unit,
     onClearCompleted: () -> Unit,
+    onRetryDownload: (String) -> Unit = {},
+    onCancelDownload: (String) -> Unit = {},
+    onRetryFailedDownloads: () -> Unit = {},
+    onClearCompletedDownloads: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -136,6 +150,8 @@ fun UploadQueueSheet(
     var sessionSaverTarget by remember(defaultSaverTarget) { mutableStateOf(defaultSaverTarget) }
 
     val displayTasks = remember(tasks) { UploadQueueOrdering.sortForDisplay(tasks) }
+    val activeDownloadCount = remember(downloadTasks) { downloadTasks.count { it.status.isActive } }
+    val effectiveTab = if (pendingSharedUris.isNotEmpty()) TransfersTab.UPLOADS else activeTab
     val selectedAlbumName = albums.firstOrNull { it.id == selectedAlbumId }?.let { alb ->
         if (alb.isSharedWithMe) "${alb.name} (Shared)" else alb.name
     } ?: "No album (Library only)"
@@ -168,20 +184,118 @@ fun UploadQueueSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Outlined.CloudUpload, contentDescription = null, tint = c.accent)
+                Icon(
+                    imageVector = if (effectiveTab == TransfersTab.DOWNLOADS) Icons.Outlined.CloudDownload else Icons.Outlined.CloudUpload,
+                    contentDescription = null,
+                    tint = c.accent,
+                )
                 Column {
                     Text(
-                        text = if (pendingSharedUris.isNotEmpty()) "Confirm Shared Upload" else "Background Uploads",
+                        text = if (pendingSharedUris.isNotEmpty()) "Confirm Shared Upload" else "Transfers",
                         style = MaterialTheme.typography.titleLarge,
                         color = c.ink,
                     )
                     Text(
-                        text = modeSummary,
+                        text = if (effectiveTab == TransfersTab.DOWNLOADS) {
+                            if (activeDownloadCount > 0) "$activeDownloadCount active · up to 3 concurrent downloads" else "${downloadTasks.size} downloads"
+                        } else {
+                            modeSummary
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = c.muted,
                     )
                 }
             }
+
+            if (pendingSharedUris.isEmpty()) {
+                PiksSegmentedBar(
+                    options = listOf(
+                        TransfersTab.UPLOADS to "Uploads (${tasks.size})",
+                        TransfersTab.DOWNLOADS to "Downloads (${downloadTasks.size})",
+                    ),
+                    selected = effectiveTab,
+                    onSelect = onSelectTab,
+                    equalWidth = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (effectiveTab == TransfersTab.DOWNLOADS) {
+                val hasFailedDownloads = downloadTasks.any {
+                    it.status == DownloadTaskStatus.FAILED || it.status == DownloadTaskStatus.CANCELLED
+                }
+                val hasDoneDownloads = downloadTasks.any { it.status.isFinished }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Download Queue (${downloadTasks.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = c.ink,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (hasFailedDownloads) {
+                            TextButton(onClick = onRetryFailedDownloads) {
+                                Text("Retry failed", color = c.accent)
+                            }
+                        }
+                        if (hasDoneDownloads) {
+                            TextButton(onClick = onClearCompletedDownloads) {
+                                Text("Clear done", color = c.muted)
+                            }
+                        }
+                    }
+                }
+
+                if (downloadTasks.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null, tint = c.subtle, modifier = Modifier.size(28.dp))
+                            Text(
+                                text = "No active or recent downloads.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.ink,
+                            )
+                            Text(
+                                text = "Download any photo or video to see live per-item progress here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.subtle,
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(downloadTasks, key = { it.id }) { dl ->
+                            DownloadTaskRow(
+                                task = dl,
+                                vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED,
+                                shareKeyVersion = shareKeyVersion,
+                                imageLoader = imageLoader,
+                                onRetry = { onRetryDownload(dl.id) },
+                                onCancel = { onCancelDownload(dl.id) },
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+            } else {
 
             // Per-upload encryption toggle (matches iOS UploadQueueSheet)
             Row(
@@ -489,6 +603,136 @@ fun UploadQueueSheet(
             }
 
             Spacer(Modifier.height(10.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadTaskRow(
+    task: DownloadTaskItem,
+    vaultUnlocked: Boolean,
+    shareKeyVersion: Long,
+    imageLoader: ImageLoader,
+    onRetry: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    val context = LocalContext.current
+    val statusColor = when (task.status) {
+        DownloadTaskStatus.COMPLETED -> c.success
+        DownloadTaskStatus.FAILED -> c.danger
+        DownloadTaskStatus.CANCELLED -> c.subtle
+        else -> c.accent
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(c.surfaceSubtle.copy(alpha = 0.7f))
+            .border(1.dp, c.border, RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(c.surfaceRaised)
+                    .border(1.dp, c.border, RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (task.item.isEncrypted && !vaultUnlocked) {
+                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = c.warning, modifier = Modifier.size(18.dp))
+                } else {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(
+                                PiksImageRequest(
+                                    item = task.item,
+                                    fullSize = false,
+                                    vaultUnlocked = vaultUnlocked,
+                                    shareKeyVersion = shareKeyVersion,
+                                ),
+                            )
+                            .size(120, 120)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .build(),
+                        contentDescription = task.displayName,
+                        imageLoader = imageLoader,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = task.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = c.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val pctPart = if (task.status.isActive) " ${task.progress}%" else ""
+                val sizePart = if (task.fileSize > 0L) " · ${FormatUtils.formatBytes(task.fileSize)}" else ""
+                val encPart = if (task.item.isEncrypted) " · E2EE" else ""
+                Text(
+                    text = "${task.stage}$pctPart$sizePart$encPart",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            when (task.status) {
+                DownloadTaskStatus.COMPLETED -> {
+                    Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = "Saved",
+                        tint = c.success,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                DownloadTaskStatus.FAILED, DownloadTaskStatus.CANCELLED -> {
+                    IconButton(onClick = onRetry, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Retry download", tint = c.accent, modifier = Modifier.size(18.dp))
+                    }
+                }
+                else -> {
+                    IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Cancel download", tint = c.muted, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+
+        if (task.status.isActive) {
+            LinearProgressIndicator(
+                progress = { (task.progress / 100f).coerceIn(0.02f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp)),
+                color = c.accent,
+                trackColor = c.border,
+            )
+        }
+        if (task.status == DownloadTaskStatus.FAILED && !task.errorMessage.isNullOrBlank()) {
+            Text(
+                text = task.errorMessage,
+                style = MaterialTheme.typography.labelSmall,
+                color = c.danger,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

@@ -15,11 +15,13 @@ import com.piks.android.MainActivity
 object UploadNotifications {
     const val CHANNEL_PROGRESS = "piks_upload_progress"
     const val CHANNEL_ALERTS = "piks_upload_alerts"
+    const val CHANNEL_DOWNLOADS = "piks_downloads"
     const val CHANNEL_MONITOR = "piks_backup_monitor"
     const val NOTIFICATION_ID_PROGRESS = 4201
     const val NOTIFICATION_ID_SUMMARY = 4202
     const val NOTIFICATION_ID_VAULT_LOCKED = 4203
     const val NOTIFICATION_ID_MONITOR = 4204
+    const val NOTIFICATION_ID_DOWNLOAD_SUMMARY = 4205
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -41,6 +43,14 @@ object UploadNotifications {
             description = "Alerts for completed backups or encrypted uploads waiting for Vault unlock"
         }
 
+        val downloadsChannel = NotificationChannel(
+            CHANNEL_DOWNLOADS,
+            "Downloads",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Notifications when photo and video downloads finish saving to device"
+        }
+
         val monitorChannel = NotificationChannel(
             CHANNEL_MONITOR,
             "Instant Backup Monitor",
@@ -52,6 +62,7 @@ object UploadNotifications {
 
         manager.createNotificationChannel(progressChannel)
         manager.createNotificationChannel(alertsChannel)
+        manager.createNotificationChannel(downloadsChannel)
         manager.createNotificationChannel(monitorChannel)
     }
 
@@ -185,6 +196,57 @@ object UploadNotifications {
 
         try {
             manager.notify(NOTIFICATION_ID_VAULT_LOCKED, notification)
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS not granted
+        }
+    }
+
+    fun notifyDownloadSummary(
+        context: Context,
+        saved: Int,
+        failed: Int,
+        singleFilename: String? = null,
+    ) {
+        if (saved == 0 && failed == 0) return
+        ensureChannels(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val openIntent = PendingIntent.getActivity(
+            context,
+            4,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_downloads_queue", true)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val title = when {
+            failed > 0 && saved > 0 -> "Downloaded $saved, $failed failed"
+            failed > 0 -> "$failed download${if (failed == 1) "" else "s"} failed"
+            saved == 1 -> "Download complete"
+            else -> "Downloaded $saved items to Piks"
+        }
+        val subtitle = when {
+            saved == 1 && failed == 0 && !singleFilename.isNullOrBlank() -> "$singleFilename saved to Downloads/Piks"
+            else -> buildList {
+                if (saved > 0) add("$saved saved to Downloads/Piks")
+                if (failed > 0) add("$failed failed — tap to retry")
+            }.joinToString(" · ")
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_DOWNLOADS)
+            .setSmallIcon(
+                if (failed > 0) android.R.drawable.stat_notify_error else android.R.drawable.stat_sys_download_done,
+            )
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .build()
+
+        try {
+            manager.notify(NOTIFICATION_ID_DOWNLOAD_SUMMARY, notification)
         } catch (_: SecurityException) {
             // POST_NOTIFICATIONS not granted
         }

@@ -180,6 +180,7 @@ fun LightboxScreen(
     onEncryptedThumbGenerated: (String) -> Unit,
     onOpenVaultUnlock: () -> Unit,
     onEditPhoto: (MediaItem) -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
 ) {
     BackHandler(onBack = onClose)
 
@@ -539,7 +540,7 @@ fun LightboxScreen(
                     }
                 }
 
-                // Live device download or share preparation progress banner
+                // Live device download or share preparation progress banner (tap to open Downloads queue)
                 val activeTransfer = activeDownload ?: shareProgress
                 if (activeTransfer != null) {
                     Column(
@@ -549,6 +550,13 @@ fun LightboxScreen(
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color.Black.copy(alpha = 0.78f))
                             .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                            .then(
+                                if (activeDownload != null) {
+                                    Modifier.clickable(onClick = onOpenDownloads)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {

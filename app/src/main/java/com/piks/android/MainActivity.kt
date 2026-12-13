@@ -130,6 +130,9 @@ class MainActivity : FragmentActivity() {
         if (intent.getBooleanExtra("open_upload_queue", false)) {
             viewModel.openUploadSheet()
         }
+        if (intent.getBooleanExtra("open_downloads_queue", false)) {
+            viewModel.openDownloadsSheet()
+        }
         if (intent.getBooleanExtra("open_vault_unlock", false)) {
             viewModel.openVaultUnlock()
         }
@@ -141,6 +144,7 @@ class MainActivity : FragmentActivity() {
                 viewModel.container.diagnostics.log("DeepLink", "Handled piks://$host")
                 when (host) {
                     "upload-queue", "share" -> viewModel.openUploadSheet()
+                    "downloads" -> viewModel.openDownloadsSheet()
                     "vault-unlock" -> viewModel.openVaultUnlock()
                 }
             }
@@ -153,19 +157,29 @@ class MainActivity : FragmentActivity() {
                 } else {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_STREAM)
-                }
+                } ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
                 if (uri != null) {
                     pendingSharedUris = listOf(uri)
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
-                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val extraUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
                     @Suppress("DEPRECATION")
                     intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
                 }
-                if (!uris.isNullOrEmpty()) {
+                val uris = if (!extraUris.isNullOrEmpty()) {
+                    extraUris
+                } else {
+                    val clip = intent.clipData
+                    if (clip != null && clip.itemCount > 0) {
+                        (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+                    } else {
+                        emptyList()
+                    }
+                }
+                if (uris.isNotEmpty()) {
                     pendingSharedUris = uris
                 }
             }
@@ -473,6 +487,13 @@ private fun PiksRootApp(
                 onSkip = viewModel::skipInitialSetup,
             )
         } else {
+        val activeDownloads = state.downloadQueue.filter { it.status.isActive }
+        val activeDownloadCount = activeDownloads.size
+        val overallDownloadProgressPct = if (activeDownloads.isEmpty()) {
+            0
+        } else {
+            (activeDownloads.sumOf { it.progress } / activeDownloads.size).coerceIn(0, 100)
+        }
         PiksAppShell(
             user = user,
             avatarUrl = avatarUrl,
@@ -483,6 +504,8 @@ private fun PiksRootApp(
             vaultStatus = vaultStatus,
             vaultAutoLockDeadlineMs = vaultAutoLockDeadlineMs,
             pendingUploadCount = pendingUploadCount,
+            activeDownloadCount = activeDownloadCount,
+            overallDownloadProgressPct = overallDownloadProgressPct,
             activeEmptyTrash = state.emptyTrashJob,
             activeBulkTransfer = state.bulkTransferProgress,
             offlineBannerState = when {
@@ -503,6 +526,7 @@ private fun PiksRootApp(
             onNavigate = viewModel::navigate,
             onVaultAction = viewModel::onVaultToolbarClick,
             onOpenUpload = viewModel::openUploadSheet,
+            onOpenDownloads = viewModel::openDownloadsSheet,
             onToggleTheme = viewModel::toggleTheme,
             onLogout = viewModel::logout,
             snackbarHostState = snackbarHostState,
@@ -876,6 +900,7 @@ private fun PiksRootApp(
                     onEncryptedThumbGenerated = viewModel::markMediaHasThumb,
                     onOpenVaultUnlock = viewModel::openVaultUnlock,
                     onEditPhoto = viewModel::openPhotoEditor,
+                    onOpenDownloads = viewModel::openDownloadsSheet,
                 )
             }
         }
@@ -909,10 +934,14 @@ private fun PiksRootApp(
         )
     }
 
-    // Upload Queue & Manual Picker Bottom Sheet
+    // Transfers (Uploads & Downloads) Bottom Sheet
     if (state.showUploadSheet) {
         UploadQueueSheet(
             tasks = uploadQueue,
+            downloadTasks = state.downloadQueue,
+            activeTab = state.activeTransfersTab,
+            onSelectTab = viewModel::setActiveTransfersTab,
+            shareKeyVersion = shareKeyVersion,
             albums = uploadableAlbums,
             imageLoader = viewModel.container.imageLoader,
             defaultEncrypt = user.encryptByDefault,
@@ -950,6 +979,10 @@ private fun PiksRootApp(
             onRetryTask = viewModel::retrySingleUpload,
             onCancelTask = viewModel::cancelSingleUpload,
             onClearCompleted = viewModel::clearCompletedUploads,
+            onRetryDownload = viewModel::retryDownloadTask,
+            onCancelDownload = viewModel::cancelDownloadTask,
+            onRetryFailedDownloads = viewModel::retryFailedDownloads,
+            onClearCompletedDownloads = viewModel::clearCompletedDownloads,
             onDismiss = viewModel::closeUploadSheet,
         )
     }
