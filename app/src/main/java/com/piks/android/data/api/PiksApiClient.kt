@@ -1,5 +1,6 @@
 package com.piks.android.data.api
 
+import com.piks.android.data.prefs.SettingsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -71,7 +72,7 @@ class PiksApiClient(
 
     private val directUrlCache = ConcurrentHashMap<String, CachedDirectUrl>()
 
-    fun baseUrl(): String = baseUrlProvider().trimEnd('/')
+    fun baseUrl(): String = SettingsStore.normalizeServerUrl(baseUrlProvider())
 
     fun mediaBlobUrl(mediaId: String, download: Boolean = false): String {
         val base = "${baseUrl()}/api/media/${encodeSegment(mediaId)}/blob"
@@ -1086,7 +1087,7 @@ class PiksApiClient(
         serializer: KSerializer<T>,
         overrideBaseUrl: String? = null,
     ): T = withContext(Dispatchers.IO) {
-        val root = (overrideBaseUrl ?: baseUrl()).trimEnd('/')
+        val root = SettingsStore.normalizeServerUrl(overrideBaseUrl ?: baseUrl())
         if (root.isEmpty()) throw ApiException(0, "Server URL is not configured")
         val url = "$root$path"
         val reqBuilder = Request.Builder().url(url)

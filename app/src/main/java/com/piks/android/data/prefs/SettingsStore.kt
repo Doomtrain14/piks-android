@@ -119,7 +119,7 @@ data class AppLockSettings(
 class SettingsStore(private val context: Context) {
 
     val serverUrlFlow: Flow<String> = context.piksDataStore.data.map { prefs ->
-        prefs[KEY_SERVER_URL].orEmpty()
+        normalizeServerUrl(prefs[KEY_SERVER_URL].orEmpty())
     }
 
     val themeModeFlow: Flow<ThemeMode> = context.piksDataStore.data.map { prefs ->
@@ -239,26 +239,29 @@ class SettingsStore(private val context: Context) {
         val normalized = normalizeServerUrl(serverUrl)
         if (normalized.isBlank()) return null
         val prefs = context.piksDataStore.data.first()
-        if (prefs[KEY_CACHED_USER_PROFILE_SERVER] != normalized) return null
+        if (normalizeServerUrl(prefs[KEY_CACHED_USER_PROFILE_SERVER].orEmpty()) != normalized) return null
         val raw = prefs[KEY_CACHED_USER_PROFILE_JSON] ?: return null
         return runCatching { profileJson.decodeFromString<UserProfile>(raw) }.getOrNull()
     }
 
     suspend fun hasCompletedOnboarding(accountKey: String): Boolean {
-        if (accountKey.isBlank()) return true
+        val normalizedKey = normalizeAccountKey(accountKey)
+        if (normalizedKey.isBlank()) return true
         val raw = context.piksDataStore.data.map { it[KEY_ONBOARDED_ACCOUNTS].orEmpty() }.first()
-        return raw.split("\n").any { it == accountKey }
+        return raw.split("\n").any { normalizeAccountKey(it) == normalizedKey }
     }
 
     suspend fun markOnboardingCompleted(accountKey: String) {
-        if (accountKey.isBlank()) return
+        val normalizedKey = normalizeAccountKey(accountKey)
+        if (normalizedKey.isBlank()) return
         context.piksDataStore.edit { prefs ->
             val existing = prefs[KEY_ONBOARDED_ACCOUNTS]
                 .orEmpty()
                 .split("\n")
+                .map { normalizeAccountKey(it) }
                 .filter { it.isNotBlank() }
                 .toMutableSet()
-            existing.add(accountKey)
+            existing.add(normalizedKey)
             prefs[KEY_ONBOARDED_ACCOUNTS] = existing.joinToString("\n")
         }
     }
@@ -462,12 +465,35 @@ class SettingsStore(private val context: Context) {
         fun normalizeServerUrl(raw: String): String {
             var trimmed = raw.trim().trimEnd('/')
             if (trimmed.isEmpty()) return ""
-            if (!trimmed.startsWith("http://", ignoreCase = true) &&
-                !trimmed.startsWith("https://", ignoreCase = true)
-            ) {
-                trimmed = "https://$trimmed"
+            // Lowercase scheme and host (RFC 3986): Coil's network fetcher requires lowercase http/https.
+            trimmed = when {
+                trimmed.startsWith("http://", ignoreCase = true) -> "http://${trimmed.substring(7)}"
+                trimmed.startsWith("https://", ignoreCase = true) -> "https://${trimmed.substring(8)}"
+                else -> "https://$trimmed"
+            }
+            val schemeEnd = trimmed.indexOf("://")
+            if (schemeEnd >= 0) {
+                val hostStart = schemeEnd + 3
+                val pathStart = trimmed.indexOfAny(charArrayOf('/', '?', '#'), startIndex = hostStart)
+                trimmed = if (pathStart < 0) {
+                    trimmed.substring(0, hostStart) + trimmed.substring(hostStart).lowercase()
+                } else {
+                    trimmed.substring(0, hostStart) +
+                        trimmed.substring(hostStart, pathStart).lowercase() +
+                        trimmed.substring(pathStart)
+                }
             }
             return trimmed
+        }
+
+        fun normalizeAccountKey(accountKey: String): String {
+            val trimmed = accountKey.trim()
+            if (trimmed.isEmpty()) return ""
+            val sep = trimmed.lastIndexOf('|')
+            if (sep <= 0) return trimmed
+            val urlPart = normalizeServerUrl(trimmed.substring(0, sep))
+            val userPart = trimmed.substring(sep + 1)
+            return "$urlPart|$userPart"
         }
     }
 }

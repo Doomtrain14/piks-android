@@ -5,6 +5,7 @@ import com.piks.android.data.api.InitUploadPayload
 import com.piks.android.data.api.PiksApiClient
 import com.piks.android.data.api.VaultKdfParams
 import com.piks.android.data.api.VaultSetupPayload
+import com.piks.android.data.prefs.SettingsStore
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -192,5 +193,23 @@ class PiksApiClientTest {
         assertTrue(reqBody.contains("\"timeCost\":3"))
         assertTrue(reqBody.contains("\"memoryKiB\":32768"))
         assertTrue(reqBody.contains("\"parallelism\":1"))
+    }
+
+    @Test
+    fun normalizeServerUrlLowercasesSchemeAndHostForAvatarFetching() {
+        assertEquals("https://piks.doomtrain.org", SettingsStore.normalizeServerUrl("Https://piks.doomtrain.org/"))
+        assertEquals("http://192.168.1.5:8080", SettingsStore.normalizeServerUrl("HTTP://192.168.1.5:8080///"))
+        assertEquals("https://piks.example.com/SubPath", SettingsStore.normalizeServerUrl("HTTPS://Piks.Example.COM/SubPath/"))
+        assertEquals("https://piks.example.com", SettingsStore.normalizeServerUrl("Piks.Example.com"))
+        assertEquals(
+            "https://piks.doomtrain.org|u1",
+            SettingsStore.normalizeAccountKey("Https://piks.doomtrain.org/|u1"),
+        )
+
+        val mixedCaseApi = PiksApiClient(OkHttpClient()) { "Https://Piks.Doomtrain.Org/" }
+        assertEquals(
+            "https://piks.doomtrain.org/api/auth/avatar/user-1?v=2026-12-13",
+            mixedCaseApi.userAvatarUrl("user-1", "2026-12-13"),
+        )
     }
 }

@@ -686,8 +686,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             "Signed in as @${user.username} (${user.role}); profile photo on server: ${if (user.hasAvatar) "yes" else "no"}",
         )
         // Isolate local Room backup/upload tables and media cache if signing into a different account or server
-        val newAccountKey = "${container.api.baseUrl().trimEnd('/')}|${user.id}"
-        val prevAccountKey = container.settingsStore.getLastAccountKey()
+        val newAccountKey = SettingsStore.normalizeAccountKey("${container.api.baseUrl().trimEnd('/')}|${user.id}")
+        val prevAccountKey = SettingsStore.normalizeAccountKey(container.settingsStore.getLastAccountKey())
         if (prevAccountKey.isNotBlank() && prevAccountKey != newAccountKey) {
             withContext(Dispatchers.IO) {
                 container.database.uploadQueueDao().clearAll()
