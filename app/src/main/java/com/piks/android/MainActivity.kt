@@ -963,6 +963,47 @@ private fun PiksRootApp(
         }
         }
 
+        // Full-screen shared album conversation (slides in from the right like a pushed page)
+        AnimatedContent(
+            targetState = state.chatTargetAlbum,
+            contentKey = { it?.id },
+            transitionSpec = {
+                (slideInHorizontally(tween(280)) { it } + fadeIn(tween(200))) togetherWith
+                    (slideOutHorizontally(tween(240)) { it } + fadeOut(tween(200)))
+            },
+            label = "albumChat",
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(20f),
+        ) { chatAlbum ->
+            if (chatAlbum != null) {
+                AlbumChatSheet(
+                    album = chatAlbum,
+                    currentUserId = user.id,
+                    initialMedia = state.chatAttachedMedia,
+                    vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED,
+                    shareKeyVersion = shareKeyVersion,
+                    imageLoader = viewModel.container.imageLoader,
+                    avatarUrlFor = { userId, updatedAt ->
+                        if (state.serverUrl.isNotBlank()) {
+                            viewModel.container.api.userAvatarUrl(userId, updatedAt)
+                        } else {
+                            null
+                        }
+                    },
+                    onLoadComments = viewModel::loadAlbumComments,
+                    onPostComment = viewModel::postAlbumComment,
+                    onDeleteComment = viewModel::deleteAlbumComment,
+                    onToggleReaction = viewModel::toggleCommentReaction,
+                    realtimeEvents = viewModel.realtimeEvents,
+                    sseConnected = state.sseConnected,
+                    onMarkRead = viewModel::markAlbumCommentsRead,
+                    onOpenMedia = viewModel::openMediaFromChat,
+                    onShowToast = viewModel::showToast,
+                    onDismiss = viewModel::closeAlbumChat,
+                )
+            }
+        }
         // Global floating toast banner with live 5s Undo countdown (works over both gallery & Lightbox)
         val toastBottomPad = when {
             state.showInitialSetupWizard || state.lightboxIndex != null || state.editingMedia != null -> 20.dp
@@ -1106,34 +1147,6 @@ private fun PiksRootApp(
             onDeletePublicLink = viewModel::deleteAlbumPublicLink,
             onShowToast = viewModel::showToast,
             onDismiss = { sharingAlbum = null },
-        )
-    }
-
-    // Shared Album Conversation Bottom Sheet
-    state.chatTargetAlbum?.let { chatAlbum ->
-        AlbumChatSheet(
-            album = chatAlbum,
-            currentUserId = user.id,
-            initialMedia = state.chatAttachedMedia,
-            vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED,
-            shareKeyVersion = shareKeyVersion,
-            imageLoader = viewModel.container.imageLoader,
-            avatarUrlFor = { userId, updatedAt ->
-                if (state.serverUrl.isNotBlank()) {
-                    viewModel.container.api.userAvatarUrl(userId, updatedAt)
-                } else {
-                    null
-                }
-            },
-            onLoadComments = viewModel::loadAlbumComments,
-            onPostComment = viewModel::postAlbumComment,
-            onDeleteComment = viewModel::deleteAlbumComment,
-            onToggleReaction = viewModel::toggleCommentReaction,
-            realtimeEvents = viewModel.realtimeEvents,
-            sseConnected = state.sseConnected,
-            onMarkRead = viewModel::markAlbumCommentsRead,
-            onOpenMedia = viewModel::openMediaFromChat,
-            onDismiss = viewModel::closeAlbumChat,
         )
     }
 

@@ -1,5 +1,9 @@
 package com.piks.android.ui.screens
 
+import org.osmdroid.views.Projection
+import android.view.animation.OvershootInterpolator
+import android.graphics.Point
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -135,6 +139,44 @@ import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.tan
+
+private const val PLACES_MAX_ZOOM = 19.0
+
+/**
+ * Map pin that grows out of its location point with a springy pop when it first appears.
+ */
+private class PopInMarker(mapView: MapView) : Marker(mapView) {
+    private var popScale = 1f
+    private val pixel = Point()
+
+    fun popIn(mapView: MapView, delayMs: Long) {
+        popScale = 0f
+        setAlpha(0f)
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 460L
+            startDelay = delayMs
+            interpolator = OvershootInterpolator(1.8f)
+            addUpdateListener { anim ->
+                popScale = anim.animatedValue as Float
+                setAlpha((anim.animatedFraction * 2.5f).coerceAtMost(1f))
+                mapView.invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun draw(canvas: Canvas, pj: Projection) {
+        if (popScale >= 0.999f && popScale <= 1.001f) {
+            super.draw(canvas, pj)
+            return
+        }
+        pj.toPixels(position, pixel)
+        canvas.save()
+        canvas.scale(popScale, popScale, pixel.x.toFloat(), pixel.y.toFloat())
+        super.draw(canvas, pj)
+        canvas.restore()
+    }
+}
 
 private fun buildEsriTileSource(
     name: String,
@@ -454,7 +496,7 @@ fun PlacesScreen(
             setScrollableAreaLimitLatitude(85.0, -85.0, 0)
             zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
             minZoomLevel = 2.0
-            maxZoomLevel = 16.0
+            maxZoomLevel = PLACES_MAX_ZOOM
             controller.setZoom(3.5)
             controller.setCenter(GeoPoint(20.0, 0.0))
             // Keep all pan/drag gestures owned by the map so parent drawers/pagers never steal swipes
@@ -497,11 +539,8 @@ fun PlacesScreen(
         mapView.overlays.remove(lightRefOverlay)
         mapView.overlays.remove(darkRefOverlay)
         if (simpleMap) {
-            mapView.maxZoomLevel = 16.0
-            if (mapView.zoomLevelDouble > 16.0) {
-                mapView.controller.setZoom(16.0)
-                mapZoom = 16.0
-            }
+            // Esri Canvas tiles stop at z16; deeper zoom upscales the cached z16 tiles (as MapKit does on iOS)
+            mapView.maxZoomLevel = PLACES_MAX_ZOOM
             if (appliedStyleKey != styleKey) {
                 val targetSource = if (mapDark) ESRI_DARK_GRAY_BASE else ESRI_LIGHT_GRAY_BASE
                 if (appliedStyleKey.isNotEmpty() || mapView.tileProvider.tileSource.name() != targetSource.name()) {
@@ -514,7 +553,7 @@ fun PlacesScreen(
             mapView.overlayManager.tilesOverlay.setColorFilter(null)
             mapView.overlays.add(0, if (mapDark) darkRefOverlay else lightRefOverlay)
         } else {
-            mapView.maxZoomLevel = 19.0
+            mapView.maxZoomLevel = PLACES_MAX_ZOOM
             if (appliedStyleKey != styleKey) {
                 mapView.setTileProvider(MapTileProviderBasic(context, TileSourceFactory.MAPNIK))
                 appliedStyleKey = styleKey
@@ -647,6 +686,7 @@ fun PlacesScreen(
 
         // Update existing or add newly formed cluster markers (immediately using cached thumb or fallback)
         val pendingThumbLoads = mutableListOf<Pair<PlaceCluster, Marker>>()
+        var newMarkerCount = 0
         for (cluster in clusters) {
             val coverItem = cluster.items.firstOrNull()?.item
             val coverId = if (coverItem != null && (!coverItem.isEncrypted || vaultUnlocked)) coverItem.id else null
@@ -663,7 +703,7 @@ fun PlacesScreen(
                     true
                 }
             } else {
-                marker = Marker(mapView).apply {
+                marker = PopInMarker(mapView).apply {
                     position = GeoPoint(cluster.latitude, cluster.longitude)
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
                     icon = cachedPinDrawable(coverId, cluster.count)
@@ -674,6 +714,7 @@ fun PlacesScreen(
                 }
                 activeMarkers[cluster.id] = marker
                 mapView.overlays.add(marker)
+                marker.popIn(mapView, delayMs = (newMarkerCount++ * 28L).coerceAtMost(320L))
                 changed = true
             }
             if (coverItem != null && coverId != null && thumbBitmapCache[coverId] == null) {
@@ -967,14 +1008,14 @@ fun PlacesScreen(
                             color = c.muted,
                         )
                     }
-                    if (cluster.count > 1 && mapView.zoomLevelDouble < 16.0) {
+                    if (cluster.count > 1 && mapView.zoomLevelDouble < PLACES_MAX_ZOOM - 1.0) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(c.accentSoft)
                                 .clickable {
                                     selectedCluster = null
-                                    val nextZ = (mapView.zoomLevelDouble + 2.5).coerceAtMost(17.0)
+                                    val nextZ = (mapView.zoomLevelDouble + 2.5).coerceAtMost(PLACES_MAX_ZOOM)
                                     mapView.controller.animateTo(
                                         GeoPoint(cluster.latitude, cluster.longitude),
                                         nextZ,
