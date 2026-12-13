@@ -1125,6 +1125,7 @@ private fun PiksRootApp(
             onDeleteComment = viewModel::deleteAlbumComment,
             onToggleReaction = viewModel::toggleCommentReaction,
             realtimeEvents = viewModel.realtimeEvents,
+            sseConnected = state.sseConnected,
             onMarkRead = viewModel::markAlbumCommentsRead,
             onOpenMedia = viewModel::openMediaFromChat,
             onDismiss = viewModel::closeAlbumChat,

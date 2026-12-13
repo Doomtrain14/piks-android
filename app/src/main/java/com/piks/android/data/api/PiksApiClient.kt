@@ -53,9 +53,11 @@ class PiksApiClient(
         .cookieJar(CookieJar.NO_COOKIES)
         .build()
 
-    /** Long-lived SSE streaming client with disabled read timeout. */
+    /** Long-lived SSE streaming client with disabled read/call timeouts and HTTP/2 pings. */
     private val sseOkHttpClient: OkHttpClient = okHttpClient.newBuilder()
+        .callTimeout(0, TimeUnit.MILLISECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -935,6 +937,7 @@ class PiksApiClient(
             .url("$base/api/events/stream")
             .header("Accept", "text/event-stream")
             .header("Cache-Control", "no-cache")
+            .header("Accept-Encoding", "identity")
             .get()
             .build()
         val call = sseOkHttpClient.newCall(request)
@@ -946,7 +949,7 @@ class PiksApiClient(
                     throw ApiException(response.code, "SSE HTTP ${response.code}")
                 }
                 val source = response.body?.source() ?: return@use
-                while (currentCoroutineContext().isActive && !source.exhausted()) {
+                while (currentCoroutineContext().isActive) {
                     val line = source.readUtf8Line() ?: break
                     if (line.startsWith("data:")) {
                         val payload = line.substring(5).trim()

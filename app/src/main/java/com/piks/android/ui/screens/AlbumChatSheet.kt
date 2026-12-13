@@ -65,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -211,6 +212,7 @@ fun AlbumChatSheet(
     onDeleteComment: suspend (albumId: String, commentId: String) -> Unit,
     onToggleReaction: suspend (albumId: String, commentId: String, emoji: String) -> AlbumComment,
     realtimeEvents: SharedFlow<RealtimeServerEvent>? = null,
+    sseConnected: Boolean = false,
     onMarkRead: (albumId: String) -> Unit,
     onOpenMedia: (album: AlbumSummary, mediaId: String) -> Unit,
     onDismiss: () -> Unit,
@@ -309,11 +311,12 @@ fun AlbumChatSheet(
         }
     }
 
+    val latestSseConnected by rememberUpdatedState(sseConnected)
     LaunchedEffect(album.id) {
         refresh(initial = true)
         onMarkRead(album.id)
         while (isActive && !serverUnsupported) {
-            delay(20_000L)
+            delay(if (latestSseConnected) 20_000L else 3_000L)
             refresh(initial = false)
         }
     }
@@ -353,11 +356,22 @@ fun AlbumChatSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = "${comments.size} ${if (comments.size == 1) "message" else "messages"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.muted,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (sseConnected) c.success else c.subtle),
+                        )
+                        Text(
+                            text = "${if (sseConnected) "Live" else "Syncing…"} · ${comments.size} ${if (comments.size == 1) "message" else "messages"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (sseConnected) c.success else c.muted,
+                        )
+                    }
                 }
                 TextButton(onClick = onDismiss) {
                     Text("Done", color = c.accent)

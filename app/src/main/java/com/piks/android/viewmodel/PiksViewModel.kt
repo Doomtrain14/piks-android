@@ -210,6 +210,7 @@ data class MainUiState(
     val chatTargetAlbum: AlbumSummary? = null,
     val chatAttachedMedia: MediaItem? = null,
     val unreadAlbumCommentCounts: Map<String, Int> = emptyMap(),
+    val sseConnected: Boolean = false,
 
     // Memories ("On This Day") & Places (Interactive Map)
     val memories: List<MemoryYearGroup> = emptyList(),
@@ -2795,24 +2796,31 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         when (evt.type) {
                             "connected" -> {
                                 backoffMs = 2_000L
+                                _state.update { it.copy(sseConnected = true) }
                                 container.diagnostics.log("SSE", "Connected live")
                             }
                             "comment_created", "comment_updated", "comment_deleted" -> {
+                                _state.update { it.copy(sseConnected = true) }
                                 _realtimeEvents.tryEmit(evt)
                             }
                             "notification" -> {
+                                _state.update { it.copy(sseConnected = true) }
                                 evt.notification?.let { handleIncomingNotification(it) }
                             }
                         }
                     }
+                    _state.update { it.copy(sseConnected = false) }
                 } catch (e: CancellationException) {
+                    _state.update { it.copy(sseConnected = false) }
                     throw e
                 } catch (e: ApiException) {
+                    _state.update { it.copy(sseConnected = false) }
                     if (e.status == 404 || e.status == 401) {
                         container.diagnostics.log("SSE", "Stream stopped (HTTP ${e.status})")
                         break
                     }
                 } catch (_: Throwable) {
+                    _state.update { it.copy(sseConnected = false) }
                     container.diagnostics.log("SSE", "Disconnected, retrying in ${backoffMs / 1000}s")
                 }
                 delay(backoffMs)
@@ -2824,6 +2832,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     private fun stopRealtimeStream() {
         realtimeStreamJob?.cancel()
         realtimeStreamJob = null
+        _state.update { it.copy(sseConnected = false) }
     }
 
     private fun handleIncomingNotification(notif: AlbumActivityNotification) {
