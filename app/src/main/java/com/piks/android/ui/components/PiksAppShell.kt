@@ -21,6 +21,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -82,6 +84,11 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
@@ -94,6 +101,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -117,6 +125,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -178,6 +189,9 @@ fun PiksAppShell(
     onToggleTheme: () -> Unit,
     onLogout: () -> Unit,
     snackbarHostState: SnackbarHostState,
+    /** Full-height page over the main pane only (tablets keep the rail/sidebar visible), e.g. album chat. */
+    mainOverlayActive: Boolean = false,
+    mainOverlay: @Composable BoxScope.() -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -220,6 +234,9 @@ fun PiksAppShell(
             vaultStatus = vaultStatus,
             vaultAutoLockDeadlineMs = vaultAutoLockDeadlineMs,
             hasActiveBackgroundTask = hasActiveBackgroundTask,
+            // The permanent sidebar hosts Upload as its primary action (the top bar has none on tablets)
+            onUpload = if (shellLayout == PiksShellLayout.PERMANENT_DRAWER) onOpenUpload else null,
+            pendingUploadCount = pendingUploadCount,
             onSelect = ::selectSection,
             onVaultAction = onVaultAction,
             onToggleTheme = onToggleTheme,
@@ -234,6 +251,7 @@ fun PiksAppShell(
         drawerState = drawerState,
         // Disable edge-swipe opening while panning the interactive Places map (still allow closing when open)
         gesturesEnabled = shellLayout != PiksShellLayout.PERMANENT_DRAWER &&
+            !mainOverlayActive &&
             (section != NavSection.PLACES || drawerState.isOpen),
         drawerContent = {
             if (shellLayout != PiksShellLayout.PERMANENT_DRAWER) {
@@ -263,10 +281,16 @@ fun PiksAppShell(
             PiksShellLayout.RAIL -> {
                 PiksNavigationRail(
                     section = section,
+                    pendingUploadCount = pendingUploadCount,
                     onOpenMenu = {
                         shellFocusManager.clearFocus()
                         searchFocused = false
                         scope.launch { drawerState.open() }
+                    },
+                    onUpload = {
+                        shellFocusManager.clearFocus()
+                        searchFocused = false
+                        onOpenUpload()
                     },
                     onSelect = ::selectSection,
                 )
@@ -274,11 +298,15 @@ fun PiksAppShell(
             }
             PiksShellLayout.BOTTOM_BAR -> Unit
         }
+        val density = LocalDensity.current
+        var mainWidth by remember { mutableStateOf(Dp.Unspecified) }
         Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight(),
+                .fillMaxHeight()
+                .onSizeChanged { mainWidth = with(density) { it.width.toDp() } },
         ) {
+        CompositionLocalProvider(LocalPiksContentWidth provides mainWidth) {
         Scaffold(
             containerColor = c.canvas,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -317,6 +345,7 @@ fun PiksAppShell(
                         scope.launch { drawerState.open() }
                     },
                     showMenuButton = shellLayout == PiksShellLayout.BOTTOM_BAR,
+                    tabletChrome = shellLayout != PiksShellLayout.BOTTOM_BAR,
                     onLogoClick = {
                         shellFocusManager.clearFocus()
                         searchFocused = false
@@ -372,6 +401,8 @@ fun PiksAppShell(
                 }
             }
         }
+        mainOverlay()
+        }
         }
         }
     }
@@ -397,6 +428,7 @@ private fun PiksTopBar(
     onRetryConnection: () -> Unit,
     onOpenDrawer: () -> Unit,
     showMenuButton: Boolean,
+    tabletChrome: Boolean,
     onLogoClick: () -> Unit,
     onOpenUpload: () -> Unit,
     onOpenDownloads: () -> Unit,
@@ -420,24 +452,7 @@ private fun PiksTopBar(
             .background(c.surface)
             .statusBarsPadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(58.dp)
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (showMenuButton) {
-                IconButton(onClick = onOpenDrawer, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        imageVector = Icons.Outlined.Menu,
-                        contentDescription = "Open menu",
-                        tint = c.muted,
-                    )
-                }
-            }
-
+        val activityAnchor: @Composable () -> Unit = {
             // App icon beside search bar: loops splash-style animation during background activity
             Box {
                 if (hasActiveTask) {
@@ -736,10 +751,11 @@ private fun PiksTopBar(
                 }
             }
 
+        }
+        val searchField: @Composable (Modifier) -> Unit = { fieldModifier ->
             // Spacious search bar
             Row(
-                modifier = Modifier
-                    .weight(1f)
+                modifier = fieldModifier
                     .height(PiksControlHeight)
                     .clip(RoundedCornerShape(21.dp))
                     .background(c.surfaceSubtle.copy(alpha = 0.85f))
@@ -798,6 +814,8 @@ private fun PiksTopBar(
                 }
             }
 
+        }
+        val downloadsPill: @Composable () -> Unit = {
             // Live Downloads shortcut pill whenever downloads are in progress
             if (activeDownloadCount > 0) {
                 Box(
@@ -830,6 +848,55 @@ private fun PiksTopBar(
                 }
             }
 
+        }
+
+        if (tabletChrome) {
+            // Tablets: the sidebar/rail carries navigation, branding and Upload, so the bar is just a
+            // centered search field plus live activity indicators while something is running
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(PiksHeaderHeight)
+                    .padding(horizontal = 16.dp),
+            ) {
+                searchField(
+                    Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 112.dp)
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (hasActiveTask) activityAnchor()
+                    downloadsPill()
+                }
+            }
+        } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(PiksHeaderHeight)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (showMenuButton) {
+                IconButton(onClick = onOpenDrawer, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Menu,
+                        contentDescription = "Open menu",
+                        tint = c.muted,
+                    )
+                }
+            }
+            activityAnchor()
+            searchField(Modifier.weight(1f))
+            downloadsPill()
+
             // Upload button with live background count badge
             Box(
                 modifier = Modifier
@@ -860,6 +927,7 @@ private fun PiksTopBar(
                     }
                 }
             }
+        }
         }
 
         // Interactive search suggestions panel when focused & empty
@@ -1140,7 +1208,9 @@ private fun PiksBottomBar(
 @Composable
 private fun PiksNavigationRail(
     section: NavSection,
+    pendingUploadCount: Int,
     onOpenMenu: () -> Unit,
+    onUpload: () -> Unit,
     onSelect: (NavSection) -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -1154,6 +1224,21 @@ private fun PiksNavigationRail(
                     contentDescription = "Open menu",
                     tint = c.muted,
                 )
+            }
+            // Primary action lives in the rail on tablets (Material rail FAB)
+            FloatingActionButton(
+                onClick = onUpload,
+                containerColor = c.accent,
+                contentColor = Color.White,
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 0.dp, pressedElevation = 2.dp),
+            ) {
+                BadgedBox(
+                    badge = {
+                        if (pendingUploadCount > 0) Badge { Text(pendingUploadCount.toString()) }
+                    },
+                ) {
+                    Icon(Icons.Outlined.Upload, contentDescription = "Upload")
+                }
             }
         },
     ) {
@@ -1232,6 +1317,8 @@ private fun PiksDrawerContent(
     vaultStatus: VaultStatus,
     vaultAutoLockDeadlineMs: Long?,
     hasActiveBackgroundTask: Boolean,
+    onUpload: (() -> Unit)? = null,
+    pendingUploadCount: Int = 0,
     onSelect: (NavSection) -> Unit,
     onVaultAction: () -> Unit,
     onToggleTheme: () -> Unit,
@@ -1274,11 +1361,11 @@ private fun PiksDrawerContent(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Brand header matching web sidebar
+        // Brand header, the same height as the top bar so their dividers line up on tablets
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(66.dp)
+                .height(PiksHeaderHeight)
                 .padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1303,6 +1390,19 @@ private fun PiksDrawerContent(
             }
         }
         HorizontalDivider(color = c.border)
+
+        if (onUpload != null) {
+            // Primary action at the top of the permanent sidebar, like Compose in Gmail
+            ExtendedFloatingActionButton(
+                onClick = onUpload,
+                containerColor = c.accent,
+                contentColor = Color.White,
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 0.dp, pressedElevation = 2.dp),
+                icon = { Icon(Icons.Outlined.Upload, contentDescription = null) },
+                text = { Text(if (pendingUploadCount > 0) "Upload · $pendingUploadCount" else "Upload") },
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 14.dp),
+            )
+        }
 
         Column(
             modifier = Modifier

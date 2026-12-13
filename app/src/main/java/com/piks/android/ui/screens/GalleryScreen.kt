@@ -137,6 +137,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
@@ -171,6 +172,7 @@ import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksTagEditorSection
+import com.piks.android.ui.components.LocalPiksContentWidth
 import com.piks.android.ui.components.adaptiveGridColumns
 import com.piks.android.ui.components.piksBubbleReveal
 import com.piks.android.ui.theme.PiksThemeColors
@@ -417,8 +419,9 @@ fun GalleryScreen(
     val maxAutoScrollPx = with(density) { 18.dp.toPx() }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        // Tablets and landscape add columns so tiles stay about phone-sized
-        val gridColumns = adaptiveGridColumns(gridDensity.columns, maxWidth.value)
+        // Tablets and landscape add columns so tiles stay about phone-sized (same width source as Settings)
+        val paneWidth = LocalPiksContentWidth.current.takeIf { it.isSpecified } ?: maxWidth
+        val gridColumns = adaptiveGridColumns(gridDensity.columns, paneWidth.value)
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = onRefresh,
@@ -1028,7 +1031,7 @@ fun GalleryScreen(
                                 ) {
                                     Icon(
                                         imageVector = densityIcon,
-                                        contentDescription = "Change grid density (${gridDensity.columns} columns)",
+                                        contentDescription = "Change grid density ($gridColumns columns)",
                                         tint = c.muted,
                                         modifier = Modifier.size(16.dp),
                                     )

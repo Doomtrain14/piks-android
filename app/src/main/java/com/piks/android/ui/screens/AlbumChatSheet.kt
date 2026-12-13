@@ -744,31 +744,7 @@ fun AlbumChatSheet(
                                     ) {
                                         if (!isMine) {
                                             val avatarUrl = if (comment.hasAvatar) avatarUrlFor(comment.userId, comment.avatarUpdatedAt) else null
-                                            Box(
-                                                modifier = Modifier
-                                                    .padding(bottom = 2.dp)
-                                                    .size(28.dp)
-                                                    .clip(CircleShape)
-                                                    .background(c.accentSoft)
-                                                    .border(1.dp, c.borderStrong, CircleShape),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    text = FormatUtils.initials(displayName),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = c.accentInk,
-                                                    fontWeight = FontWeight.Bold,
-                                                )
-                                                if (avatarUrl != null) {
-                                                    AsyncImage(
-                                                        model = avatarUrl,
-                                                        contentDescription = displayName,
-                                                        imageLoader = imageLoader,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                    )
-                                                }
-                                            }
+                                            ChatAvatar(name = displayName, avatarUrl = avatarUrl, imageLoader = imageLoader)
                                             Spacer(Modifier.width(6.dp))
                                         }
 
@@ -1014,6 +990,15 @@ fun AlbumChatSheet(
                                                     )
                                                 }
                                             }
+                                        }
+
+                                        if (isMine) {
+                                            Spacer(Modifier.width(6.dp))
+                                            ChatAvatar(
+                                                name = displayName,
+                                                avatarUrl = if (comment.hasAvatar) avatarUrlFor(comment.userId, comment.avatarUpdatedAt) else null,
+                                                imageLoader = imageLoader,
+                                            )
                                         }
                                     }
                                 }
@@ -1476,6 +1461,37 @@ private fun formatChatRelativeTime(iso: String): String {
 
 private const val CHAT_DIM_ALPHA = 0.6f
 private const val CHAT_ITEM_FADE = 0.78f
+
+/** Member photo beside a message (initials until the photo loads or when there is none). */
+@Composable
+private fun ChatAvatar(name: String, avatarUrl: String?, imageLoader: ImageLoader) {
+    val c = PiksThemeColors.current
+    Box(
+        modifier = Modifier
+            .padding(bottom = 2.dp)
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(c.accentSoft)
+            .border(1.dp, c.borderStrong, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = FormatUtils.initials(name),
+            style = MaterialTheme.typography.labelSmall,
+            color = c.accentInk,
+            fontWeight = FontWeight.Bold,
+        )
+        if (avatarUrl != null) {
+            AsyncImage(
+                model = avatarUrl,
+                contentDescription = name,
+                imageLoader = imageLoader,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
 
 /** Entrance pop matches the photo grid: 0.62 → 1 spring with a short wave stagger (newest first). */
 private const val CHAT_ENTRANCE_SCALE = 0.62f

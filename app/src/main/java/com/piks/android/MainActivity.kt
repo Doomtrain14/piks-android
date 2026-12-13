@@ -577,6 +577,54 @@ private fun PiksRootApp(
             onToggleTheme = viewModel::toggleTheme,
             onLogout = viewModel::logout,
             snackbarHostState = snackbarHostState,
+            mainOverlayActive = state.chatTargetAlbum != null,
+            mainOverlay = {
+            // Shared album conversation: a solid page pushed in from the right over the main pane (tablets keep
+            // the rail/sidebar visible), with the same spring as iOS and no cross-fade
+            val lastChatAlbum = remember { arrayOfNulls<AlbumSummary>(1) }
+            SideEffect { state.chatTargetAlbum?.let { lastChatAlbum[0] = it } }
+            val chatSlideSpec = spring<IntOffset>(dampingRatio = 0.92f, stiffness = 280f)
+            AnimatedVisibility(
+                visible = state.chatTargetAlbum != null,
+                enter = slideInHorizontally(chatSlideSpec) { it },
+                exit = slideOutHorizontally(chatSlideSpec) { it },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(20f),
+            ) {
+                val chatAlbum = state.chatTargetAlbum ?: lastChatAlbum[0]
+                if (chatAlbum != null) key(chatAlbum.id) {
+                    AlbumChatSheet(
+                        album = chatAlbum,
+                        currentUserId = user.id,
+                        initialMedia = state.chatAttachedMedia,
+                        vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED,
+                        shareKeyVersion = shareKeyVersion,
+                        imageLoader = viewModel.container.imageLoader,
+                        avatarUrlFor = { userId, updatedAt ->
+                            if (state.serverUrl.isNotBlank()) {
+                                viewModel.container.api.userAvatarUrl(userId, updatedAt)
+                            } else {
+                                null
+                            }
+                        },
+                        onLoadComments = viewModel::loadAlbumComments,
+                        cachedConversation = remember(chatAlbum.id) { viewModel.cachedAlbumComments(chatAlbum.id) },
+                        pageSettled = transition.currentState == EnterExitState.Visible,
+                        onPostComment = viewModel::postAlbumComment,
+                        onDeleteComment = viewModel::deleteAlbumComment,
+                        onToggleReaction = viewModel::toggleCommentReaction,
+                        realtimeEvents = viewModel.realtimeEvents,
+                        sseConnected = state.sseConnected,
+                        onMarkRead = viewModel::markAlbumCommentsRead,
+                        onOpenMedia = viewModel::openMediaFromChat,
+                        onShowToast = viewModel::showToast,
+                        onTyping = viewModel::sendTyping,
+                        onDismiss = viewModel::closeAlbumChat,
+                    )
+                }
+            }
+            },
         ) {
             val navTarget = Pair(state.section, state.selectedAlbumId)
             AnimatedContent(
@@ -977,51 +1025,6 @@ private fun PiksRootApp(
         }
         }
 
-        // Full-screen shared album conversation: a solid page pushed in from the right with the same
-        // spring as iOS (no cross-fade, so the gallery never shows through while it moves)
-        val lastChatAlbum = remember { arrayOfNulls<AlbumSummary>(1) }
-        SideEffect { state.chatTargetAlbum?.let { lastChatAlbum[0] = it } }
-        val chatSlideSpec = spring<IntOffset>(dampingRatio = 0.92f, stiffness = 280f)
-        AnimatedVisibility(
-            visible = state.chatTargetAlbum != null,
-            enter = slideInHorizontally(chatSlideSpec) { it },
-            exit = slideOutHorizontally(chatSlideSpec) { it },
-            modifier = Modifier
-                .fillMaxSize()
-                .zIndex(20f),
-        ) {
-            val chatAlbum = state.chatTargetAlbum ?: lastChatAlbum[0]
-            if (chatAlbum != null) key(chatAlbum.id) {
-                AlbumChatSheet(
-                    album = chatAlbum,
-                    currentUserId = user.id,
-                    initialMedia = state.chatAttachedMedia,
-                    vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED,
-                    shareKeyVersion = shareKeyVersion,
-                    imageLoader = viewModel.container.imageLoader,
-                    avatarUrlFor = { userId, updatedAt ->
-                        if (state.serverUrl.isNotBlank()) {
-                            viewModel.container.api.userAvatarUrl(userId, updatedAt)
-                        } else {
-                            null
-                        }
-                    },
-                    onLoadComments = viewModel::loadAlbumComments,
-                    cachedConversation = remember(chatAlbum.id) { viewModel.cachedAlbumComments(chatAlbum.id) },
-                    pageSettled = transition.currentState == EnterExitState.Visible,
-                    onPostComment = viewModel::postAlbumComment,
-                    onDeleteComment = viewModel::deleteAlbumComment,
-                    onToggleReaction = viewModel::toggleCommentReaction,
-                    realtimeEvents = viewModel.realtimeEvents,
-                    sseConnected = state.sseConnected,
-                    onMarkRead = viewModel::markAlbumCommentsRead,
-                    onOpenMedia = viewModel::openMediaFromChat,
-                    onShowToast = viewModel::showToast,
-                    onTyping = viewModel::sendTyping,
-                    onDismiss = viewModel::closeAlbumChat,
-                )
-            }
-        }
         // Global floating toast banner with live 5s Undo countdown (works over both gallery & Lightbox)
         val toastBottomPad = when {
             state.showInitialSetupWizard || state.lightboxIndex != null || state.editingMedia != null -> 20.dp

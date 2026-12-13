@@ -2,8 +2,12 @@ package com.piks.android.ui.components
 
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import kotlin.math.floor
 
 /**
@@ -15,6 +19,9 @@ enum class PiksShellLayout { BOTTOM_BAR, RAIL, PERMANENT_DRAWER }
 
 private const val TABLET_MIN_SMALLEST_WIDTH_DP = 600
 private const val EXPANDED_MIN_WIDTH_DP = 840
+
+/** Shared height of the top bar and the sidebar header so their bottom borders form one line. */
+val PiksHeaderHeight = 58.dp
 
 /** Widest common phone in portrait; wider windows add grid columns instead of enlarging tiles. */
 private const val PHONE_REFERENCE_WIDTH_DP = 440f
@@ -37,6 +44,16 @@ fun currentPiksShellLayout(): PiksShellLayout {
 fun adaptiveGridColumns(baseColumns: Int, availableWidthDp: Float): Int {
     val scaled = floor(availableWidthDp * baseColumns / PHONE_REFERENCE_WIDTH_DP).toInt()
     return scaled.coerceIn(baseColumns, maxOf(baseColumns, MAX_GRID_COLUMNS))
+}
+
+/** Width of the main content pane (window minus the tablet rail or sidebar), provided by the app shell. */
+val LocalPiksContentWidth = compositionLocalOf { Dp.Unspecified }
+
+/** Columns the photo grid really shows for [baseColumns] in the current main pane (for labels and previews). */
+@Composable
+fun effectiveGridColumns(baseColumns: Int): Int {
+    val width = LocalPiksContentWidth.current
+    return if (width.isSpecified) adaptiveGridColumns(baseColumns, width.value) else baseColumns
 }
 
 /** [GridCells.Fixed]-style equal columns whose count follows [adaptiveGridColumns]. */

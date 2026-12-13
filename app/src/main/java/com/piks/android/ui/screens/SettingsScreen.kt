@@ -136,10 +136,9 @@ import com.piks.android.ui.components.PiksIconVaultShield
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSecondaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
-import com.piks.android.ui.components.PiksShellLayout
 import com.piks.android.ui.components.PiksSurfaceCard
 import com.piks.android.ui.components.PiksTextField
-import com.piks.android.ui.components.currentPiksShellLayout
+import com.piks.android.ui.components.effectiveGridColumns
 import com.piks.android.ui.theme.PIKS_ACCENT_PRESETS
 import com.piks.android.ui.theme.PiksThemeColors
 import com.piks.android.ui.theme.parseAccentColor
@@ -517,7 +516,7 @@ fun SettingsScreen(
             HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
 
             val gridSummary = buildString {
-                append("${gridDensity.columns} columns")
+                append("${effectiveGridColumns(gridDensity.columns)} columns")
                 append(if (gridAspect == GridAspect.PORTRAIT) " · Portrait" else " · Square")
                 append(
                     when (gridSpacing) {
@@ -807,27 +806,21 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text("Photo grid", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                // Counts match what the grid shows here: wider screens (tablets, landscape) fit more columns
                 PhotoGridPreview(
-                    columns = gridDensity.columns,
+                    columns = effectiveGridColumns(gridDensity.columns),
                     portrait = gridAspect == GridAspect.PORTRAIT,
                     spacing = gridSpacing,
                     rounded = roundedGridCorners,
                 )
-                if (currentPiksShellLayout() != PiksShellLayout.BOTTOM_BAR) {
-                    Text(
-                        text = "Columns are for phone width. On this tablet Piks adds columns to fill the screen.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.muted,
-                    )
-                }
                 CompactInlineSelectorRow(
                     label = "Columns",
                     options = listOf(
-                        GridDensity.LARGE to "2",
-                        GridDensity.COMFORTABLE to "3",
-                        GridDensity.COMPACT to "4",
-                        GridDensity.CONDENSED to "5",
-                    ),
+                        GridDensity.LARGE,
+                        GridDensity.COMFORTABLE,
+                        GridDensity.COMPACT,
+                        GridDensity.CONDENSED,
+                    ).map { it to effectiveGridColumns(it.columns).toString() },
                     selected = gridDensity,
                     onSelect = onSetGridDensity,
                 )
