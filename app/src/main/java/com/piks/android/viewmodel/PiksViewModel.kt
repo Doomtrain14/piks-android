@@ -14,6 +14,7 @@ import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AdminOverview
 import com.piks.android.data.api.AdminUserSummary
 import com.piks.android.data.api.AlbumActivityNotification
+import com.piks.android.data.api.AlbumCommentsResponse
 import com.piks.android.data.api.AlbumComment
 import com.piks.android.data.api.AlbumPublicLink
 import com.piks.android.data.api.AlbumShareDetails
@@ -2941,8 +2942,14 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    suspend fun loadAlbumComments(albumId: String): List<AlbumComment> =
-        container.api.listAlbumComments(albumId).comments
+    suspend fun loadAlbumComments(albumId: String): AlbumCommentsResponse =
+        container.api.listAlbumComments(albumId)
+
+    fun sendTyping(albumId: String, typing: Boolean) {
+        viewModelScope.launch {
+            runCatching { container.api.sendTyping(albumId, typing) }
+        }
+    }
 
     suspend fun postAlbumComment(
         albumId: String,

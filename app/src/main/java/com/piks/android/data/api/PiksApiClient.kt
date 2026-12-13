@@ -912,6 +912,12 @@ class PiksApiClient(
         ).comment
     }
 
+    /** Tells the other album members this user is (or stopped) typing (server v0.1.12+). */
+    suspend fun sendTyping(albumId: String, typing: Boolean) {
+        val body = buildJsonObject { put("typing", typing) }
+        requestJson("POST", "/api/albums/${encodeSegment(albumId)}/typing", body, OkResponse.serializer())
+    }
+
     suspend fun listNotifications(unreadOnly: Boolean = true, limit: Int = 30): NotificationsResponse {
         val q = if (unreadOnly) "unreadOnly=true&limit=$limit" else "limit=$limit"
         return requestJson("GET", "/api/notifications?$q", serializer = NotificationsResponse.serializer())

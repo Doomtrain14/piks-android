@@ -38,6 +38,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.key
+import androidx.compose.runtime.SideEffect
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
@@ -963,20 +967,21 @@ private fun PiksRootApp(
         }
         }
 
-        // Full-screen shared album conversation (slides in from the right like a pushed page)
-        AnimatedContent(
-            targetState = state.chatTargetAlbum,
-            contentKey = { it?.id },
-            transitionSpec = {
-                (slideInHorizontally(tween(280)) { it } + fadeIn(tween(200))) togetherWith
-                    (slideOutHorizontally(tween(240)) { it } + fadeOut(tween(200)))
-            },
-            label = "albumChat",
+        // Full-screen shared album conversation: a solid page pushed in from the right with the same
+        // spring as iOS (no cross-fade, so the gallery never shows through while it moves)
+        val lastChatAlbum = remember { arrayOfNulls<AlbumSummary>(1) }
+        SideEffect { state.chatTargetAlbum?.let { lastChatAlbum[0] = it } }
+        val chatSlideSpec = spring<IntOffset>(dampingRatio = 0.92f, stiffness = 280f)
+        AnimatedVisibility(
+            visible = state.chatTargetAlbum != null,
+            enter = slideInHorizontally(chatSlideSpec) { it },
+            exit = slideOutHorizontally(chatSlideSpec) { it },
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(20f),
-        ) { chatAlbum ->
-            if (chatAlbum != null) {
+        ) {
+            val chatAlbum = state.chatTargetAlbum ?: lastChatAlbum[0]
+            if (chatAlbum != null) key(chatAlbum.id) {
                 AlbumChatSheet(
                     album = chatAlbum,
                     currentUserId = user.id,
@@ -1000,6 +1005,7 @@ private fun PiksRootApp(
                     onMarkRead = viewModel::markAlbumCommentsRead,
                     onOpenMedia = viewModel::openMediaFromChat,
                     onShowToast = viewModel::showToast,
+                    onTyping = viewModel::sendTyping,
                     onDismiss = viewModel::closeAlbumChat,
                 )
             }

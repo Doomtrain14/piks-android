@@ -650,6 +650,8 @@ fun PlacesScreen(
     val pinDrawableCache = remember { HashMap<String, BitmapDrawable>() }
     val thumbBitmapCache = remember { HashMap<String, Bitmap>() }
     val activeMarkers = remember { LinkedHashMap<String, Marker>() }
+    // Photos whose pin already popped in; regrouping on zoom reuses these covers without re-animating
+    val poppedPinKeys = remember { HashSet<String>() }
     var lastMarkerAccentArgb by remember { mutableStateOf(accentArgb) }
 
     LaunchedEffect(clusters, accentArgb, vaultUnlocked) {
@@ -714,7 +716,10 @@ fun PlacesScreen(
                 }
                 activeMarkers[cluster.id] = marker
                 mapView.overlays.add(marker)
-                marker.popIn(mapView, delayMs = (newMarkerCount++ * 28L).coerceAtMost(320L))
+                val popKey = cluster.items.firstOrNull()?.item?.id ?: cluster.id
+                if (poppedPinKeys.add(popKey)) {
+                    marker.popIn(mapView, delayMs = (newMarkerCount++ * 28L).coerceAtMost(320L))
+                }
                 changed = true
             }
             if (coverItem != null && coverId != null && thumbBitmapCache[coverId] == null) {

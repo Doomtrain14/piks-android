@@ -1,6 +1,26 @@
 package com.piks.android.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.material.icons.outlined.Done
+import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.piks.android.data.api.AlbumChatReceipt
+import com.piks.android.data.api.AlbumCommentsResponse
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.sin
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
@@ -10,15 +30,9 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
@@ -231,7 +245,7 @@ fun AlbumChatSheet(
     shareKeyVersion: Long,
     imageLoader: ImageLoader,
     avatarUrlFor: (userId: String, avatarUpdatedAt: String?) -> String?,
-    onLoadComments: suspend (albumId: String) -> List<AlbumComment>,
+    onLoadComments: suspend (albumId: String) -> AlbumCommentsResponse,
     onPostComment: suspend (albumId: String, body: String, parentId: String?, mediaId: String?) -> AlbumComment,
     onDeleteComment: suspend (albumId: String, commentId: String) -> Unit,
     onToggleReaction: suspend (albumId: String, commentId: String, emoji: String) -> AlbumComment,
@@ -240,6 +254,7 @@ fun AlbumChatSheet(
     onMarkRead: (albumId: String) -> Unit,
     onOpenMedia: (album: AlbumSummary, mediaId: String) -> Unit,
     onShowToast: (String) -> Unit = {},
+    onTyping: (albumId: String, typing: Boolean) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -251,8 +266,11 @@ fun AlbumChatSheet(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val composerFocus = remember { FocusRequester() }
-    val messagesAreaCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
-
+    val rootCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    // Messages only count as seen while this page is actually on screen
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val latestResumed by rememberUpdatedState(isResumed)
     fun dismissKeyboard() {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
@@ -271,7 +289,18 @@ fun AlbumChatSheet(
     var replyingTo by remember { mutableStateOf<AlbumComment?>(null) }
     var attachedMedia by remember(album.id, initialMedia?.id) { mutableStateOf(initialMedia) }
     var actionTarget by remember { mutableStateOf<ChatActionTarget?>(null) }
-
+    var lastActionId by remember { mutableStateOf<String?>(null) }
+    var receipts by remember(album.id) { mutableStateOf<Map<String, AlbumChatReceipt>>(emptyMap()) }
+    var typingPeers by remember(album.id) { mutableStateOf<Map<String, TypingPeer>>(emptyMap()) }
+    val dimProgress by animateFloatAsState(
+        targetValue = if (actionTarget != null) 1f else 0f,
+        animationSpec = tween(180),
+        label = "chatDim",
+    )
+    val dimOverlay = Modifier.drawWithContent {
+        drawContent()
+        if (dimProgress > 0f) drawRect(Color.Black.copy(alpha = CHAT_DIM_ALPHA * dimProgress))
+    }
     BackHandler {
         if (actionTarget != null) actionTarget = null else onDismiss()
     }
@@ -283,19 +312,50 @@ fun AlbumChatSheet(
     }
 
     val commentsById = remember(comments) { comments.associateBy { it.id } }
+    val displayComments = remember(comments) { comments.distinctBy { it.id } }
+    val lastMineId = remember(displayComments, currentUserId) {
+        displayComments.lastOrNull { it.userId == currentUserId }?.id
+    }
+
+    // Delivery state of my messages from the other members' receipts (hidden on servers without receipts)
+    fun deliveryStatus(comment: AlbumComment): ChatDeliveryStatus? {
+        if (comment.userId != currentUserId || receipts.isEmpty()) return null
+        return when {
+            receipts.values.any { (it.readAt ?: "") >= comment.createdAt } -> ChatDeliveryStatus.SEEN
+            receipts.values.any { (it.deliveredAt ?: "") >= comment.createdAt } -> ChatDeliveryStatus.DELIVERED
+            else -> ChatDeliveryStatus.SENT
+        }
+    }
+
+    fun seenCaption(comment: AlbumComment): String? {
+        return when (deliveryStatus(comment) ?: return null) {
+            ChatDeliveryStatus.SEEN -> {
+                val seenBy = receipts.values.filter { (it.readAt ?: "") >= comment.createdAt }
+                when {
+                    seenBy.size == receipts.size && receipts.size == 1 -> "Seen"
+                    seenBy.size == receipts.size -> "Seen by everyone"
+                    else -> "Seen by " + seenBy.joinToString(", ") { it.displayName.substringBefore(' ') }
+                }
+            }
+            ChatDeliveryStatus.DELIVERED -> "Delivered"
+            ChatDeliveryStatus.SENT -> "Sent"
+        }
+    }
     val myBubbleShape = rememberChatBubbleShape(isMine = true)
     val otherBubbleShape = rememberChatBubbleShape(isMine = false)
 
     suspend fun refresh(initial: Boolean) {
         if (initial) loading = true
         try {
-            val fetched = onLoadComments(album.id)
+            val response = onLoadComments(album.id)
+            val fetched = response.comments
+            receipts = response.receipts.filter { it.userId != currentUserId }.associateBy { it.userId }
             if (initialLoadDone) {
                 val existingIds = comments.map { it.id }.toSet()
                 val newlyArrived = fetched.filter { it.id !in existingIds }
                 if (newlyArrived.isNotEmpty()) {
                     animatedCommentIds = animatedCommentIds + newlyArrived.map { it.id }
-                    onMarkRead(album.id)
+                    if (latestResumed) onMarkRead(album.id)
                 }
             } else {
                 initialLoadDone = true
@@ -316,6 +376,14 @@ fun AlbumChatSheet(
         }
     }
 
+    // One reaction per member: picking a different emoji first removes the previous one
+    suspend fun reactExclusively(commentId: String, emoji: String): AlbumComment {
+        val current = comments.firstOrNull { it.id == commentId }
+        val previous = current?.reactions?.firstOrNull { it.reactedByMe && it.emoji != emoji }?.emoji
+        if (previous != null) onToggleReaction(album.id, commentId, previous)
+        return onToggleReaction(album.id, commentId, emoji)
+    }
+
     // Auto-hide keyboard and the message menu the instant the list scrolls
     LaunchedEffect(listState.isScrollInProgress) {
         if (listState.isScrollInProgress) {
@@ -332,11 +400,25 @@ fun AlbumChatSheet(
             when (evt.type) {
                 "comment_created" -> {
                     val created = evt.comment ?: return@collect
+                    typingPeers = typingPeers - created.userId
                     if (comments.none { it.id == created.id }) {
                         animatedCommentIds = animatedCommentIds + created.id
                         comments = comments.upsertComment(created)
-                        onMarkRead(album.id)
+                        if (latestResumed && created.userId != currentUserId) onMarkRead(album.id)
                     }
+                }
+                "typing" -> {
+                    val uid = evt.userId ?: return@collect
+                    if (uid == currentUserId) return@collect
+                    typingPeers = if (evt.typing != false) {
+                        typingPeers + (uid to TypingPeer(evt.displayName ?: "Someone", System.currentTimeMillis() + 6_000L))
+                    } else {
+                        typingPeers - uid
+                    }
+                }
+                "chat_receipt" -> {
+                    val receipt = evt.receipt ?: return@collect
+                    if (receipt.userId != currentUserId) receipts = receipts + (receipt.userId to receipt)
                 }
                 "comment_updated" -> {
                     val updated = evt.comment ?: return@collect
@@ -350,22 +432,88 @@ fun AlbumChatSheet(
         }
     }
 
+    // Drop typing indicators that stopped refreshing (sender closed the app, lost connection…)
+    LaunchedEffect(typingPeers.isNotEmpty()) {
+        while (typingPeers.isNotEmpty()) {
+            delay(1_000L)
+            val now = System.currentTimeMillis()
+            typingPeers = typingPeers.filterValues { it.expiresAtMs > now }
+        }
+    }
+
+    // Tell others we're typing: refresh every few seconds while typing, stop after 5 s idle or when cleared
+    var typingAnnounced by remember { mutableStateOf(false) }
+    var lastTypingSentAt by remember { mutableStateOf(0L) }
+    LaunchedEffect(draftText, serverUnsupported) {
+        if (serverUnsupported) return@LaunchedEffect
+        if (draftText.isNotBlank()) {
+            val now = System.currentTimeMillis()
+            if (!typingAnnounced || now - lastTypingSentAt > 3_500L) {
+                onTyping(album.id, true)
+                lastTypingSentAt = now
+                typingAnnounced = true
+            }
+            delay(5_000L)
+            onTyping(album.id, false)
+            typingAnnounced = false
+        } else if (typingAnnounced) {
+            onTyping(album.id, false)
+            typingAnnounced = false
+        }
+    }
+    val latestTypingAnnounced by rememberUpdatedState(typingAnnounced)
+    DisposableEffect(album.id) {
+        onDispose { if (latestTypingAnnounced) onTyping(album.id, false) }
+    }
+
     val latestSseConnected by rememberUpdatedState(sseConnected)
     LaunchedEffect(album.id) {
         refresh(initial = true)
-        onMarkRead(album.id)
+        if (latestResumed) onMarkRead(album.id)
         while (isActive && !serverUnsupported) {
             delay(if (latestSseConnected) 20_000L else 3_000L)
+            if (latestResumed) refresh(initial = false)
+        }
+    }
+
+    // Returning to the app with the conversation open: catch up and mark it seen
+    LaunchedEffect(isResumed) {
+        if (isResumed && initialLoadDone) {
             refresh(initial = false)
+            onMarkRead(album.id)
         }
     }
 
-    LaunchedEffect(comments.lastOrNull()?.id) {
-        if (comments.isNotEmpty()) {
-            listState.animateScrollToItem(comments.lastIndex)
+    // First message of each day gets a date break above it
+    val dayBreaks = remember(displayComments) {
+        val out = HashMap<String, String>()
+        var previous: LocalDate? = null
+        for (cm in displayComments) {
+            val day = chatDay(cm.createdAt)
+            if (day != null && day != previous) {
+                out[cm.id] = chatDayLabel(day)
+                previous = day
+            }
+        }
+        out
+    }
+    val listItemCount = displayComments.size + dayBreaks.size + if (typingPeers.isNotEmpty()) 1 else 0
+    LaunchedEffect(displayComments.lastOrNull()?.id) {
+        if (listItemCount > 0) listState.animateScrollToItem(listItemCount - 1)
+    }
+    LaunchedEffect(typingPeers.isNotEmpty()) {
+        if (typingPeers.isNotEmpty() && listItemCount > 0) {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (lastVisible >= listItemCount - 3) listState.animateScrollToItem(listItemCount - 1)
         }
     }
+    val typingLabel = typingLabel(typingPeers.values.map { it.name })
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { rootCoords[0] = it },
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -376,6 +524,7 @@ fun AlbumChatSheet(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(dimOverlay)
                 .background(c.surface)
                 .statusBarsPadding()
                 .height(60.dp)
@@ -398,17 +547,27 @@ fun AlbumChatSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (sseConnected) c.success else c.subtle),
-                    )
-                    Text(
-                        text = "${if (sseConnected) "Live" else "Syncing…"} · ${comments.size} ${if (comments.size == 1) "message" else "messages"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (sseConnected) c.success else c.muted,
-                    )
+                    if (typingLabel != null) {
+                        Text(
+                            text = typingLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (sseConnected) c.success else c.subtle),
+                        )
+                        Text(
+                            text = "${if (sseConnected) "Live" else "Syncing…"} · ${comments.size} ${if (comments.size == 1) "message" else "messages"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (sseConnected) c.success else c.muted,
+                        )
+                    }
                 }
             }
         }
@@ -439,13 +598,19 @@ fun AlbumChatSheet(
                 .weight(1f)
                 .fillMaxWidth()
                 .background(c.canvas)
-                .onGloballyPositioned { messagesAreaCoords[0] = it }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = { dismissKeyboard() },
                 ),
         ) {
+            // Dims the chat background under the bubbles while a message is pressed
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer { alpha = dimProgress }
+                    .background(Color.Black.copy(alpha = CHAT_DIM_ALPHA)),
+            )
             when {
                 loading && comments.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -483,279 +648,316 @@ fun AlbumChatSheet(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(comments.distinctBy { it.id }, key = { it.id }) { comment ->
-                            val isMine = comment.userId == currentUserId
-                            val canDelete = isMine || !album.isSharedWithMe
-                            val parent = comment.parentId?.let { commentsById[it] }
-                            val replyAuthor = comment.replyToDisplayName ?: parent?.displayName
-                            val replySnippet = comment.replyToBody ?: parent?.body
-                            val displayName = comment.displayName.ifBlank { comment.username.ifBlank { "Member" } }
+                        displayComments.forEach { comment ->
+                            dayBreaks[comment.id]?.let { label ->
+                                item(key = "day-${comment.id}", contentType = "day") {
+                                    ChatDateBreak(
+                                        label = label,
+                                        modifier = Modifier
+                                            .animateItem()
+                                            .graphicsLayer { alpha = 1f - CHAT_ITEM_FADE * dimProgress },
+                                    )
+                                }
+                            }
+                            item(key = comment.id, contentType = "message") {
+                                val isMine = comment.userId == currentUserId
+                                val canDelete = isMine || !album.isSharedWithMe
+                                val parent = comment.parentId?.let { commentsById[it] }
+                                val replyAuthor = comment.replyToDisplayName ?: parent?.displayName
+                                val replySnippet = comment.replyToBody ?: parent?.body
+                                val displayName = comment.displayName.ifBlank { comment.username.ifBlank { "Member" } }
 
-                            val bubbleShape = if (isMine) myBubbleShape else otherBubbleShape
-                            val primaryText = if (isMine) Color.White else c.ink
-                            val secondaryText = if (isMine) Color.White.copy(alpha = 0.78f) else c.subtle
-                            val innerCardBg = if (isMine) Color.White.copy(alpha = 0.16f) else c.surfaceSubtle
-                            val innerCardBorder = if (isMine) Color.White.copy(alpha = 0.24f) else c.border
+                                val bubbleShape = if (isMine) myBubbleShape else otherBubbleShape
+                                val primaryText = if (isMine) Color.White else c.ink
+                                val secondaryText = if (isMine) Color.White.copy(alpha = 0.78f) else c.subtle
+                                val innerCardBg = if (isMine) Color.White.copy(alpha = 0.16f) else c.surfaceSubtle
+                                val innerCardBorder = if (isMine) Color.White.copy(alpha = 0.24f) else c.border
 
-                            ChatBubblePopBox(
-                                isMine = isMine,
-                                animate = comment.id in animatedCommentIds,
-                                // Smoothly fades out deleted messages and slides the rest into place
-                                modifier = Modifier.animateItem(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
-                                    verticalAlignment = Alignment.Bottom,
+                                ChatBubblePopBox(
+                                    isMine = isMine,
+                                    animate = comment.id in animatedCommentIds,
+                                    // Smoothly fades out deleted messages and slides the rest into place
+                                    modifier = Modifier
+                                        .animateItem()
+                                        .graphicsLayer {
+                                            alpha = if (comment.id == lastActionId) 1f else 1f - CHAT_ITEM_FADE * dimProgress
+                                        },
                                 ) {
-                                    if (!isMine) {
-                                        val avatarUrl = if (comment.hasAvatar) avatarUrlFor(comment.userId, comment.avatarUpdatedAt) else null
-                                        Box(
-                                            modifier = Modifier
-                                                .padding(bottom = 2.dp)
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .background(c.accentSoft)
-                                                .border(1.dp, c.borderStrong, CircleShape),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = FormatUtils.initials(displayName),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = c.accentInk,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                            if (avatarUrl != null) {
-                                                AsyncImage(
-                                                    model = avatarUrl,
-                                                    contentDescription = displayName,
-                                                    imageLoader = imageLoader,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                )
-                                            }
-                                        }
-                                        Spacer(Modifier.width(6.dp))
-                                    }
-
-                                    Column(
-                                        modifier = Modifier.widthIn(min = 120.dp, max = 300.dp),
-                                        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
+                                        verticalAlignment = Alignment.Bottom,
                                     ) {
-                                        // Speech bubble with left/right curved tail (press & hold for reactions + menu)
-                                        val bubbleCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
-                                        val isActionTarget = actionTarget?.comment?.id == comment.id
-                                        val pressScale by animateFloatAsState(
-                                            targetValue = if (isActionTarget) 1.04f else 1f,
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessMedium,
-                                            ),
-                                            label = "bubblePress",
-                                        )
-                                        Column(
-                                            modifier = Modifier
-                                                .onGloballyPositioned { bubbleCoords[0] = it }
-                                                .graphicsLayer {
-                                                    scaleX = pressScale
-                                                    scaleY = pressScale
-                                                    transformOrigin = TransformOrigin(if (isMine) 1f else 0f, 0.5f)
-                                                }
-                                                .clip(bubbleShape)
-                                                .combinedClickable(
-                                                    onClick = { dismissKeyboard() },
-                                                    onLongClick = {
-                                                        val area = messagesAreaCoords[0]
-                                                        val bubble = bubbleCoords[0]
-                                                        if (area != null && bubble != null && area.isAttached && bubble.isAttached) {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            dismissKeyboard()
-                                                            actionTarget = ChatActionTarget(
-                                                                comment = comment,
-                                                                isMine = isMine,
-                                                                canDelete = canDelete,
-                                                                bounds = area.localBoundingBoxOf(bubble, clipBounds = false),
-                                                            )
-                                                        }
-                                                    },
-                                                )
-                                                .background(if (isMine) c.accent else c.surface)
-                                                .then(
-                                                    if (isMine) Modifier else Modifier.border(1.dp, c.border, bubbleShape),
-                                                )
-                                                .padding(
-                                                    start = if (isMine) 12.dp else 19.dp,
-                                                    end = if (isMine) 19.dp else 12.dp,
-                                                    top = 8.dp,
-                                                    bottom = 9.dp,
-                                                ),
-                                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
+                                        if (!isMine) {
+                                            val avatarUrl = if (comment.hasAvatar) avatarUrlFor(comment.userId, comment.avatarUpdatedAt) else null
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(bottom = 2.dp)
+                                                    .size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .background(c.accentSoft)
+                                                    .border(1.dp, c.borderStrong, CircleShape),
+                                                contentAlignment = Alignment.Center,
                                             ) {
-                                                if (!isMine) {
-                                                    Text(
-                                                        text = displayName,
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        color = c.accent,
-                                                        fontWeight = FontWeight.Bold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                    Spacer(Modifier.width(6.dp))
-                                                }
                                                 Text(
-                                                    text = formatChatRelativeTime(comment.createdAt),
+                                                    text = FormatUtils.initials(displayName),
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = secondaryText,
+                                                    color = c.accentInk,
+                                                    fontWeight = FontWeight.Bold,
                                                 )
-                                            }
-
-                                            // Quoted reply block
-                                            if (!replyAuthor.isNullOrBlank() && !replySnippet.isNullOrBlank()) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(innerCardBg)
-                                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .width(3.dp)
-                                                            .height(28.dp)
-                                                            .clip(RoundedCornerShape(2.dp))
-                                                            .background(if (isMine) Color.White.copy(alpha = 0.85f) else c.accent),
+                                                if (avatarUrl != null) {
+                                                    AsyncImage(
+                                                        model = avatarUrl,
+                                                        contentDescription = displayName,
+                                                        imageLoader = imageLoader,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize(),
                                                     )
-                                                    Column(modifier = Modifier.weight(1f)) {
+                                                }
+                                            }
+                                            Spacer(Modifier.width(6.dp))
+                                        }
+
+                                        Column(
+                                            modifier = Modifier.widthIn(min = 120.dp, max = 300.dp),
+                                            horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            // Speech bubble with left/right curved tail (press & hold for reactions + menu)
+                                            val bubbleCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+                                            val isActionTarget = actionTarget?.comment?.id == comment.id
+                                            val pressScale by animateFloatAsState(
+                                                targetValue = if (isActionTarget) 1.04f else 1f,
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                    stiffness = Spring.StiffnessMedium,
+                                                ),
+                                                label = "bubblePress",
+                                            )
+                                            Column(
+                                                modifier = Modifier
+                                                    .onGloballyPositioned { bubbleCoords[0] = it }
+                                                    .graphicsLayer {
+                                                        scaleX = pressScale
+                                                        scaleY = pressScale
+                                                        transformOrigin = TransformOrigin(if (isMine) 1f else 0f, 0.5f)
+                                                    }
+                                                    .clip(bubbleShape)
+                                                    .combinedClickable(
+                                                        onClick = { dismissKeyboard() },
+                                                        onLongClick = {
+                                                            val area = rootCoords[0]
+                                                            val bubble = bubbleCoords[0]
+                                                            if (area != null && bubble != null && area.isAttached && bubble.isAttached) {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                dismissKeyboard()
+                                                                lastActionId = comment.id
+                                                                actionTarget = ChatActionTarget(
+                                                                    comment = comment,
+                                                                    isMine = isMine,
+                                                                    canDelete = canDelete,
+                                                                    bounds = area.localBoundingBoxOf(bubble, clipBounds = false),
+                                                                )
+                                                            }
+                                                        },
+                                                    )
+                                                    .background(if (isMine) c.accent else c.surface)
+                                                    .then(
+                                                        if (isMine) Modifier else Modifier.border(1.dp, c.border, bubbleShape),
+                                                    )
+                                                    .padding(
+                                                        start = if (isMine) 12.dp else 19.dp,
+                                                        end = if (isMine) 19.dp else 12.dp,
+                                                        top = 8.dp,
+                                                        bottom = 9.dp,
+                                                    ),
+                                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    if (!isMine) {
                                                         Text(
-                                                            text = replyAuthor,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = if (isMine) Color.White else c.accentInk,
-                                                            fontWeight = FontWeight.SemiBold,
+                                                            text = displayName,
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = c.accent,
+                                                            fontWeight = FontWeight.Bold,
                                                             maxLines = 1,
-                                                        )
-                                                        Text(
-                                                            text = replySnippet,
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = if (isMine) Color.White.copy(alpha = 0.85f) else c.muted,
-                                                            maxLines = 2,
                                                             overflow = TextOverflow.Ellipsis,
                                                         )
+                                                        Spacer(Modifier.width(6.dp))
                                                     }
-                                                }
-                                            }
-
-                                            // Inline photo thumbnail card for photo-linked comments
-                                            if (!comment.mediaId.isNullOrBlank()) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(innerCardBg)
-                                                        .border(1.dp, innerCardBorder, RoundedCornerShape(10.dp))
-                                                        .clickable {
-                                                            onDismiss()
-                                                            onOpenMedia(album, comment.mediaId)
-                                                        }
-                                                        .padding(6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(44.dp)
-                                                            .clip(RoundedCornerShape(7.dp))
-                                                            .background(c.surfaceRaised),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        if (comment.mediaIsEncrypted && !vaultUnlocked) {
-                                                            Icon(Icons.Outlined.Lock, contentDescription = null, tint = c.warning, modifier = Modifier.size(18.dp))
-                                                        } else {
-                                                            AsyncImage(
-                                                                model = PiksAlbumCoverRequest(comment.mediaId, comment.mediaIsEncrypted, vaultUnlocked, shareKeyVersion),
-                                                                contentDescription = "Commented photo",
-                                                                imageLoader = imageLoader,
-                                                                contentScale = ContentScale.Crop,
-                                                                modifier = Modifier.fillMaxSize(),
-                                                            )
-                                                        }
-                                                    }
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = "Commented on a photo",
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            color = primaryText,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                        )
-                                                        Text(
-                                                            text = "Tap to view",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = if (isMine) Color.White.copy(alpha = 0.85f) else c.accent,
-                                                        )
-                                                    }
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.ChevronRight,
-                                                        contentDescription = null,
-                                                        tint = secondaryText,
-                                                        modifier = Modifier.size(16.dp),
+                                                    Text(
+                                                        text = formatChatRelativeTime(comment.createdAt),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = secondaryText,
                                                     )
+                                                    deliveryStatus(comment)?.let { status ->
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Icon(
+                                                            imageVector = if (status == ChatDeliveryStatus.SENT) Icons.Outlined.Done else Icons.Outlined.DoneAll,
+                                                            contentDescription = status.label,
+                                                            tint = if (status == ChatDeliveryStatus.SEEN) Color.White else Color.White.copy(alpha = 0.6f),
+                                                            modifier = Modifier.size(15.dp),
+                                                        )
+                                                    }
                                                 }
-                                            }
 
-                                            Text(
-                                                text = comment.body,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = primaryText,
-                                            )
-                                        }
-
-                                        // Reaction pills
-                                        val activeReactions = comment.reactions.filter { it.count > 0 }
-                                        if (activeReactions.isNotEmpty()) {
-                                            FlowRow(
-                                                modifier = Modifier.padding(
-                                                    start = if (isMine) 0.dp else 8.dp,
-                                                    end = if (isMine) 8.dp else 0.dp,
-                                                ),
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                activeReactions.forEach { rx ->
+                                                // Quoted reply block
+                                                if (!replyAuthor.isNullOrBlank() && !replySnippet.isNullOrBlank()) {
                                                     Row(
                                                         modifier = Modifier
-                                                            .clip(CircleShape)
-                                                            .background(if (rx.reactedByMe) c.accentSoft else c.surface)
-                                                            .border(
-                                                                1.dp,
-                                                                if (rx.reactedByMe) c.accent.copy(alpha = 0.45f) else c.border,
-                                                                CircleShape,
-                                                            )
-                                                            .clickable {
-                                                                scope.launch {
-                                                                    runCatching { onToggleReaction(album.id, comment.id, rx.emoji) }
-                                                                        .onSuccess { updated ->
-                                                                            comments = comments.map { if (it.id == updated.id) updated else it }
-                                                                        }
-                                                                        .onFailure { errorMessage = it.message ?: "Reaction failed" }
-                                                                }
-                                                            }
-                                                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(innerCardBg)
+                                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     ) {
-                                                        Text(rx.emoji, fontSize = 13.sp)
-                                                        Text(
-                                                            text = rx.count.toString(),
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = if (rx.reactedByMe) c.accentInk else c.muted,
-                                                            fontWeight = FontWeight.SemiBold,
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .width(3.dp)
+                                                                .height(28.dp)
+                                                                .clip(RoundedCornerShape(2.dp))
+                                                                .background(if (isMine) Color.White.copy(alpha = 0.85f) else c.accent),
+                                                        )
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = replyAuthor,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = if (isMine) Color.White else c.accentInk,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1,
+                                                            )
+                                                            Text(
+                                                                text = replySnippet,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = if (isMine) Color.White.copy(alpha = 0.85f) else c.muted,
+                                                                maxLines = 2,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                // Inline photo thumbnail card for photo-linked comments
+                                                if (!comment.mediaId.isNullOrBlank()) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(innerCardBg)
+                                                            .border(1.dp, innerCardBorder, RoundedCornerShape(10.dp))
+                                                            .clickable {
+                                                                onDismiss()
+                                                                onOpenMedia(album, comment.mediaId)
+                                                            }
+                                                            .padding(6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(44.dp)
+                                                                .clip(RoundedCornerShape(7.dp))
+                                                                .background(c.surfaceRaised),
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            if (comment.mediaIsEncrypted && !vaultUnlocked) {
+                                                                Icon(Icons.Outlined.Lock, contentDescription = null, tint = c.warning, modifier = Modifier.size(18.dp))
+                                                            } else {
+                                                                AsyncImage(
+                                                                    model = PiksAlbumCoverRequest(comment.mediaId, comment.mediaIsEncrypted, vaultUnlocked, shareKeyVersion),
+                                                                    contentDescription = "Commented photo",
+                                                                    imageLoader = imageLoader,
+                                                                    contentScale = ContentScale.Crop,
+                                                                    modifier = Modifier.fillMaxSize(),
+                                                                )
+                                                            }
+                                                        }
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = "Commented on a photo",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                color = primaryText,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                            )
+                                                            Text(
+                                                                text = "Tap to view",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = if (isMine) Color.White.copy(alpha = 0.85f) else c.accent,
+                                                            )
+                                                        }
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.ChevronRight,
+                                                            contentDescription = null,
+                                                            tint = secondaryText,
+                                                            modifier = Modifier.size(16.dp),
                                                         )
                                                     }
+                                                }
+
+                                                Text(
+                                                    text = comment.body,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = primaryText,
+                                                )
+                                            }
+
+                                            // Reaction pills
+                                            val activeReactions = comment.reactions.filter { it.count > 0 }
+                                            if (activeReactions.isNotEmpty()) {
+                                                FlowRow(
+                                                    modifier = Modifier.padding(
+                                                        start = if (isMine) 0.dp else 8.dp,
+                                                        end = if (isMine) 8.dp else 0.dp,
+                                                    ),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    activeReactions.forEach { rx ->
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .clip(CircleShape)
+                                                                .background(if (rx.reactedByMe) c.accentSoft else c.surface)
+                                                                .border(
+                                                                    1.dp,
+                                                                    if (rx.reactedByMe) c.accent.copy(alpha = 0.45f) else c.border,
+                                                                    CircleShape,
+                                                                )
+                                                                .clickable {
+                                                                    scope.launch {
+                                                                        runCatching { reactExclusively(comment.id, rx.emoji) }
+                                                                            .onSuccess { updated ->
+                                                                                comments = comments.map { if (it.id == updated.id) updated else it }
+                                                                            }
+                                                                            .onFailure { errorMessage = it.message ?: "Reaction failed" }
+                                                                    }
+                                                                }
+                                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                        ) {
+                                                            Text(rx.emoji, fontSize = 13.sp)
+                                                            Text(
+                                                                text = rx.count.toString(),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = if (rx.reactedByMe) c.accentInk else c.muted,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            if (comment.id == lastMineId) {
+                                                seenCaption(comment)?.let { caption ->
+                                                    Text(
+                                                        text = caption,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = c.subtle,
+                                                        modifier = Modifier.padding(end = 8.dp),
+                                                    )
                                                 }
                                             }
                                         }
@@ -763,57 +965,17 @@ fun AlbumChatSheet(
                                 }
                             }
                         }
+                        if (typingPeers.isNotEmpty()) {
+                            item(key = "typing", contentType = "typing") {
+                                TypingIndicatorRow(
+                                    label = typingLabel.orEmpty(),
+                                    modifier = Modifier
+                                        .animateItem()
+                                        .graphicsLayer { alpha = 1f - CHAT_ITEM_FADE * dimProgress },
+                                )
+                            }
+                        }
                     }
-                }
-            }
-
-            // Press & hold: emoji reactions with Reply / Copy / Delete menu below
-            var shownTarget by remember { mutableStateOf<ChatActionTarget?>(null) }
-            actionTarget?.let { shownTarget = it }
-            // Top-level overload (not the enclosing ColumnScope one) so the overlay fills the messages area
-            androidx.compose.animation.AnimatedVisibility(
-                visible = actionTarget != null,
-                enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(130)),
-            ) {
-                shownTarget?.let { target ->
-                    ChatMessageActionsOverlay(
-                        target = target,
-                        onReact = { emoji ->
-                            actionTarget = null
-                            scope.launch {
-                                runCatching { onToggleReaction(album.id, target.comment.id, emoji) }
-                                    .onSuccess { updated -> comments = comments.upsertComment(updated) }
-                                    .onFailure { errorMessage = it.message ?: "Reaction failed" }
-                            }
-                        },
-                        onReply = {
-                            actionTarget = null
-                            replyingTo = target.comment
-                            runCatching { composerFocus.requestFocus() }
-                        },
-                        onCopy = target.comment.body.takeIf { it.isNotBlank() }?.let { body ->
-                            {
-                                actionTarget = null
-                                clipboard.setText(AnnotatedString(body))
-                                // Android 13+ shows its own clipboard confirmation
-                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) onShowToast("Message copied")
-                            }
-                        },
-                        onDelete = if (target.canDelete) {
-                            {
-                                actionTarget = null
-                                scope.launch {
-                                    runCatching { onDeleteComment(album.id, target.comment.id) }
-                                        .onSuccess { comments = comments.filterNot { it.id == target.comment.id } }
-                                        .onFailure { errorMessage = it.message ?: "Delete failed" }
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                        onDismiss = { actionTarget = null },
-                    )
                 }
             }
         }
@@ -833,6 +995,7 @@ fun AlbumChatSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(dimOverlay)
                 .background(c.surface)
                 .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1013,6 +1176,56 @@ fun AlbumChatSheet(
             }
         }
     }
+
+        // Press & hold: emoji reactions with Reply / Copy / Delete menu below
+        var shownTarget by remember { mutableStateOf<ChatActionTarget?>(null) }
+        actionTarget?.let { shownTarget = it }
+        AnimatedVisibility(
+            visible = actionTarget != null,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(130)),
+        ) {
+            shownTarget?.let { target ->
+                ChatMessageActionsOverlay(
+                    target = target,
+                    onReact = { emoji ->
+                        actionTarget = null
+                        scope.launch {
+                            runCatching { reactExclusively(target.comment.id, emoji) }
+                                .onSuccess { updated -> comments = comments.upsertComment(updated) }
+                                .onFailure { errorMessage = it.message ?: "Reaction failed" }
+                        }
+                    },
+                    onReply = {
+                        actionTarget = null
+                        replyingTo = target.comment
+                        runCatching { composerFocus.requestFocus() }
+                    },
+                    onCopy = target.comment.body.takeIf { it.isNotBlank() }?.let { body ->
+                        {
+                            actionTarget = null
+                            clipboard.setText(AnnotatedString(body))
+                            // Android 13+ shows its own clipboard confirmation
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) onShowToast("Message copied")
+                        }
+                    },
+                    onDelete = if (target.canDelete) {
+                        {
+                            actionTarget = null
+                            scope.launch {
+                                runCatching { onDeleteComment(album.id, target.comment.id) }
+                                    .onSuccess { comments = comments.filterNot { it.id == target.comment.id } }
+                                    .onFailure { errorMessage = it.message ?: "Delete failed" }
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    onDismiss = { actionTarget = null },
+                )
+            }
+        }
+    }
 }
 
 private fun Color.opacity(alpha: Float): Color = this.copy(alpha = alpha)
@@ -1032,7 +1245,7 @@ private data class ChatActionTarget(
 )
 
 /**
- * Dims the conversation except the pressed bubble and shows a quick-reaction bar with a
+ * Shows a quick-reaction bar for the pressed bubble (the chat dims everything else) with a
  * Reply / Copy / Delete menu below it, placed under the bubble (or above it when there is no room).
  */
 @Composable
@@ -1045,9 +1258,6 @@ private fun ChatMessageActionsOverlay(
     onDismiss: () -> Unit,
 ) {
     val c = PiksThemeColors.current
-    val density = LocalDensity.current
-    val cutoutPad = with(density) { 6.dp.toPx() }
-    val cutoutRadius = with(density) { 20.dp.toPx() }
     val myReactions = remember(target.comment) {
         target.comment.reactions.filter { it.reactedByMe }.map { it.emoji }.toSet()
     }
@@ -1056,18 +1266,11 @@ private fun ChatMessageActionsOverlay(
         appear.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 420f))
     }
 
+    // The dimming itself is drawn by the chat (background + other messages); this layer only catches taps
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(Unit) { detectTapGestures { onDismiss() } }
-            .drawBehind {
-                val path = Path().apply {
-                    fillType = PathFillType.EvenOdd
-                    addRect(Rect(Offset.Zero, size))
-                    addRoundRect(RoundRect(target.bounds.inflate(cutoutPad), CornerRadius(cutoutRadius)))
-                }
-                drawPath(path, Color.Black.copy(alpha = 0.42f))
-            },
+            .pointerInput(Unit) { detectTapGestures { onDismiss() } },
     ) {
         ChatActionPanelLayout(anchor = target.bounds, alignEnd = target.isMine) {
             Column(
@@ -1207,5 +1410,112 @@ private fun formatChatRelativeTime(iso: String): String {
         secs < 3600L -> "${secs / 60L}m"
         secs < 86400L -> "${secs / 3600L}h"
         else -> "${secs / 86400L}d"
+    }
+}
+
+private const val CHAT_DIM_ALPHA = 0.6f
+private const val CHAT_ITEM_FADE = 0.78f
+
+private enum class ChatDeliveryStatus(val label: String) {
+    SENT("Sent"),
+    DELIVERED("Delivered"),
+    SEEN("Seen"),
+}
+
+private data class TypingPeer(val name: String, val expiresAtMs: Long)
+
+private fun chatDay(iso: String): LocalDate? = runCatching {
+    Instant.parse(iso).atZone(ZoneId.systemDefault()).toLocalDate()
+}.getOrNull()
+
+private fun chatDayLabel(day: LocalDate): String {
+    val today = LocalDate.now()
+    return when {
+        day == today -> "Today"
+        day == today.minusDays(1) -> "Yesterday"
+        day.isAfter(today.minusDays(7)) -> day.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
+        day.year == today.year -> day.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
+        else -> day.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault()))
+    }
+}
+
+private fun typingLabel(names: List<String>): String? {
+    val first = names.map { it.substringBefore(' ').ifBlank { it } }
+    return when (first.size) {
+        0 -> null
+        1 -> "${first[0]} is typing…"
+        2 -> "${first[0]} and ${first[1]} are typing…"
+        else -> "${first.size} people are typing…"
+    }
+}
+
+@Composable
+private fun ChatDateBreak(label: String, modifier: Modifier = Modifier) {
+    val c = PiksThemeColors.current
+    Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = c.muted,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(c.surface)
+                .border(1.dp, c.border, CircleShape)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+    }
+}
+
+/** "Alice is typing…" with three bouncing dots in an incoming-style bubble. */
+@Composable
+private fun TypingIndicatorRow(label: String, modifier: Modifier = Modifier) {
+    val c = PiksThemeColors.current
+    val transition = rememberInfiniteTransition(label = "typingDots")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1_100, easing = LinearEasing)),
+        label = "typingPhase",
+    )
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 34.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(c.surface)
+                .border(1.dp, c.border, RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            repeat(3) { i ->
+                // Each dot rises in turn
+                val local = ((phase - i * 0.18f) % 1f + 1f) % 1f
+                val lift = if (local < 0.4f) sin(local / 0.4f * PI).toFloat() else 0f
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .graphicsLayer {
+                            translationY = -lift * 5.dp.toPx()
+                            alpha = 0.45f + 0.55f * lift
+                        }
+                        .clip(CircleShape)
+                        .background(c.muted),
+                )
+            }
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = c.subtle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

@@ -602,6 +602,17 @@ data class AlbumComment(
 data class AlbumCommentsResponse(
     val comments: List<AlbumComment> = emptyList(),
     val unreadCount: Int = 0,
+    /** Delivered / seen watermarks of the other album members (server v0.1.12+). */
+    val receipts: List<AlbumChatReceipt> = emptyList(),
+)
+
+@Immutable
+@Serializable
+data class AlbumChatReceipt(
+    val userId: String = "",
+    val displayName: String = "",
+    val deliveredAt: String? = null,
+    val readAt: String? = null,
 )
 
 @Serializable
@@ -643,4 +654,10 @@ data class RealtimeServerEvent(
     val comment: AlbumComment? = null,
     val commentId: String? = null,
     val notification: AlbumActivityNotification? = null,
+    // typing
+    val userId: String? = null,
+    val displayName: String? = null,
+    val typing: Boolean? = null,
+    // chat_receipt
+    val receipt: AlbumChatReceipt? = null,
 )
