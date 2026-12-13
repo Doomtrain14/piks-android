@@ -84,6 +84,7 @@ import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import coil3.request.allowHardware
 import coil3.toBitmap
 import com.piks.android.crypto.VaultManager
 import com.piks.android.crypto.VaultStatus
@@ -702,10 +703,16 @@ fun PlacesScreen(
                                         ),
                                     )
                                     .size(144, 144)
+                                    .allowHardware(false)
                                     .memoryCachePolicy(CachePolicy.ENABLED)
                                     .build()
                                 val res = imageLoader.execute(req)
-                                (res as? SuccessResult)?.image?.toBitmap()
+                                val raw = (res as? SuccessResult)?.image?.toBitmap()
+                                if (raw != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && raw.config == Bitmap.Config.HARDWARE) {
+                                    raw.copy(Bitmap.Config.ARGB_8888, false)
+                                } else {
+                                    raw
+                                }
                             } catch (_: Throwable) {
                                 null
                             }
@@ -1062,6 +1069,11 @@ private fun createPhotoClusterPinDrawable(
     count: Int,
     accentArgb: Int,
 ): BitmapDrawable {
+    val safeThumb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && thumb.config == Bitmap.Config.HARDWARE) {
+        thumb.copy(Bitmap.Config.ARGB_8888, false) ?: return createClusterPinDrawable(context, count, accentArgb)
+    } else {
+        thumb
+    }
     val d = context.resources.displayMetrics.density
     val cardSize = 48f * d
     val padTop = 10f * d
@@ -1113,13 +1125,16 @@ private fun createPhotoClusterPinDrawable(
     }
     canvas.save()
     canvas.clipPath(clipPath)
-    val srcSide = minOf(thumb.width, thumb.height).coerceAtLeast(1)
-    val srcX = (thumb.width - srcSide) / 2
-    val srcY = (thumb.height - srcSide) / 2
+    val srcSide = minOf(safeThumb.width, safeThumb.height).coerceAtLeast(1)
+    val srcX = (safeThumb.width - srcSide) / 2
+    val srcY = (safeThumb.height - srcSide) / 2
     val srcRect = Rect(srcX, srcY, srcX + srcSide, srcY + srcSide)
     val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    canvas.drawBitmap(thumb, srcRect, innerRect, imgPaint)
+    canvas.drawBitmap(safeThumb, srcRect, innerRect, imgPaint)
     canvas.restore()
+    if (safeThumb !== thumb) {
+        safeThumb.recycle()
+    }
 
     // Crisp outer accent hairline
     val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

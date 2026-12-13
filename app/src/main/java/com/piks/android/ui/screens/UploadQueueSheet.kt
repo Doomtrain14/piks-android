@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,8 +27,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
@@ -34,26 +38,24 @@ import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PhotoAlbum
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -97,7 +99,7 @@ import com.piks.android.viewmodel.TransfersTab
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun UploadQueueSheet(
     tasks: List<UploadTaskEntity>,
@@ -297,129 +299,190 @@ fun UploadQueueSheet(
                 Spacer(Modifier.height(10.dp))
             } else {
 
-            // Per-upload encryption toggle (matches iOS UploadQueueSheet)
-            Row(
+            // Compact 1-row session options bar (this upload only — never mutates user defaults)
+            var qualityMenuOpen by remember { mutableStateOf(false) }
+            val qualityChipText = if (sessionQuality == UploadQuality.ORIGINAL) {
+                "Original"
+            } else {
+                when (sessionSaverTarget) {
+                    StorageSaverTarget.IMAGES_ONLY -> "Saver · Photos"
+                    StorageSaverTarget.VIDEOS_ONLY -> "Saver · Videos"
+                    StorageSaverTarget.BOTH -> "Saver · Both"
+                }
+            }
+            val albumChipText = albums.firstOrNull { it.id == selectedAlbumId }?.name ?: "No album"
+
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                // Session-only Encrypt chip (defaults strictly to user's main encryptByDefault setting)
+                val encNeedsVault = sessionEncrypt && vaultStatus != VaultStatus.UNLOCKED
+                val encFg = when {
+                    encNeedsVault -> c.warning
+                    sessionEncrypt -> c.accentInk
+                    else -> c.muted
+                }
+                val encBg = when {
+                    encNeedsVault -> c.warningSoft
+                    sessionEncrypt -> c.accentSoft
+                    else -> c.surfaceSubtle
+                }
+                val encBorder = when {
+                    encNeedsVault -> c.warning.copy(alpha = 0.45f)
+                    sessionEncrypt -> c.accent.copy(alpha = 0.4f)
+                    else -> c.border
+                }
                 Row(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(CircleShape)
+                        .background(encBg)
+                        .border(1.dp, encBorder, CircleShape)
+                        .clickable {
+                            val next = !sessionEncrypt
+                            sessionEncrypt = next
+                            if (next && vaultStatus == VaultStatus.NOT_SETUP) {
+                                onOpenVaultSetup()
+                            } else if (next && vaultStatus == VaultStatus.LOCKED) {
+                                onOpenVaultUnlock()
+                            }
+                        }
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Shield,
-                        contentDescription = null,
-                        tint = if (sessionEncrypt) c.accent else c.muted,
-                        modifier = Modifier.size(18.dp),
+                    Icon(Icons.Outlined.Shield, contentDescription = null, tint = encFg, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = when {
+                            encNeedsVault -> "Encrypt (Locked)"
+                            sessionEncrypt -> "Encrypted"
+                            else -> "Standard"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = encFg,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
                     )
-                    Column {
-                        Text("Encrypt with Vault (PIKS1)", style = MaterialTheme.typography.bodyMedium, color = c.ink)
-                        if (sessionEncrypt && vaultStatus != VaultStatus.UNLOCKED) {
-                            Text(
-                                text = if (vaultStatus == VaultStatus.NOT_SETUP) "Vault setup required" else "Vault locked — unlock before uploading",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = c.warning,
+                }
+
+                // Compact Quality + Storage Saver Target dropdown chip
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(c.surfaceSubtle)
+                            .border(1.dp, c.border, CircleShape)
+                            .clickable { qualityMenuOpen = true }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Outlined.Tune, contentDescription = null, tint = c.muted, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = qualityChipText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.ink,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                        Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = c.muted, modifier = Modifier.size(15.dp))
+                    }
+                    DropdownMenu(expanded = qualityMenuOpen, onDismissRequest = { qualityMenuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Original quality") },
+                            trailingIcon = if (sessionQuality == UploadQuality.ORIGINAL) {
+                                { Icon(Icons.Outlined.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp)) }
+                            } else null,
+                            onClick = {
+                                sessionQuality = UploadQuality.ORIGINAL
+                                qualityMenuOpen = false
+                            },
+                        )
+                        HorizontalDivider(color = c.border)
+                        listOf(
+                            StorageSaverTarget.IMAGES_ONLY to "Storage Saver · Photos only",
+                            StorageSaverTarget.VIDEOS_ONLY to "Storage Saver · Videos only",
+                            StorageSaverTarget.BOTH to "Storage Saver · Photos & Videos",
+                        ).forEach { (target, label) ->
+                            val selected = sessionQuality == UploadQuality.STORAGE_SAVER && sessionSaverTarget == target
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                trailingIcon = if (selected) {
+                                    { Icon(Icons.Outlined.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                onClick = {
+                                    sessionQuality = UploadQuality.STORAGE_SAVER
+                                    sessionSaverTarget = target
+                                    qualityMenuOpen = false
+                                },
                             )
                         }
                     }
                 }
-                Switch(
-                    checked = sessionEncrypt,
-                    onCheckedChange = { next ->
-                        sessionEncrypt = next
-                        if (next && vaultStatus == VaultStatus.NOT_SETUP) {
-                            onOpenVaultSetup()
-                        } else if (next && vaultStatus == VaultStatus.LOCKED) {
-                            onOpenVaultUnlock()
+
+                // Compact Target Album dropdown chip
+                if (albums.isNotEmpty()) {
+                    val hasAlbum = selectedAlbumId.isNotBlank()
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(CircleShape)
+                                .background(if (hasAlbum) c.accentSoft else c.surfaceSubtle)
+                                .border(1.dp, if (hasAlbum) c.accent.copy(alpha = 0.4f) else c.border, CircleShape)
+                                .clickable { albumMenuOpen = true }
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoAlbum,
+                                contentDescription = null,
+                                tint = if (hasAlbum) c.accentInk else c.muted,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = albumChipText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (hasAlbum) c.accentInk else c.muted,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = if (hasAlbum) c.accentInk else c.muted,
+                                modifier = Modifier.size(15.dp),
+                            )
                         }
-                    },
-                )
-            }
-
-            // Temporary quality toggle (defaults to main Settings, applies ONLY to this upload)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Upload quality", style = MaterialTheme.typography.labelMedium, color = c.muted)
-                    Text(
-                        text = "This upload only",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = c.subtle,
-                    )
-                }
-                PiksSegmentedBar(
-                    options = listOf(
-                        UploadQuality.ORIGINAL to "Original",
-                        UploadQuality.STORAGE_SAVER to "Storage Saver",
-                    ),
-                    selected = sessionQuality,
-                    onSelect = { sessionQuality = it },
-                    equalWidth = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (sessionQuality == UploadQuality.STORAGE_SAVER) {
-                    PiksSegmentedBar(
-                        options = listOf(
-                            StorageSaverTarget.IMAGES_ONLY to "Photos only",
-                            StorageSaverTarget.VIDEOS_ONLY to "Videos only",
-                            StorageSaverTarget.BOTH to "Both",
-                        ),
-                        selected = sessionSaverTarget,
-                        onSelect = { sessionSaverTarget = it },
-                        equalWidth = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-
-            // Target album selector using Material 3 ExposedDropdownMenuBox
-            if (albums.isNotEmpty()) {
-                ExposedDropdownMenuBox(
-                    expanded = albumMenuOpen,
-                    onExpandedChange = { albumMenuOpen = it },
-                ) {
-                    OutlinedTextField(
-                        value = selectedAlbumName,
-                        onValueChange = {},
-                        readOnly = true,
-                        singleLine = true,
-                        label = { Text("Target album") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = albumMenuOpen) },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = c.accent,
-                            unfocusedBorderColor = c.borderStrong,
-                            focusedContainerColor = c.surface,
-                            unfocusedContainerColor = c.surfaceSubtle.copy(alpha = 0.65f),
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable),
-                    )
-                    ExposedDropdownMenu(
-                        expanded = albumMenuOpen,
-                        onDismissRequest = { albumMenuOpen = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("No album (Library only)") },
-                            onClick = {
-                                selectedAlbumId = ""
-                                albumMenuOpen = false
-                            },
-                        )
-                        albums.forEach { album ->
+                        DropdownMenu(expanded = albumMenuOpen, onDismissRequest = { albumMenuOpen = false }) {
                             DropdownMenuItem(
-                                text = { Text(if (album.isSharedWithMe) "${album.name} (Shared)" else album.name) },
+                                text = { Text("No album (Library only)") },
+                                trailingIcon = if (!hasAlbum) {
+                                    { Icon(Icons.Outlined.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp)) }
+                                } else null,
                                 onClick = {
-                                    selectedAlbumId = album.id
+                                    selectedAlbumId = ""
                                     albumMenuOpen = false
                                 },
                             )
+                            HorizontalDivider(color = c.border)
+                            albums.forEach { album ->
+                                DropdownMenuItem(
+                                    text = { Text(if (album.isSharedWithMe) "${album.name} (Shared)" else album.name) },
+                                    trailingIcon = if (selectedAlbumId == album.id) {
+                                        { Icon(Icons.Outlined.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        selectedAlbumId = album.id
+                                        albumMenuOpen = false
+                                    },
+                                )
+                            }
                         }
                     }
                 }

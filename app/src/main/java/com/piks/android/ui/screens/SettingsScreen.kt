@@ -380,29 +380,28 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                PiksSegmentedBar(
+                CompactInlineSelectorRow(
+                    label = "Theme",
                     options = listOf(
                         ThemeMode.SYSTEM to "System",
-                        ThemeMode.LIGHT to "Daylight",
-                        ThemeMode.DARK to "One Dark",
+                        ThemeMode.LIGHT to "Light",
+                        ThemeMode.DARK to "Dark",
                     ),
                     selected = themeMode,
                     onSelect = onSetThemeMode,
-                    equalWidth = true,
-                    modifier = Modifier.fillMaxWidth(),
                 )
 
-                // Accent colors — all 8 presets + custom picker on ONE single clean line
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Accent colors — all 8 presets + custom picker on ONE single compact line
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("Accent", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                        Text("Accent", style = MaterialTheme.typography.bodyMedium, color = c.ink)
                         if (!accentColorHex.equals(SettingsStore.DEFAULT_ACCENT_COLOR_HEX, ignoreCase = true)) {
                             Row(
                                 modifier = Modifier
@@ -428,7 +427,7 @@ fun SettingsScreen(
                             val swatchColor = parseAccentColor(preset.hex)
                             Box(
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .size(26.dp)
                                     .clip(CircleShape)
                                     .background(swatchColor)
                                     .then(
@@ -446,16 +445,15 @@ fun SettingsScreen(
                                         imageVector = Icons.Outlined.Check,
                                         contentDescription = preset.name,
                                         tint = Color.White,
-                                        modifier = Modifier.size(15.dp),
+                                        modifier = Modifier.size(14.dp),
                                     )
                                 }
                             }
                         }
 
-                        // Custom hex swatch button (9th dot on the same single line)
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(26.dp)
                                 .clip(CircleShape)
                                 .background(if (isCustomAccent) c.accent else c.surfaceSubtle)
                                 .border(
@@ -470,7 +468,7 @@ fun SettingsScreen(
                                 imageVector = Icons.Outlined.Colorize,
                                 contentDescription = "Custom hex color",
                                 tint = if (isCustomAccent) Color.White else c.muted,
-                                modifier = Modifier.size(14.dp),
+                                modifier = Modifier.size(13.dp),
                             )
                         }
                     }
@@ -478,80 +476,57 @@ fun SettingsScreen(
 
                 HorizontalDivider(color = c.border)
 
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Grid columns", style = MaterialTheme.typography.labelMedium, color = c.muted)
-                    PiksSegmentedBar(
-                        options = listOf(
-                            GridDensity.LARGE to "2",
-                            GridDensity.COMFORTABLE to "3",
-                            GridDensity.COMPACT to "4",
-                            GridDensity.CONDENSED to "5",
-                        ),
-                        selected = gridDensity,
-                        onSelect = onSetGridDensity,
-                        equalWidth = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                CompactInlineSelectorRow(
+                    label = "Columns",
+                    options = listOf(
+                        GridDensity.LARGE to "2",
+                        GridDensity.COMFORTABLE to "3",
+                        GridDensity.COMPACT to "4",
+                        GridDensity.CONDENSED to "5",
+                    ),
+                    selected = gridDensity,
+                    onSelect = onSetGridDensity,
+                )
 
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Grid layout", style = MaterialTheme.typography.labelMedium, color = c.muted)
-                    PiksSegmentedBar(
-                        options = listOf(
-                            GridAspect.SQUARE to "Square",
-                            GridAspect.PORTRAIT to "Portrait",
-                        ),
-                        selected = gridAspect,
-                        onSelect = onSetGridAspect,
-                        equalWidth = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                CompactInlineSelectorRow(
+                    label = "Tile shape",
+                    options = listOf(
+                        GridAspect.SQUARE to "Square",
+                        GridAspect.PORTRAIT to "Portrait",
+                    ),
+                    selected = gridAspect,
+                    onSelect = onSetGridAspect,
+                )
 
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Grid spacing", style = MaterialTheme.typography.labelMedium, color = c.muted)
-                    PiksSegmentedBar(
-                        options = listOf(
-                            GridSpacing.NONE to "None",
-                            GridSpacing.TIGHT to "Tight",
-                            GridSpacing.NORMAL to "Normal",
-                            GridSpacing.WIDE to "Wide",
-                        ),
-                        selected = gridSpacing,
-                        onSelect = onSetGridSpacing,
-                        equalWidth = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                CompactInlineSelectorRow(
+                    label = "Spacing",
+                    options = listOf(
+                        GridSpacing.NONE to "None",
+                        GridSpacing.TIGHT to "Tight",
+                        GridSpacing.NORMAL to "Normal",
+                        GridSpacing.WIDE to "Wide",
+                    ),
+                    selected = gridSpacing,
+                    onSelect = onSetGridSpacing,
+                )
 
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Places map theme", style = MaterialTheme.typography.labelMedium, color = c.muted)
-                    PiksSegmentedBar(
-                        options = listOf(
-                            ThemeMode.SYSTEM to "System",
-                            ThemeMode.LIGHT to "Light",
-                            ThemeMode.DARK to "Dark",
-                        ),
-                        selected = mapTheme,
-                        onSelect = onSetMapTheme,
-                        equalWidth = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                CompactInlineSelectorRow(
+                    label = "Map theme",
+                    options = listOf(
+                        ThemeMode.SYSTEM to "System",
+                        ThemeMode.LIGHT to "Light",
+                        ThemeMode.DARK to "Dark",
+                    ),
+                    selected = mapTheme,
+                    onSelect = onSetMapTheme,
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Rounded grid corners", style = MaterialTheme.typography.bodyMedium, color = c.ink)
-                        Text(
-                            text = if (roundedGridCorners) "Soft rounded photo tiles" else "Sharp square photo tiles",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = c.subtle,
-                        )
-                    }
+                    Text("Rounded corners", style = MaterialTheme.typography.bodyMedium, color = c.ink)
                     Switch(
                         checked = roundedGridCorners,
                         onCheckedChange = onSetRoundedGridCorners,
@@ -1566,6 +1541,64 @@ fun SettingsScreen(
             },
             onDismiss = { pinDialogMode = null },
         )
+    }
+}
+
+@Composable
+private fun <T> CompactInlineSelectorRow(
+    label: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+) {
+    val c = PiksThemeColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.ink,
+            maxLines = 1,
+        )
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(c.surfaceSubtle)
+                .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                .padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEach { (value, text) ->
+                val active = value == selected
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (active) c.accentSoft else Color.Transparent)
+                        .then(
+                            if (active) {
+                                Modifier.border(1.dp, c.accent.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clickable { onSelect(value) }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) c.accentInk else c.muted,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
