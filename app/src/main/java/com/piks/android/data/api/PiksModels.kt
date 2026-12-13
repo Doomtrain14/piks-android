@@ -565,3 +565,66 @@ data class ApiErrorBody(
     val code: String? = null,
     val expectedOffset: Long? = null,
 )
+
+// --- Shared Album Comments, Replies, Reactions & Notifications ---
+
+@Immutable
+@Serializable
+data class AlbumCommentReaction(
+    val emoji: String,
+    val count: Int = 0,
+    val userIds: List<String> = emptyList(),
+    val reactedByMe: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class AlbumComment(
+    val id: String,
+    val albumId: String = "",
+    val userId: String = "",
+    val username: String = "",
+    val displayName: String = "",
+    val hasAvatar: Boolean = false,
+    val avatarUpdatedAt: String? = null,
+    val body: String = "",
+    val parentId: String? = null,
+    val replyToDisplayName: String? = null,
+    val replyToBody: String? = null,
+    val mediaId: String? = null,
+    val mediaIsEncrypted: Boolean = false,
+    val reactions: List<AlbumCommentReaction> = emptyList(),
+    val createdAt: String = "",
+    val updatedAt: String? = null,
+)
+
+@Serializable
+data class AlbumCommentsResponse(
+    val comments: List<AlbumComment> = emptyList(),
+    val unreadCount: Int = 0,
+)
+
+@Serializable
+data class AlbumCommentResponse(val comment: AlbumComment)
+
+@Immutable
+@Serializable
+data class AlbumActivityNotification(
+    val id: String,
+    val type: String = "album_comment", // album_comment | album_reply | album_reaction
+    val albumId: String = "",
+    val albumName: String = "Shared Album",
+    val commentId: String? = null,
+    val mediaId: String? = null,
+    val actorUserId: String = "",
+    val actorDisplayName: String = "Member",
+    val messagePreview: String = "",
+    val isRead: Boolean = false,
+    val createdAt: String = "",
+)
+
+@Serializable
+data class NotificationsResponse(
+    val notifications: List<AlbumActivityNotification> = emptyList(),
+    val unreadCount: Int = 0,
+)

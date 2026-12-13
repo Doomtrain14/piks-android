@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.AddToPhotos
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
@@ -230,6 +231,8 @@ fun GalleryScreen(
     onBackFromAlbum: () -> Unit,
     onSetAlbumCover: (albumId: String, coverMediaId: String?) -> Unit = { _, _ -> },
     onShareAlbum: (AlbumSummary) -> Unit = {},
+    onOpenAlbumChat: (AlbumSummary) -> Unit = {},
+    unreadAlbumChatCount: Int = 0,
     onDeleteAlbum: (String) -> Unit = {},
     onLeaveSharedAlbum: (String) -> Unit = {},
     onOpenAlbumFromSearch: (String) -> Unit = {},
@@ -582,6 +585,46 @@ fun GalleryScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    if (album.isShared || album.isSharedWithMe) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(if (unreadAlbumChatCount > 0) c.accentSoft else c.surfaceSubtle)
+                                                .clickable { onOpenAlbumChat(album) }
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.ChatBubbleOutline,
+                                                contentDescription = "Album chat",
+                                                tint = if (unreadAlbumChatCount > 0) c.accentInk else c.ink,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = "Chat",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (unreadAlbumChatCount > 0) c.accentInk else c.ink,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            if (unreadAlbumChatCount > 0) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(CircleShape)
+                                                        .background(c.accent)
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = if (unreadAlbumChatCount > 99) "99+" else unreadAlbumChatCount.toString(),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     if (!album.isSharedWithMe) {
                                         Row(
                                             modifier = Modifier

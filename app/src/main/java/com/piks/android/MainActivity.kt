@@ -64,6 +64,7 @@ import com.piks.android.ui.components.PiksAppShell
 import com.piks.android.ui.components.PiksPasswordConfirmDialog
 import com.piks.android.ui.components.PiksToastBanner
 import com.piks.android.ui.screens.AdminScreen
+import com.piks.android.ui.screens.AlbumChatSheet
 import com.piks.android.ui.screens.AlbumPickerDialog
 import com.piks.android.ui.screens.AlbumsScreen
 import com.piks.android.ui.screens.AppLockScreen
@@ -135,6 +136,9 @@ class MainActivity : FragmentActivity() {
         }
         if (intent.getBooleanExtra("open_vault_unlock", false)) {
             viewModel.openVaultUnlock()
+        }
+        intent.getStringExtra("open_album_chat_id")?.takeIf { it.isNotBlank() }?.let { albumId ->
+            viewModel.openAlbumChatById(albumId)
         }
 
         if (intent.action == Intent.ACTION_VIEW) {
@@ -612,6 +616,8 @@ private fun PiksRootApp(
                             onBackFromAlbum = viewModel::closeAlbum,
                             onSetAlbumCover = viewModel::setAlbumCover,
                             onShareAlbum = { sharingAlbum = it },
+                            onOpenAlbumChat = { viewModel.openAlbumChat(it) },
+                            unreadAlbumChatCount = targetAlbum?.let { state.unreadAlbumCommentCounts[it.id] ?: 0 } ?: 0,
                             onDeleteAlbum = viewModel::deleteAlbum,
                             onLeaveSharedAlbum = viewModel::leaveSharedAlbum,
                             onOpenAlbumFromSearch = { albumId ->
@@ -871,11 +877,14 @@ private fun PiksRootApp(
                 scaleOut(targetScale = 0.95f, animationSpec = tween(150, easing = FastOutSlowInEasing)),
         ) {
             if (activeLightboxItems.isNotEmpty()) {
-                val activeSharedAlbum = if (state.section == NavSection.ALBUMS && state.selectedAlbumId != null) {
-                    state.sharedAlbums.firstOrNull { it.id == state.selectedAlbumId }
+                val activeAlbum = if (state.section == NavSection.ALBUMS && state.selectedAlbumId != null) {
+                    state.albums.firstOrNull { it.id == state.selectedAlbumId }
+                        ?: state.sharedAlbums.firstOrNull { it.id == state.selectedAlbumId }
                 } else {
                     null
                 }
+                val activeSharedAlbum = activeAlbum?.takeIf { it.isSharedWithMe }
+                val activeCommentableAlbum = activeAlbum?.takeIf { it.isShared || it.isSharedWithMe }
                 val isViewingSharedAlbum = activeSharedAlbum != null
                 LightboxScreen(
                     items = activeLightboxItems,
@@ -902,6 +911,9 @@ private fun PiksRootApp(
                     onOpenVaultUnlock = viewModel::openVaultUnlock,
                     onEditPhoto = viewModel::openPhotoEditor,
                     onOpenDownloads = viewModel::openDownloadsSheet,
+                    onCommentOnPhoto = activeCommentableAlbum?.let { album ->
+                        { media -> viewModel.openAlbumChat(album, media) }
+                    },
                 )
             }
         }
@@ -1061,6 +1073,32 @@ private fun PiksRootApp(
             onDeletePublicLink = viewModel::deleteAlbumPublicLink,
             onShowToast = viewModel::showToast,
             onDismiss = { sharingAlbum = null },
+        )
+    }
+
+    // Shared Album Conversation Bottom Sheet
+    state.chatTargetAlbum?.let { chatAlbum ->
+        AlbumChatSheet(
+            album = chatAlbum,
+            currentUserId = user.id,
+            initialMedia = state.chatAttachedMedia,
+            vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED,
+            shareKeyVersion = shareKeyVersion,
+            imageLoader = viewModel.container.imageLoader,
+            avatarUrlFor = { userId, updatedAt ->
+                if (state.serverUrl.isNotBlank()) {
+                    viewModel.container.api.userAvatarUrl(userId, updatedAt)
+                } else {
+                    null
+                }
+            },
+            onLoadComments = viewModel::loadAlbumComments,
+            onPostComment = viewModel::postAlbumComment,
+            onDeleteComment = viewModel::deleteAlbumComment,
+            onToggleReaction = viewModel::toggleCommentReaction,
+            onMarkRead = viewModel::markAlbumCommentsRead,
+            onOpenMedia = viewModel::openMediaFromChat,
+            onDismiss = viewModel::closeAlbumChat,
         )
     }
 

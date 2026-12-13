@@ -16,12 +16,14 @@ object UploadNotifications {
     const val CHANNEL_PROGRESS = "piks_upload_progress"
     const val CHANNEL_ALERTS = "piks_upload_alerts"
     const val CHANNEL_DOWNLOADS = "piks_downloads"
+    const val CHANNEL_SOCIAL = "piks_shared_album_chat"
     const val CHANNEL_MONITOR = "piks_backup_monitor"
     const val NOTIFICATION_ID_PROGRESS = 4201
     const val NOTIFICATION_ID_SUMMARY = 4202
     const val NOTIFICATION_ID_VAULT_LOCKED = 4203
     const val NOTIFICATION_ID_MONITOR = 4204
     const val NOTIFICATION_ID_DOWNLOAD_SUMMARY = 4205
+    const val NOTIFICATION_ID_CHAT_BASE = 4300
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -51,6 +53,14 @@ object UploadNotifications {
             description = "Notifications when photo and video downloads finish saving to device"
         }
 
+        val socialChannel = NotificationChannel(
+            CHANNEL_SOCIAL,
+            "Shared Album Messages",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Notifications when members comment, reply, or react in shared albums"
+        }
+
         val monitorChannel = NotificationChannel(
             CHANNEL_MONITOR,
             "Instant Backup Monitor",
@@ -63,6 +73,7 @@ object UploadNotifications {
         manager.createNotificationChannel(progressChannel)
         manager.createNotificationChannel(alertsChannel)
         manager.createNotificationChannel(downloadsChannel)
+        manager.createNotificationChannel(socialChannel)
         manager.createNotificationChannel(monitorChannel)
     }
 
@@ -247,6 +258,47 @@ object UploadNotifications {
 
         try {
             manager.notify(NOTIFICATION_ID_DOWNLOAD_SUMMARY, notification)
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS not granted
+        }
+    }
+
+    fun notifyAlbumComment(
+        context: Context,
+        albumId: String,
+        albumName: String,
+        senderName: String,
+        messagePreview: String,
+        isReply: Boolean = false,
+    ) {
+        ensureChannels(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notifId = NOTIFICATION_ID_CHAT_BASE + (albumId.hashCode() and 0x7FFF) % 200
+
+        val openIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_album_chat_id", albumId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val title = if (isReply) "$senderName replied in $albumName" else "$senderName in $albumName"
+        val body = messagePreview.ifBlank { "New message in shared album" }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_SOCIAL)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .build()
+
+        try {
+            manager.notify(notifId, notification)
         } catch (_: SecurityException) {
             // POST_NOTIFICATIONS not granted
         }

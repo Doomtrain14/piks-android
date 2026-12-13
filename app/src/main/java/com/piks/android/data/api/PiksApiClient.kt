@@ -839,6 +839,80 @@ class PiksApiClient(
         return requestJson("DELETE", "/api/albums/${encodeSegment(albumId)}/items", body, AlbumResponse.serializer()).album
     }
 
+    // --- Shared Album Comments, Replies, Reactions & Notifications ---
+
+    suspend fun listAlbumComments(
+        albumId: String,
+        since: String? = null,
+        limit: Int = 120,
+    ): AlbumCommentsResponse {
+        val params = buildList {
+            add("limit=$limit")
+            if (!since.isNullOrBlank()) add("since=${encodeSegment(since)}")
+        }.joinToString("&")
+        return requestJson(
+            "GET",
+            "/api/albums/${encodeSegment(albumId)}/comments?$params",
+            serializer = AlbumCommentsResponse.serializer(),
+        )
+    }
+
+    suspend fun postAlbumComment(
+        albumId: String,
+        bodyText: String,
+        parentId: String? = null,
+        mediaId: String? = null,
+    ): AlbumComment {
+        val body = buildJsonObject {
+            put("body", bodyText)
+            if (!parentId.isNullOrBlank()) put("parentId", parentId)
+            if (!mediaId.isNullOrBlank()) put("mediaId", mediaId)
+        }
+        return requestJson(
+            "POST",
+            "/api/albums/${encodeSegment(albumId)}/comments",
+            body,
+            AlbumCommentResponse.serializer(),
+        ).comment
+    }
+
+    suspend fun deleteAlbumComment(albumId: String, commentId: String) {
+        requestJson(
+            "DELETE",
+            "/api/albums/${encodeSegment(albumId)}/comments/${encodeSegment(commentId)}",
+            serializer = OkResponse.serializer(),
+        )
+    }
+
+    suspend fun toggleCommentReaction(
+        albumId: String,
+        commentId: String,
+        emoji: String,
+    ): AlbumComment {
+        val body = buildJsonObject { put("emoji", emoji) }
+        return requestJson(
+            "POST",
+            "/api/albums/${encodeSegment(albumId)}/comments/${encodeSegment(commentId)}/reactions",
+            body,
+            AlbumCommentResponse.serializer(),
+        ).comment
+    }
+
+    suspend fun listNotifications(unreadOnly: Boolean = true, limit: Int = 30): NotificationsResponse {
+        val q = if (unreadOnly) "unreadOnly=true&limit=$limit" else "limit=$limit"
+        return requestJson("GET", "/api/notifications?$q", serializer = NotificationsResponse.serializer())
+    }
+
+    suspend fun markNotificationsRead(ids: List<String>? = null, albumId: String? = null) {
+        val body = buildJsonObject {
+            if (!ids.isNullOrEmpty()) {
+                put("ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+            }
+            if (!albumId.isNullOrBlank()) put("albumId", albumId)
+        }
+        requestJson("POST", "/api/notifications/read", body, OkResponse.serializer())
+    }
+
     // --- Admin ---
 
     suspend fun adminGetOverview(): AdminOverview =

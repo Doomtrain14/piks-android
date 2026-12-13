@@ -13,6 +13,7 @@ import com.piks.android.crypto.PiksCryptoEngine
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AdminOverview
 import com.piks.android.data.api.AdminUserSummary
+import com.piks.android.data.api.AlbumComment
 import com.piks.android.data.api.AlbumPublicLink
 import com.piks.android.data.api.AlbumShareDetails
 import com.piks.android.data.api.AlbumSummary
@@ -55,6 +56,7 @@ import java.io.File
 import com.piks.android.data.upload.UploadNotifications
 import java.io.IOException
 import java.time.LocalDate
+import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -200,6 +202,11 @@ data class MainUiState(
     val showVaultUnlock: Boolean = false,
     val showRotatePassphrase: Boolean = false,
     val albumPickerTargetIds: List<String>? = null,
+
+    // Shared Album Conversation & Member Notifications
+    val chatTargetAlbum: AlbumSummary? = null,
+    val chatAttachedMedia: MediaItem? = null,
+    val unreadAlbumCommentCounts: Map<String, Int> = emptyMap(),
 
     // Memories ("On This Day") & Places (Interactive Map)
     val memories: List<MemoryYearGroup> = emptyList(),
@@ -701,6 +708,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         fetchMediaPage(cursor = null)
         loadMemories()
         checkEmptyTrashStatus()
+        startNotificationPolling()
         val bk = container.settingsStore.backupSettingsFlow.first()
         container.syncLiveBackupMonitors(
             autoBackupEnabled = bk.autoBackupEnabled,
@@ -875,6 +883,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             container.cookieJar.clear()
             container.settingsStore.saveCachedUserProfile(null, container.api.baseUrl())
             container.vaultManager.resetOnLogout()
+            stopNotificationPolling()
             container.uploadScheduler.cancelActiveUploads()
             container.syncLiveBackupMonitors(
                 autoBackupEnabled = false,
@@ -1423,6 +1432,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         forceImmediate = false,
                     )
                 }
+                pollNotificationsOnce()
             } catch (_: Throwable) {
             }
         }
@@ -2746,6 +2756,162 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     suspend fun searchShareableUsers(query: String): List<ShareableUser> =
         container.api.searchShareableUsers(query)
+
+    // --- Shared Album Conversations & Member Notifications ---
+
+    private var notificationPollJob: Job? = null
+    private val seenNotificationIds = Collections.synchronizedSet(mutableSetOf<String>())
+    @Volatile
+    private var notificationsEndpointUnsupported: Boolean = false
+
+    fun openAlbumChat(album: AlbumSummary, media: MediaItem? = null) {
+        _state.update {
+            it.copy(
+                lightboxIndex = null,
+                customLightboxItems = null,
+                chatTargetAlbum = album,
+                chatAttachedMedia = media,
+            )
+        }
+        markAlbumCommentsRead(album.id)
+    }
+
+    fun openAlbumChatById(albumId: String) {
+        val current = _state.value
+        val existing = current.albums.firstOrNull { it.id == albumId }
+            ?: current.sharedAlbums.firstOrNull { it.id == albumId }
+        if (existing != null) {
+            openAlbum(existing.id)
+            openAlbumChat(existing)
+            return
+        }
+        viewModelScope.launch {
+            loadAlbums()
+            val refreshed = _state.value
+            val found = refreshed.albums.firstOrNull { it.id == albumId }
+                ?: refreshed.sharedAlbums.firstOrNull { it.id == albumId }
+            if (found != null) {
+                openAlbum(found.id)
+                openAlbumChat(found)
+            }
+        }
+    }
+
+    fun closeAlbumChat() {
+        _state.update { it.copy(chatTargetAlbum = null, chatAttachedMedia = null) }
+    }
+
+    fun openMediaFromChat(album: AlbumSummary, mediaId: String) {
+        _state.update { it.copy(chatTargetAlbum = null, chatAttachedMedia = null) }
+        val current = _state.value
+        if (current.section == NavSection.ALBUMS && current.selectedAlbumId == album.id) {
+            val idx = current.items.indexOfFirst { it.id == mediaId }
+            if (idx >= 0) {
+                openLightbox(idx)
+                return
+            }
+        }
+        viewModelScope.launch {
+            try {
+                val res = container.api.listMedia(albumId = album.id, limit = 100)
+                val idx = res.items.indexOfFirst { it.id == mediaId }
+                if (idx >= 0) {
+                    openCustomLightbox(res.items, idx)
+                } else {
+                    openAlbum(album.id)
+                }
+            } catch (_: Exception) {
+                openAlbum(album.id)
+            }
+        }
+    }
+
+    suspend fun loadAlbumComments(albumId: String): List<AlbumComment> =
+        container.api.listAlbumComments(albumId).comments
+
+    suspend fun postAlbumComment(
+        albumId: String,
+        body: String,
+        parentId: String?,
+        mediaId: String?,
+    ): AlbumComment = container.api.postAlbumComment(albumId, body, parentId, mediaId)
+
+    suspend fun deleteAlbumComment(albumId: String, commentId: String) {
+        container.api.deleteAlbumComment(albumId, commentId)
+    }
+
+    suspend fun toggleCommentReaction(
+        albumId: String,
+        commentId: String,
+        emoji: String,
+    ): AlbumComment = container.api.toggleCommentReaction(albumId, commentId, emoji)
+
+    fun startNotificationPolling() {
+        notificationPollJob?.cancel()
+        notificationsEndpointUnsupported = false
+        notificationPollJob = viewModelScope.launch {
+            pollNotificationsOnce()
+            while (true) {
+                delay(30_000L)
+                if (notificationsEndpointUnsupported) break
+                pollNotificationsOnce()
+            }
+        }
+    }
+
+    private fun stopNotificationPolling() {
+        notificationPollJob?.cancel()
+        notificationPollJob = null
+        seenNotificationIds.clear()
+        _state.update { it.copy(unreadAlbumCommentCounts = emptyMap(), chatTargetAlbum = null, chatAttachedMedia = null) }
+    }
+
+    private suspend fun pollNotificationsOnce() {
+        val currentUser = _state.value.user ?: return
+        if (notificationsEndpointUnsupported || !container.cookieJar.hasSessionCookie()) return
+        try {
+            val res = container.api.listNotifications(unreadOnly = true, limit = 50)
+            val counts = mutableMapOf<String, Int>()
+            val activeChatAlbumId = _state.value.chatTargetAlbum?.id
+            for (notif in res.notifications) {
+                if (!notif.isRead) {
+                    counts[notif.albumId] = (counts[notif.albumId] ?: 0) + 1
+                }
+                if (notif.id !in seenNotificationIds) {
+                    seenNotificationIds.add(notif.id)
+                    val isSelf = notif.actorUserId == currentUser.id
+                    val isViewingChat = activeChatAlbumId == notif.albumId
+                    if (!isSelf && !isViewingChat && !notif.isRead) {
+                        val albumName = notif.albumName.ifBlank { "Shared album" }
+                        val sender = notif.actorDisplayName.ifBlank { "Member" }
+                        UploadNotifications.notifyAlbumComment(
+                            context = container.appContext,
+                            albumId = notif.albumId,
+                            albumName = albumName,
+                            senderName = sender,
+                            messagePreview = notif.messagePreview,
+                            isReply = notif.type == "album_reply" || notif.type == "reply",
+                        )
+                    }
+                }
+            }
+            _state.update { it.copy(unreadAlbumCommentCounts = counts) }
+        } catch (e: ApiException) {
+            if (e.status == 404) {
+                notificationsEndpointUnsupported = true
+            }
+        } catch (_: Exception) {
+            // Silent retry on next poll
+        }
+    }
+
+    fun markAlbumCommentsRead(albumId: String) {
+        _state.update { it.copy(unreadAlbumCommentCounts = it.unreadAlbumCommentCounts - albumId) }
+        if (notificationsEndpointUnsupported) return
+        viewModelScope.launch {
+            runCatching { container.api.markNotificationsRead(albumId = albumId) }
+        }
+    }
 
     suspend fun getAlbumShares(albumId: String): AlbumShareDetails =
         container.api.getAlbumShares(albumId)

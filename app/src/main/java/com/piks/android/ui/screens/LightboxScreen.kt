@@ -57,6 +57,7 @@ import androidx.compose.material.icons.outlined.AddToPhotos
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -181,6 +182,7 @@ fun LightboxScreen(
     onOpenVaultUnlock: () -> Unit,
     onEditPhoto: (MediaItem) -> Unit = {},
     onOpenDownloads: () -> Unit = {},
+    onCommentOnPhoto: ((MediaItem) -> Unit)? = null,
 ) {
     BackHandler(onBack = onClose)
 
@@ -421,6 +423,16 @@ fun LightboxScreen(
                                 text = "${pagerState.currentPage + 1} of ${items.size}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White.copy(alpha = 0.65f),
+                            )
+                        }
+                    }
+
+                    if (!isTrashView && onCommentOnPhoto != null) {
+                        IconButton(onClick = { onCommentOnPhoto(currentItem) }) {
+                            Icon(
+                                imageVector = Icons.Outlined.ChatBubbleOutline,
+                                contentDescription = "Comment on photo",
+                                tint = Color.White,
                             )
                         }
                     }
