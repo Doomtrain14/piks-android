@@ -231,9 +231,26 @@ fun PlacesScreen(
         PlaceClusterer.cluster(geotaggedPoints, mapZoom)
     }
 
+    // Create a fresh isolated MapTileProviderBasic per basemap style change so dark tiles can NEVER
+    // pollute light-mode MapTileCache / MapTileApproximater at any zoom level, even across toggles.
+    val darkTileFilter = remember { buildOsmDarkModeColorFilter() }
+    val lightRefOverlay = remember(context) {
+        TilesOverlay(MapTileProviderBasic(context, ESRI_LIGHT_GRAY_REF), context).apply {
+            loadingBackgroundColor = android.graphics.Color.TRANSPARENT
+            loadingLineColor = android.graphics.Color.TRANSPARENT
+        }
+    }
+    val darkRefOverlay = remember(context) {
+        TilesOverlay(MapTileProviderBasic(context, ESRI_DARK_GRAY_REF), context).apply {
+            loadingBackgroundColor = android.graphics.Color.TRANSPARENT
+            loadingLineColor = android.graphics.Color.TRANSPARENT
+        }
+    }
+    var appliedStyleKey by remember { mutableStateOf("") }
+
     @SuppressLint("ClickableViewAccessibility")
     val mapView = remember {
-        MapView(context).apply {
+        MapView(context, MapTileProviderBasic(context, if (mapDark) ESRI_DARK_GRAY_BASE else ESRI_LIGHT_GRAY_BASE)).apply {
             setMultiTouchControls(true)
             isFlingEnabled = true
             isTilesScaledToDpi = true
@@ -242,10 +259,9 @@ fun PlacesScreen(
             setScrollableAreaLimitLatitude(85.0, -85.0, 0)
             zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
             minZoomLevel = 2.0
-            maxZoomLevel = 19.0
+            maxZoomLevel = 16.0
             controller.setZoom(3.5)
             controller.setCenter(GeoPoint(20.0, 0.0))
-            overlayManager.tilesOverlay.loadingLineColor = android.graphics.Color.TRANSPARENT
             // Keep all pan/drag gestures owned by the map so parent drawers/pagers never steal swipes
             setOnTouchListener { v, event ->
                 when (event.actionMasked) {
@@ -261,28 +277,13 @@ fun PlacesScreen(
         }
     }
 
-    // Switch between minimalist Esri World Gray Canvas (Light/Dark + minimal place labels) and detailed OpenStreetMap
-    val darkTileFilter = remember { buildOsmDarkModeColorFilter() }
-    val lightRefOverlay = remember(context) {
-        TilesOverlay(MapTileProviderBasic(context, ESRI_LIGHT_GRAY_REF), context).apply {
-            loadingBackgroundColor = android.graphics.Color.TRANSPARENT
-            loadingLineColor = android.graphics.Color.TRANSPARENT
-        }
-    }
-    val darkRefOverlay = remember(context) {
-        TilesOverlay(MapTileProviderBasic(context, ESRI_DARK_GRAY_REF), context).apply {
-            loadingBackgroundColor = android.graphics.Color.TRANSPARENT
-            loadingLineColor = android.graphics.Color.TRANSPARENT
-        }
-    }
-
-    // Manage basemap & Esri reference overlay ONLY when map style/theme actually changes (never cleared on zoom!)
+    // Manage basemap provider & Esri reference overlay ONLY when style/theme changes
     val mapLoadingBgArgb = remember(mapDark) {
         if (mapDark) android.graphics.Color.rgb(34, 38, 44) else android.graphics.Color.rgb(238, 240, 244)
     }
     LaunchedEffect(mapDark, simpleMap) {
-        mapView.overlayManager.tilesOverlay.loadingBackgroundColor = mapLoadingBgArgb
-        mapView.overlayManager.tilesOverlay.loadingLineColor = android.graphics.Color.TRANSPARENT
+        val styleKey = "${simpleMap}_$mapDark"
+        mapView.setBackgroundColor(mapLoadingBgArgb)
         mapView.overlays.remove(lightRefOverlay)
         mapView.overlays.remove(darkRefOverlay)
         if (simpleMap) {
@@ -291,12 +292,25 @@ fun PlacesScreen(
                 mapView.controller.setZoom(16.0)
                 mapZoom = 16.0
             }
-            mapView.setTileSource(if (mapDark) ESRI_DARK_GRAY_BASE else ESRI_LIGHT_GRAY_BASE)
+            if (appliedStyleKey != styleKey) {
+                val targetSource = if (mapDark) ESRI_DARK_GRAY_BASE else ESRI_LIGHT_GRAY_BASE
+                if (appliedStyleKey.isNotEmpty() || mapView.tileProvider.tileSource.name() != targetSource.name()) {
+                    mapView.setTileProvider(MapTileProviderBasic(context, targetSource))
+                }
+                appliedStyleKey = styleKey
+            }
+            mapView.overlayManager.tilesOverlay.loadingBackgroundColor = mapLoadingBgArgb
+            mapView.overlayManager.tilesOverlay.loadingLineColor = android.graphics.Color.TRANSPARENT
             mapView.overlayManager.tilesOverlay.setColorFilter(null)
             mapView.overlays.add(0, if (mapDark) darkRefOverlay else lightRefOverlay)
         } else {
             mapView.maxZoomLevel = 19.0
-            mapView.setTileSource(TileSourceFactory.MAPNIK)
+            if (appliedStyleKey != styleKey) {
+                mapView.setTileProvider(MapTileProviderBasic(context, TileSourceFactory.MAPNIK))
+                appliedStyleKey = styleKey
+            }
+            mapView.overlayManager.tilesOverlay.loadingBackgroundColor = mapLoadingBgArgb
+            mapView.overlayManager.tilesOverlay.loadingLineColor = android.graphics.Color.TRANSPARENT
             mapView.overlayManager.tilesOverlay.setColorFilter(if (mapDark) darkTileFilter else null)
         }
         mapView.invalidate()
@@ -376,6 +390,9 @@ fun PlacesScreen(
             lifecycleOwner.lifecycle.removeObserver(observer)
             mapView.removeMapListener(listener)
             mapView.onPause()
+            lightRefOverlay.onDetach(mapView)
+            darkRefOverlay.onDetach(mapView)
+            mapView.onDetach()
         }
     }
 
