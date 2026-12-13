@@ -47,20 +47,24 @@ jobs:
         run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Configure persistent release signing keystore
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > piks-release.jks
-          cat > keystore.properties <<EOF
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > piks-release.jks
+            cat > keystore.properties <<EOF
           storeFile=piks-release.jks
           storePassword=${KEYSTORE_PASS}
           keyAlias=${KEY_ALIAS}
           keyPassword=${KEY_PASS}
           EOF
+            echo "Persistent release signing keystore configured."
+          else
+            echo "No release keystore secret configured; falling back to debug signing."
+          fi
 
       - name: Build Release APK
         run: ./gradlew assembleRelease --no-daemon
