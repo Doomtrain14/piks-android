@@ -15,6 +15,8 @@ import coil3.fetch.SourceFetchResult
 import coil3.key.Keyer
 import coil3.memory.MemoryCache
 import coil3.EventListener
+import coil3.intercept.Interceptor
+import coil3.request.CachePolicy
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import com.piks.android.data.DiagnosticLogger
@@ -452,6 +454,22 @@ fun buildPiksImageLoader(
             },
         )
         .components {
+            // Profile photos skip the disk cache: a stale or bad cached copy could otherwise stick to a
+            // URL on one device even after the server is fine (they still stay in the memory cache)
+            add(
+                Interceptor { chain ->
+                    val url = chain.request.data as? String
+                    if (url != null && "/api/auth/avatar/" in url) {
+                        chain.withRequest(
+                            chain.request.newBuilder()
+                                .diskCachePolicy(CachePolicy.DISABLED)
+                                .build(),
+                        ).proceed()
+                    } else {
+                        chain.proceed()
+                    }
+                },
+            )
             add(PiksImageKeyer())
             add(PiksImageFetcherFactory(api, vaultManager, mediaCache))
             add(PiksAlbumCoverKeyer())

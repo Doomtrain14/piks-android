@@ -142,16 +142,32 @@ fun playUnlockChime(context: Context) {
     }
 }
 
-/** Biometric hardware on this device, used to word the prompt (face first, then fingerprint). */
+/**
+ * Prompt wording for what this device lets apps use. Many phones (e.g. Xiaomi) only offer
+ * "convenience" face unlock, which Android reserves for the lock screen, so apps get fingerprint
+ * only; Android 12+ tells us which modalities are actually usable.
+ */
 private fun biometricInstructions(activity: FragmentActivity): String {
     val pm = activity.packageManager
-    val hasFace = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
-        pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_FACE)
     val hasFingerprint = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_FINGERPRINT)
+    val faceUsable = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+        val systemPrompt = activity.getSystemService(android.hardware.biometrics.BiometricManager::class.java)
+            ?.getStrings(
+                android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK,
+            )
+            ?.promptMessage
+            ?.toString()
+            .orEmpty()
+        systemPrompt.contains("face", ignoreCase = true)
+    } else {
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+            pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_FACE) && !hasFingerprint
+    }
     return when {
-        hasFace && hasFingerprint -> "Look at your device to unlock with your face. If it isn't recognized, touch the fingerprint sensor."
+        faceUsable && hasFingerprint -> "Look at your device to unlock with your face, or touch the fingerprint sensor."
         hasFingerprint -> "Touch the fingerprint sensor to unlock."
-        hasFace -> "Look at your device to unlock with your face."
+        faceUsable -> "Look at your device to unlock with your face."
         else -> "Use your biometrics to unlock."
     }
 }
@@ -262,7 +278,7 @@ fun AppLockScreen(
             activity = act,
             onSuccess = ::completeUnlock,
             onError = { msg -> errorMsg = msg },
-            onFailedAttempt = { errorMsg = "Not recognized. Try again, or touch the fingerprint sensor." },
+            onFailedAttempt = { errorMsg = "Not recognized. Try again." },
         )
     }
 
