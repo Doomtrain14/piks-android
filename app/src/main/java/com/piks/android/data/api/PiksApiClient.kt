@@ -53,10 +53,13 @@ class PiksApiClient(
         .cookieJar(CookieJar.NO_COOKIES)
         .build()
 
-    /** Long-lived SSE streaming client with disabled read/call timeouts and HTTP/2 pings. */
+    /**
+     * Long-lived SSE streaming client. The server sends a heartbeat every 25 s, so a 75 s read
+     * timeout detects silently dropped connections (e.g. Wi-Fi ↔ mobile switches) and reconnects.
+     */
     private val sseOkHttpClient: OkHttpClient = okHttpClient.newBuilder()
         .callTimeout(0, TimeUnit.MILLISECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(75, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
@@ -923,6 +926,10 @@ class PiksApiClient(
         }
         requestJson("POST", "/api/notifications/read", body, OkResponse.serializer())
     }
+
+    /** Asks the server to push a test notification to this account's live devices (server v0.1.11+). */
+    suspend fun sendTestNotification(): TestNotificationResponse =
+        requestJson("POST", "/api/notifications/test", buildJsonObject { }, TestNotificationResponse.serializer())
 
     /**
      * Connects to `GET /api/events/stream` and emits parsed SSE events in real time

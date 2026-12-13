@@ -611,7 +611,7 @@ data class AlbumCommentResponse(val comment: AlbumComment)
 @Serializable
 data class AlbumActivityNotification(
     val id: String,
-    val type: String = "album_comment", // album_comment | album_reply | album_reaction
+    val type: String = "album_comment", // album_comment | album_reply | album_reaction | system_test
     val albumId: String = "",
     val albumName: String = "Shared Album",
     val commentId: String? = null,
@@ -627,6 +627,13 @@ data class AlbumActivityNotification(
 data class NotificationsResponse(
     val notifications: List<AlbumActivityNotification> = emptyList(),
     val unreadCount: Int = 0,
+)
+
+@Serializable
+data class TestNotificationResponse(
+    val ok: Boolean = false,
+    val liveConnections: Int = 0,
+    val delivered: Boolean = false,
 )
 
 @Serializable

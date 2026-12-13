@@ -56,10 +56,10 @@ import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.NavSection
 import java.io.File
 import com.piks.android.data.upload.NotificationSyncWorker
+import com.piks.android.data.realtime.MessageListenerService
 import com.piks.android.data.upload.UploadNotifications
 import java.io.IOException
 import java.time.LocalDate
-import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -69,6 +69,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -82,6 +85,8 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 enum class TransfersTab { UPLOADS, DOWNLOADS }
+
+private const val UI_REALTIME_HOLDER = "chat_ui"
 
 enum class DownloadTaskStatus {
     QUEUED,
@@ -265,6 +270,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.Eagerly, GridDensity.COMFORTABLE)
 
     val roundedGridCorners = container.settingsStore.roundedGridCornersFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val instantMessagesEnabled = container.settingsStore.instantMessagesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     val gridAspect = container.settingsStore.gridAspectFlow
@@ -1394,12 +1402,14 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun onAppBackgrounded() {
+        container.realtimeHub.appInForeground = false
         if (appLockSettings.value.enabled && container.appLockManager.hasPin()) {
             container.appLockManager.onAppBackgrounded()
         }
     }
 
     fun onAppForegrounded() {
+        container.realtimeHub.appInForeground = true
         val cfg = appLockSettings.value
         if (cfg.enabled && container.appLockManager.hasPin()) {
             if (container.appLockManager.shouldLockOnForeground(cfg.timeoutSeconds)) {
@@ -2769,12 +2779,11 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     // --- Shared Album Conversations & Member Notifications ---
 
-    private val _realtimeEvents = MutableSharedFlow<RealtimeServerEvent>(extraBufferCapacity = 32)
-    val realtimeEvents = _realtimeEvents.asSharedFlow()
+    /** Chat events (new/edited/deleted messages) from the process-wide live connection. */
+    val realtimeEvents: SharedFlow<RealtimeServerEvent> = container.realtimeHub.events
 
-    private var realtimeStreamJob: Job? = null
+    private var realtimeObserversJob: Job? = null
     private var notificationPollJob: Job? = null
-    private val seenNotificationIds = Collections.synchronizedSet(mutableSetOf<String>())
     @Volatile
     private var notificationsEndpointUnsupported: Boolean = false
 
@@ -2785,86 +2794,91 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun startRealtimeStream() {
-        if (realtimeStreamJob?.isActive == true) return
-        realtimeStreamJob = viewModelScope.launch {
-            var backoffMs = 2_000L
-            while (true) {
-                if (_state.value.user == null || !container.cookieJar.hasSessionCookie()) break
-                try {
-                    container.diagnostics.log("SSE", "Connecting to /api/events/stream")
-                    container.api.streamRealtimeEvents { evt ->
-                        when (evt.type) {
-                            "connected" -> {
-                                backoffMs = 2_000L
-                                _state.update { it.copy(sseConnected = true) }
-                                container.diagnostics.log("SSE", "Connected live")
-                            }
-                            "comment_created", "comment_updated", "comment_deleted" -> {
-                                _state.update { it.copy(sseConnected = true) }
-                                _realtimeEvents.tryEmit(evt)
-                            }
-                            "notification" -> {
-                                _state.update { it.copy(sseConnected = true) }
-                                evt.notification?.let { handleIncomingNotification(it) }
-                            }
-                        }
+        val hub = container.realtimeHub
+        hub.currentUserId = _state.value.user?.id
+        hub.acquire(UI_REALTIME_HOLDER)
+        container.syncMessageListener(allowStart = true)
+        if (realtimeObserversJob?.isActive == true) return
+        realtimeObserversJob = viewModelScope.launch {
+            launch {
+                hub.connected.collect { live -> _state.update { it.copy(sseConnected = live) } }
+            }
+            launch {
+                hub.events.collect { evt ->
+                    if (evt.type == "notification") {
+                        evt.notification?.let { applyIncomingNotification(it) }
                     }
-                    _state.update { it.copy(sseConnected = false) }
-                } catch (e: CancellationException) {
-                    _state.update { it.copy(sseConnected = false) }
-                    throw e
-                } catch (e: ApiException) {
-                    _state.update { it.copy(sseConnected = false) }
-                    if (e.status == 404 || e.status == 401) {
-                        container.diagnostics.log("SSE", "Stream stopped (HTTP ${e.status})")
-                        break
-                    }
-                } catch (_: Throwable) {
-                    _state.update { it.copy(sseConnected = false) }
-                    container.diagnostics.log("SSE", "Disconnected, retrying in ${backoffMs / 1000}s")
                 }
-                delay(backoffMs)
-                backoffMs = (backoffMs * 2).coerceAtMost(15_000L)
+            }
+            launch {
+                _state.map { it.chatTargetAlbum?.id }.distinctUntilChanged().collect { albumId ->
+                    hub.activeChatAlbumId = albumId
+                }
             }
         }
     }
 
     private fun stopRealtimeStream() {
-        realtimeStreamJob?.cancel()
-        realtimeStreamJob = null
+        realtimeObserversJob?.cancel()
+        realtimeObserversJob = null
+        container.realtimeHub.releaseAll()
+        MessageListenerService.stop(container.appContext)
         _state.update { it.copy(sseConnected = false) }
     }
 
-    private fun handleIncomingNotification(notif: AlbumActivityNotification) {
+    /** Updates unread badges; the system notification itself is posted by [RealtimeMessageHub]. */
+    private fun applyIncomingNotification(notif: AlbumActivityNotification) {
         val currentUser = _state.value.user ?: return
-        if (notif.isRead) return
-        val isSelf = notif.actorUserId == currentUser.id
-        val isViewingChat = _state.value.chatTargetAlbum?.id == notif.albumId
-        if (!isViewingChat && !isSelf) {
-            _state.update { cur ->
-                val next = cur.unreadAlbumCommentCounts.toMutableMap()
-                next[notif.albumId] = (next[notif.albumId] ?: 0) + 1
-                cur.copy(unreadAlbumCommentCounts = next)
-            }
-        }
-        if (isSelf || isViewingChat) return
-        if (notif.id in seenNotificationIds || UploadNotifications.hasSeen(container.appContext, notif.id)) return
-        val delivered = UploadNotifications.notifyAlbumComment(
-            context = container.appContext,
-            albumId = notif.albumId,
-            albumName = notif.albumName.ifBlank { "Shared album" },
-            senderName = notif.actorDisplayName.ifBlank { "Member" },
-            messagePreview = notif.messagePreview,
-            isReply = notif.type == "album_reply" || notif.type == "reply",
-            notificationId = notif.id,
-        )
-        if (delivered) {
-            seenNotificationIds.add(notif.id)
-        } else {
-            container.diagnostics.log("Notif", "System notification blocked (POST_NOTIFICATIONS not granted)")
+        if (notif.isRead || notif.type == "system_test" || notif.albumId.isBlank()) return
+        if (notif.actorUserId == currentUser.id) return
+        if (_state.value.chatTargetAlbum?.id == notif.albumId) return
+        _state.update { cur ->
+            val next = cur.unreadAlbumCommentCounts.toMutableMap()
+            next[notif.albumId] = (next[notif.albumId] ?: 0) + 1
+            cur.copy(unreadAlbumCommentCounts = next)
         }
     }
 
+    fun setInstantMessagesEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setInstantMessagesEnabled(enabled)
+            container.syncMessageListener(allowStart = true)
+        }
+    }
+
+    /**
+     * Settings → Message Notifications → Send test. Asks the server to push a notification through the
+     * live connection; falls back to a local notification so permission problems are still visible.
+     */
+    suspend fun sendTestNotification(): String {
+        val canPost = UploadNotifications.canPostNotifications(container.appContext)
+        if (!canPost) {
+            return "Notifications are blocked for Piks. Allow them in system settings, then try again."
+        }
+        return try {
+            val res = container.api.sendTestNotification()
+            if (res.liveConnections > 0 && _state.value.sseConnected) {
+                "Sent through the live connection — a Piks notification should appear within a second."
+            } else {
+                UploadNotifications.notifyTest(
+                    container.appContext,
+                    "Local test only — this phone is not connected live to your server right now.",
+                )
+                "This phone is not connected live to the server, so messages may be delayed. " +
+                    "Check your connection, then try again."
+            }
+        } catch (e: ApiException) {
+            UploadNotifications.notifyTest(container.appContext, "Local test notification from Piks")
+            if (e.status == 404) {
+                "Your server is older than v0.1.11. Update it to test live delivery (a local test notification was shown)."
+            } else {
+                "Server test failed (${e.message}). A local test notification was shown."
+            }
+        } catch (e: Exception) {
+            UploadNotifications.notifyTest(container.appContext, "Local test notification from Piks")
+            "Couldn't reach the server (${e.message ?: "offline"}). A local test notification was shown."
+        }
+    }
     fun openAlbumChat(album: AlbumSummary, media: MediaItem? = null) {
         _state.update {
             it.copy(
@@ -2957,6 +2971,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             while (true) {
                 delay(20_000L)
                 if (notificationsEndpointUnsupported) break
+                // In the background the live connection + listener service handle delivery
+                if (!container.realtimeHub.appInForeground) continue
                 pollNotificationsOnce()
             }
         }
@@ -2966,7 +2982,6 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         stopRealtimeStream()
         notificationPollJob?.cancel()
         notificationPollJob = null
-        seenNotificationIds.clear()
         NotificationSyncWorker.cancel(container.appContext)
         UploadNotifications.clearSeenNotifications(container.appContext)
         _state.update { it.copy(unreadAlbumCommentCounts = emptyMap(), chatTargetAlbum = null, chatAttachedMedia = null) }
@@ -2979,29 +2994,19 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             val res = container.api.listNotifications(unreadOnly = true, limit = 50)
             val counts = mutableMapOf<String, Int>()
             val activeChatAlbumId = _state.value.chatTargetAlbum?.id
+                ?.takeIf { container.realtimeHub.appInForeground }
             for (notif in res.notifications) {
                 if (!notif.isRead) {
                     counts[notif.albumId] = (counts[notif.albumId] ?: 0) + 1
                 }
-                val isSelf = notif.actorUserId == currentUser.id
-                val isViewingChat = activeChatAlbumId == notif.albumId
-                if (!isSelf && !isViewingChat && !notif.isRead &&
-                    notif.id !in seenNotificationIds &&
-                    !UploadNotifications.hasSeen(container.appContext, notif.id)
-                ) {
-                    val delivered = UploadNotifications.notifyAlbumComment(
-                        context = container.appContext,
-                        albumId = notif.albumId,
-                        albumName = notif.albumName.ifBlank { "Shared album" },
-                        senderName = notif.actorDisplayName.ifBlank { "Member" },
-                        messagePreview = notif.messagePreview,
-                        isReply = notif.type == "album_reply" || notif.type == "reply",
-                        notificationId = notif.id,
-                    )
-                    if (delivered) {
-                        seenNotificationIds.add(notif.id)
-                    }
-                }
+            }
+            for (notif in res.notifications.asReversed()) {
+                UploadNotifications.deliverAlbumActivity(
+                    context = container.appContext,
+                    notif = notif,
+                    selfUserId = currentUser.id,
+                    suppressForOpenChat = activeChatAlbumId == notif.albumId,
+                )
             }
             _state.update { it.copy(unreadAlbumCommentCounts = counts) }
         } catch (e: ApiException) {

@@ -25,6 +25,8 @@ class PiksBootReceiver : BroadcastReceiver() {
             try {
                 app.container.ensureServerUrlLoaded()
                 if (!app.container.cookieJar.hasSessionCookie()) return@launch
+                // Boot/update broadcasts may start the specialUse message listener from the background
+                app.container.syncMessageListener(allowStart = true)
                 val backupSettings = app.container.settingsStore.backupSettingsFlow.first()
                 app.container.syncLiveBackupMonitors(
                     autoBackupEnabled = backupSettings.autoBackupEnabled,

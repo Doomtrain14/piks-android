@@ -209,6 +209,7 @@ private fun PiksRootApp(
     val accentColorHex by viewModel.accentColorHex.collectAsState()
     val gridDensity by viewModel.gridDensity.collectAsState()
     val roundedGridCorners by viewModel.roundedGridCorners.collectAsState()
+    val instantMessagesEnabled by viewModel.instantMessagesEnabled.collectAsState()
     val gridAspect by viewModel.gridAspect.collectAsState()
     val gridSpacing by viewModel.gridSpacing.collectAsState()
     val backupSettings by viewModel.backupSettings.collectAsState()
@@ -840,6 +841,10 @@ private fun PiksRootApp(
                             onToggleBgKeyPersistence = viewModel::setBackgroundKeyPersistence,
                             onOpenBackupSettings = { viewModel.navigate(NavSection.BACKUP) },
                             onRunSetupWizardAgain = viewModel::reopenSetupWizard,
+                            instantMessagesEnabled = instantMessagesEnabled,
+                            realtimeConnected = state.sseConnected,
+                            onSetInstantMessages = viewModel::setInstantMessagesEnabled,
+                            onSendTestNotification = viewModel::sendTestNotification,
                             onLogout = viewModel::logout,
                         )
                     }

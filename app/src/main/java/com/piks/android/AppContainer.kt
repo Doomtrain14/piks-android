@@ -12,6 +12,8 @@ import com.piks.android.data.api.PiksApiClient
 import com.piks.android.data.api.SessionCookieJar
 import com.piks.android.data.db.PiksDatabase
 import com.piks.android.data.prefs.SettingsStore
+import com.piks.android.data.realtime.MessageListenerService
+import com.piks.android.data.realtime.RealtimeMessageHub
 import com.piks.android.data.upload.AlwaysOnBackupService
 import com.piks.android.data.upload.BackgroundUploadScheduler
 import com.piks.android.data.upload.DeviceMediaScanner
@@ -111,6 +113,28 @@ class AppContainer(context: Context) {
         .build()
 
     val api = PiksApiClient(okHttpClient) { cachedServerUrl }
+
+    /** Single live connection shared by the chat UI and the background message listener service. */
+    val realtimeHub = RealtimeMessageHub(
+        appContext = appContext,
+        api = api,
+        cookieJar = cookieJar,
+        settingsStore = settingsStore,
+        diagnostics = diagnostics,
+        scope = appScope,
+    )
+
+    /** Starts or stops the background message listener to match the setting and sign-in state. */
+    fun syncMessageListener(allowStart: Boolean) {
+        appScope.launch {
+            val enabled = settingsStore.getInstantMessagesEnabled()
+            MessageListenerService.sync(
+                context = appContext,
+                shouldRun = enabled && cookieJar.hasSessionCookie(),
+                allowStart = allowStart,
+            )
+        }
+    }
     val vaultManager = VaultManager(
         api = api,
         keyStore = keyStore,

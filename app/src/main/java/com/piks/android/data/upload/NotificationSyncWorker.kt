@@ -32,20 +32,13 @@ class NotificationSyncWorker(
 
         try {
             val res = container.api.listNotifications(unreadOnly = true, limit = 30)
-            for (notif in res.notifications) {
-                if (notif.isRead) continue
-                if (currentUserId != null && notif.actorUserId == currentUserId) continue
-                if (!UploadNotifications.hasSeen(applicationContext, notif.id)) {
-                    UploadNotifications.notifyAlbumComment(
-                        context = applicationContext,
-                        albumId = notif.albumId,
-                        albumName = notif.albumName.ifBlank { "Shared album" },
-                        senderName = notif.actorDisplayName.ifBlank { "Member" },
-                        messagePreview = notif.messagePreview,
-                        isReply = notif.type == "album_reply" || notif.type == "reply",
-                        notificationId = notif.id,
-                    )
-                }
+            for (notif in res.notifications.asReversed()) {
+                UploadNotifications.deliverAlbumActivity(
+                    context = applicationContext,
+                    notif = notif,
+                    selfUserId = currentUserId,
+                    suppressForOpenChat = false,
+                )
             }
         } catch (_: ApiException) {
             // Ignore 401/404 or server errors until next cycle

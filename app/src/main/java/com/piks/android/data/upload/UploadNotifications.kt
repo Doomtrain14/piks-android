@@ -15,6 +15,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.ForegroundInfo
 import com.piks.android.MainActivity
+import com.piks.android.data.api.AlbumActivityNotification
 
 object UploadNotifications {
     const val CHANNEL_PROGRESS = "piks_upload_progress"
@@ -22,11 +23,14 @@ object UploadNotifications {
     const val CHANNEL_DOWNLOADS = "piks_downloads"
     const val CHANNEL_SOCIAL = "piks_shared_album_chat"
     const val CHANNEL_MONITOR = "piks_backup_monitor"
+    const val CHANNEL_LISTENER = "piks_message_listener"
     const val NOTIFICATION_ID_PROGRESS = 4201
     const val NOTIFICATION_ID_SUMMARY = 4202
     const val NOTIFICATION_ID_VAULT_LOCKED = 4203
     const val NOTIFICATION_ID_MONITOR = 4204
     const val NOTIFICATION_ID_DOWNLOAD_SUMMARY = 4205
+    const val NOTIFICATION_ID_LISTENER = 4206
+    const val NOTIFICATION_ID_TEST = 4207
     const val NOTIFICATION_ID_CHAT_BASE = 4300
 
     fun ensureChannels(context: Context) {
@@ -74,11 +78,48 @@ object UploadNotifications {
             setShowBadge(false)
         }
 
+        val listenerChannel = NotificationChannel(
+            CHANNEL_LISTENER,
+            "Message Connection",
+            NotificationManager.IMPORTANCE_MIN,
+        ).apply {
+            description = "Silent status of the background connection that delivers shared album messages instantly. " +
+                "Hiding this channel does not stop message alerts."
+            setShowBadge(false)
+        }
+
         manager.createNotificationChannel(progressChannel)
         manager.createNotificationChannel(alertsChannel)
         manager.createNotificationChannel(downloadsChannel)
         manager.createNotificationChannel(socialChannel)
         manager.createNotificationChannel(monitorChannel)
+        manager.createNotificationChannel(listenerChannel)
+    }
+
+    fun buildListenerNotification(context: Context, connected: Boolean): Notification {
+        ensureChannels(context)
+        val openIntent = PendingIntent.getActivity(
+            context,
+            6,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(context, CHANNEL_LISTENER)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("Piks messages")
+            .setContentText(
+                if (connected) "Connected · new messages arrive instantly" else "Connecting to your Piks server…",
+            )
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentIntent(openIntent)
+            .build()
     }
 
     fun buildMonitorNotification(context: Context, subtitle: String): Notification {
@@ -324,6 +365,89 @@ object UploadNotifications {
                 .edit()
                 .remove(KEY_SEEN_IDS)
                 .apply()
+        }
+    }
+
+    private fun unmarkSeen(context: Context, id: String) {
+        if (id.isBlank()) return
+        synchronized(seenLock) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_SEEN_NOTIFS, Context.MODE_PRIVATE)
+            val remaining = prefs.getString(KEY_SEEN_IDS, "")
+                .orEmpty()
+                .split(',')
+                .filter { it.isNotBlank() && it != id }
+            prefs.edit().putString(KEY_SEEN_IDS, remaining.joinToString(",")).apply()
+        }
+    }
+
+    /**
+     * Single entry point for posting a server notification from any path (live stream, foreground poll,
+     * WorkManager sync). The ID is claimed atomically *before* posting so two paths can never alert
+     * twice, and released again if the OS rejects the notification so a later attempt can retry.
+     */
+    fun deliverAlbumActivity(
+        context: Context,
+        notif: AlbumActivityNotification,
+        selfUserId: String?,
+        suppressForOpenChat: Boolean,
+    ): Boolean {
+        if (notif.isRead || notif.id.isBlank()) return false
+        if (notif.type == "system_test") {
+            if (!markSeenIfNew(context, notif.id)) return false
+            val posted = notifyTest(context, notif.messagePreview.ifBlank { "Test notification" })
+            if (!posted) unmarkSeen(context, notif.id)
+            return posted
+        }
+        val isSelf = !selfUserId.isNullOrBlank() && notif.actorUserId == selfUserId
+        if (isSelf || suppressForOpenChat) {
+            // Nothing to alert, but remember it so catch-up polls don't surface it later
+            markSeenIfNew(context, notif.id)
+            return false
+        }
+        // Leave unclaimed while blocked so it is delivered once permission is granted
+        if (!canPostNotifications(context)) return false
+        if (!markSeenIfNew(context, notif.id)) return false
+        val posted = notifyAlbumComment(
+            context = context,
+            albumId = notif.albumId,
+            albumName = notif.albumName.ifBlank { "Shared album" },
+            senderName = notif.actorDisplayName.ifBlank { "Member" },
+            messagePreview = notif.messagePreview,
+            isReply = notif.type == "album_reply" || notif.type == "reply",
+        )
+        if (!posted) unmarkSeen(context, notif.id)
+        return posted
+    }
+
+    /** Posts a local notification used by Settings → Message Notifications → Send test. */
+    fun notifyTest(context: Context, message: String): Boolean {
+        if (!canPostNotifications(context)) return false
+        ensureChannels(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val openIntent = PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID_TEST,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_SOCIAL)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle("Piks")
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(openIntent)
+            .build()
+        return try {
+            manager.notify(NOTIFICATION_ID_TEST, notification)
+            true
+        } catch (_: SecurityException) {
+            false
         }
     }
 

@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Refresh
@@ -111,6 +113,8 @@ import com.piks.android.data.upload.LocalCleanupProgress
 import com.piks.android.data.upload.LocalCleanupScanResult
 import com.piks.android.data.upload.LocalCleanupSummary
 import com.piks.android.data.upload.ReclaimableLocalItem
+import com.piks.android.data.upload.UploadNotifications
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.piks.android.media.MediaCacheStats
 import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.PiksConfirmDialog
@@ -192,10 +196,26 @@ fun SettingsScreen(
     onToggleBgKeyPersistence: (Boolean) -> Unit,
     onOpenBackupSettings: () -> Unit,
     onRunSetupWizardAgain: () -> Unit = {},
+    instantMessagesEnabled: Boolean = true,
+    realtimeConnected: Boolean = false,
+    onSetInstantMessages: (Boolean) -> Unit = {},
+    onSendTestNotification: suspend () -> String = { "" },
     onLogout: () -> Unit,
 ) {
     val c = PiksThemeColors.current
     val context = LocalContext.current
+    var notificationsAllowed by remember { mutableStateOf(UploadNotifications.canPostNotifications(context)) }
+    val powerManager = remember(context) { context.getSystemService(PowerManager::class.java) }
+    var batteryUnrestricted by remember {
+        mutableStateOf(powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true)
+    }
+    // Re-check after returning from system notification / battery settings
+    LifecycleResumeEffect(Unit) {
+        notificationsAllowed = UploadNotifications.canPostNotifications(context)
+        batteryUnrestricted = powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
+        onPauseOrDispose { }
+    }
+    var showMessageNotificationsSheet by remember { mutableStateOf(false) }
     var pinDialogMode by remember { mutableStateOf<PinDialogMode?>(null) }
     var showEditProfileDialog by remember { mutableStateOf(false) }
     var showChangePasswordDialog by remember { mutableStateOf(false) }
@@ -535,7 +555,34 @@ fun SettingsScreen(
             }
         }
 
-        // 3. BACKUP & STORAGE
+        // 3. NOTIFICATIONS
+        SettingsSectionGroup(title = "NOTIFICATIONS") {
+            val notifBadge = when {
+                !notificationsAllowed -> Triple("BLOCKED", c.danger, c.dangerSoft)
+                realtimeConnected -> Triple("LIVE", c.success, c.successSoft)
+                instantMessagesEnabled -> Triple("CONNECTING", c.warning, c.warningSoft)
+                else -> Triple("DELAYED", c.subtle, c.surfaceSubtle)
+            }
+            SettingsNavRow(
+                title = "Message Notifications",
+                subtitle = when {
+                    !notificationsAllowed -> "Blocked in system settings — tap to fix"
+                    instantMessagesEnabled -> "Instant alerts for shared album messages"
+                    else -> "Checked about every 15 minutes"
+                },
+                badge = notifBadge,
+                leading = {
+                    SettingsIconBadge(
+                        icon = Icons.Outlined.NotificationsActive,
+                        tint = c.accent,
+                        containerColor = c.accentSoft,
+                    )
+                },
+                onClick = { showMessageNotificationsSheet = true },
+            )
+        }
+
+        // 4. BACKUP & STORAGE
         SettingsSectionGroup(title = "BACKUP & STORAGE") {
             SettingsNavRow(
                 title = "Background Auto-Backup",
@@ -610,7 +657,7 @@ fun SettingsScreen(
             )
         }
 
-        // 4. SECURITY & PRIVACY
+        // 5. SECURITY & PRIVACY
         SettingsSectionGroup(title = "SECURITY & PRIVACY") {
             val vaultBadge = when (vaultStatus) {
                 VaultStatus.UNLOCKED -> Triple("UNLOCKED", c.success, c.successSoft)
@@ -693,7 +740,7 @@ fun SettingsScreen(
             )
         }
 
-        // 5. SESSION & TOOLS
+        // 6. SESSION & TOOLS
         SettingsSectionGroup(title = "SESSION & TOOLS") {
             ListItem(
                 headlineContent = { Text("Server", style = MaterialTheme.typography.titleSmall, color = c.ink) },
@@ -768,6 +815,18 @@ fun SettingsScreen(
     }
 
     // --- Focused Sub-Sheets & Dialogs ---
+
+    if (showMessageNotificationsSheet) {
+        MessageNotificationsSheet(
+            permissionGranted = notificationsAllowed,
+            batteryUnrestricted = batteryUnrestricted,
+            instantEnabled = instantMessagesEnabled,
+            connected = realtimeConnected,
+            onSetInstant = onSetInstantMessages,
+            onSendTest = onSendTestNotification,
+            onDismiss = { showMessageNotificationsSheet = false },
+        )
+    }
 
     if (showDiagnosticsSheet && diagnostics != null) {
         var entries by remember { mutableStateOf(diagnostics.snapshot()) }

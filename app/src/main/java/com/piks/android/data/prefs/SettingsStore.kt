@@ -161,6 +161,17 @@ class SettingsStore(private val context: Context) {
         prefs[KEY_ROUNDED_GRID_CORNERS] ?: true
     }
 
+    /** Keeps a background connection (foreground service) so shared album messages arrive instantly. */
+    val instantMessagesFlow: Flow<Boolean> = context.piksDataStore.data.map { prefs ->
+        prefs[KEY_INSTANT_MESSAGES] ?: true
+    }
+
+    suspend fun getInstantMessagesEnabled(): Boolean = instantMessagesFlow.first()
+
+    suspend fun setInstantMessagesEnabled(enabled: Boolean) {
+        context.piksDataStore.edit { it[KEY_INSTANT_MESSAGES] = enabled }
+    }
+
     val gridAspectFlow: Flow<GridAspect> = context.piksDataStore.data.map { prefs ->
         GridAspect.fromKey(prefs[KEY_GRID_ASPECT])
     }
@@ -413,6 +424,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_MAP_THEME = stringPreferencesKey("map_theme")
         private val KEY_GRID_DENSITY = stringPreferencesKey("grid_density")
         private val KEY_ROUNDED_GRID_CORNERS = booleanPreferencesKey("rounded_grid_corners")
+        private val KEY_INSTANT_MESSAGES = booleanPreferencesKey("instant_message_notifications")
         private val KEY_GRID_ASPECT = stringPreferencesKey("grid_aspect")
         private val KEY_GRID_SPACING = stringPreferencesKey("grid_spacing")
         private val KEY_AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")

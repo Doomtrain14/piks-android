@@ -262,7 +262,7 @@ fun AlbumChatSheet(
             } else {
                 initialLoadDone = true
             }
-            comments = fetched
+            comments = fetched.distinctBy { it.id }
             serverUnsupported = false
             errorMessage = null
         } catch (e: ApiException) {
@@ -295,7 +295,7 @@ fun AlbumChatSheet(
                     val created = evt.comment ?: return@collect
                     if (comments.none { it.id == created.id }) {
                         animatedCommentIds = animatedCommentIds + created.id
-                        comments = comments + created
+                        comments = comments.upsertComment(created)
                         onMarkRead(album.id)
                     }
                 }
@@ -447,7 +447,7 @@ fun AlbumChatSheet(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            items(comments, key = { it.id }) { comment ->
+                            items(comments.distinctBy { it.id }, key = { it.id }) { comment ->
                                 val isMine = comment.userId == currentUserId
                                 val canDelete = isMine || !album.isSharedWithMe
                                 val parent = comment.parentId?.let { commentsById[it] }
@@ -940,7 +940,8 @@ fun AlbumChatSheet(
                                     try {
                                         val created = onPostComment(album.id, text, replyingTo?.id, attachedMedia?.id)
                                         animatedCommentIds = animatedCommentIds + created.id
-                                        comments = comments + created
+                                        // The live stream may already have delivered this message before the POST returned
+                                        comments = comments.upsertComment(created)
                                         draftText = ""
                                         replyingTo = null
                                         attachedMedia = null
@@ -973,6 +974,12 @@ fun AlbumChatSheet(
 }
 
 private fun Color.opacity(alpha: Float): Color = this.copy(alpha = alpha)
+
+/** Replace an existing comment with the same id, or append it — never produces duplicate LazyColumn keys. */
+private fun List<AlbumComment>.upsertComment(comment: AlbumComment): List<AlbumComment> {
+    val idx = indexOfFirst { it.id == comment.id }
+    return if (idx >= 0) toMutableList().also { it[idx] = comment } else this + comment
+}
 
 private fun formatChatRelativeTime(iso: String): String {
     if (iso.isBlank()) return ""
