@@ -1,22 +1,28 @@
 package com.piks.android.ui.screens
 
+import android.app.Activity
 import android.content.ClipData
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
 import android.view.HapticFeedbackConstants
-import android.view.View
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,37 +48,45 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.AddToPhotos
+import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material.icons.outlined.RestoreFromTrash
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -80,6 +94,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -87,6 +103,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -101,6 +118,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -112,8 +130,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.exifinterface.media.ExifInterface
 import androidx.media3.common.MediaItem as ExoMediaItem
 import androidx.media3.common.PlaybackException
@@ -123,6 +145,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
@@ -149,6 +172,7 @@ import com.piks.android.ui.components.PiksTextField
 import com.piks.android.ui.theme.PiksThemeColors
 import com.piks.android.viewmodel.DownloadProgressState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
@@ -184,8 +208,6 @@ fun LightboxScreen(
     onOpenDownloads: () -> Unit = {},
     onCommentOnPhoto: ((MediaItem) -> Unit)? = null,
 ) {
-    BackHandler(onBack = onClose)
-
     val accentColor = PiksThemeColors.current.accent
     val context = LocalContext.current
     val view = LocalView.current
@@ -198,13 +220,21 @@ fun LightboxScreen(
     val vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED
 
     var showChrome by remember { mutableStateOf(true) }
+    var isVideoFullscreen by remember { mutableStateOf(false) }
     var showInfoSheet by remember { mutableStateOf(false) }
     var showTagSheet by remember { mutableStateOf(false) }
-    var showVideoMenu by remember { mutableStateOf(false) }
     var showPermanentDeleteConfirm by remember { mutableStateOf(false) }
     var decryptedMeta by remember(currentItem?.id, vaultUnlocked) { mutableStateOf<EncryptedMediaMetadata?>(null) }
     var localUploadMeta by remember(currentItem?.id) { mutableStateOf<MediaUploadMetaEntity?>(null) }
     var shareProgress by remember { mutableStateOf<DownloadProgressState?>(null) }
+
+    BackHandler {
+        if (isVideoFullscreen) {
+            isVideoFullscreen = false
+        } else {
+            onClose()
+        }
+    }
 
     // Swipe-down to dismiss state
     var dismissDragY by remember { mutableFloatStateOf(0f) }
@@ -249,7 +279,7 @@ fun LightboxScreen(
 
     LaunchedEffect(pagerState.currentPage, vaultUnlocked) {
         showChrome = true
-        showVideoMenu = false
+        isVideoFullscreen = false
         dismissDragY = 0f
         isDismissDragging = false
 
@@ -303,6 +333,7 @@ fun LightboxScreen(
     ) {
         HorizontalPager(
             state = pagerState,
+            userScrollEnabled = !isVideoFullscreen,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -332,14 +363,16 @@ fun LightboxScreen(
             } else if (item.isVideo) {
                 VideoLightboxPage(
                     item = item,
+                    displayTitle = if (isCurrentPage) displayFilename else (item.filename ?: "Video"),
                     active = isCurrentPage,
                     vaultUnlocked = vaultUnlocked,
                     shareKeyVersion = shareKeyVersion,
-                    reserveFilmstripSpace = items.size > 1,
+                    chromeVisible = showChrome && !isDismissDragging,
+                    hasFilmstrip = items.size > 1,
+                    isFullscreen = isCurrentPage && isVideoFullscreen,
+                    onSetFullscreen = { fs -> if (isCurrentPage) isVideoFullscreen = fs },
+                    onToggleChrome = { if (isCurrentPage) showChrome = !showChrome },
                     container = container,
-                    onControllerVisibilityChanged = { visible ->
-                        if (isCurrentPage) showChrome = visible
-                    },
                 )
             } else {
                 ZoomablePhotoPage(
@@ -366,11 +399,11 @@ fun LightboxScreen(
             }
         }
 
-        // Single clean Top Bar (cinema-minimal)
+        // Unified cinema Top Bar (consistent across photos and videos)
         AnimatedVisibility(
-            visible = showChrome && !isDismissDragging,
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(150)),
+            visible = showChrome && !isDismissDragging && !isVideoFullscreen,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 3 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { -it / 3 },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth(),
@@ -381,23 +414,27 @@ fun LightboxScreen(
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                Color.Black.copy(alpha = 0.72f),
+                                Color.Black.copy(alpha = 0.80f),
+                                Color.Black.copy(alpha = 0.35f),
                                 Color.Transparent,
                             ),
                         ),
                     )
                     .statusBarsPadding()
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close", tint = Color.White)
-                    }
-                    Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                    LightboxTopCircleButton(
+                        icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Close",
+                        onClick = onClose,
+                    )
+                    Column(modifier = Modifier.weight(1f).padding(horizontal = 2.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -406,150 +443,64 @@ fun LightboxScreen(
                                 Icon(
                                     imageVector = Icons.Outlined.Shield,
                                     contentDescription = "Encrypted",
-                                    tint = Color.White.copy(alpha = 0.72f),
+                                    tint = accentColor,
                                     modifier = Modifier.size(14.dp),
                                 )
                             }
                             Text(
                                 text = FormatUtils.formatDateTime(currentItem.takenAt),
                                 style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (items.size > 1) {
+                        val subMeta = buildString {
+                            if (items.size > 1) append("${pagerState.currentPage + 1} of ${items.size}")
+                            if (currentItem.isVideo) {
+                                if (isNotEmpty()) append(" · ")
+                                append("Video")
+                                currentItem.durationSec?.let { d ->
+                                    if (d > 0) append(" · ${formatMediaDuration((d * 1000).toLong())}")
+                                }
+                            } else if (displayFilename.isNotBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(displayFilename)
+                            }
+                        }
+                        if (subMeta.isNotEmpty()) {
                             Text(
-                                text = "${pagerState.currentPage + 1} of ${items.size}",
+                                text = subMeta,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.65f),
+                                color = Color.White.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
 
                     if (!isTrashView && onCommentOnPhoto != null) {
-                        IconButton(onClick = { onCommentOnPhoto(currentItem) }) {
-                            Icon(
-                                imageVector = Icons.Outlined.ChatBubbleOutline,
-                                contentDescription = "Comment on photo",
-                                tint = Color.White,
-                            )
-                        }
+                        LightboxTopCircleButton(
+                            icon = Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = "Comment",
+                            onClick = { onCommentOnPhoto(currentItem) },
+                        )
                     }
-
-                    // Videos keep actions in top-right menu so ExoPlayer bottom seekbar stays 100% clear
-                    if (currentItem.isVideo) {
-                        if (!isTrashView && isOwnItem) {
-                            IconButton(
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    onToggleFavorite(currentItem)
-                                },
-                            ) {
-                                Icon(
-                                    imageVector = if (currentItem.isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = "Favorite",
-                                    tint = if (currentItem.isFavorite) Color(0xFFFF4D6D) else Color.White,
-                                )
-                            }
-                        }
-                        if (!isTrashView && isOwnItem && (!currentItem.isEncrypted || vaultUnlocked)) {
-                            val hasTags = (if (currentItem.isEncrypted) decryptedMeta?.tags else currentItem.tags).orEmpty().isNotEmpty()
-                            IconButton(onClick = { showTagSheet = true }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.LocalOffer,
-                                    contentDescription = "Tags",
-                                    tint = if (hasTags) accentColor else Color.White,
-                                )
-                            }
-                        }
-                        IconButton(onClick = { showInfoSheet = true }) {
-                            Icon(Icons.Outlined.Info, contentDescription = "Info & Tags", tint = Color.White)
-                        }
-                        Box {
-                            IconButton(onClick = { showVideoMenu = true }) {
-                                Icon(Icons.Outlined.MoreVert, contentDescription = "More actions", tint = Color.White)
-                            }
-                            DropdownMenu(
-                                expanded = showVideoMenu,
-                                onDismissRequest = { showVideoMenu = false },
-                            ) {
-                                if (isTrashView) {
-                                    DropdownMenuItem(
-                                        text = { Text("Restore") },
-                                        leadingIcon = { Icon(Icons.Outlined.RestoreFromTrash, contentDescription = null) },
-                                        onClick = {
-                                            showVideoMenu = false
-                                            onRestore(currentItem)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Delete forever", color = Color(0xFFE11D48)) },
-                                        leadingIcon = { Icon(Icons.Outlined.DeleteForever, contentDescription = null, tint = Color(0xFFE11D48)) },
-                                        onClick = {
-                                            showVideoMenu = false
-                                            if (currentItem.isEncrypted && !vaultUnlocked) onDelete(currentItem, true) else showPermanentDeleteConfirm = true
-                                        },
-                                    )
-                                } else {
-                                    if (allowDownload) {
-                                        DropdownMenuItem(
-                                            text = { Text("Share") },
-                                            leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
-                                            onClick = {
-                                                showVideoMenu = false
-                                                shareCurrentItem(currentItem)
-                                            },
-                                        )
-                                    }
-                                    if (isOwnItem) {
-                                        DropdownMenuItem(
-                                            text = { Text("Add to album") },
-                                            leadingIcon = { Icon(Icons.Outlined.AddToPhotos, contentDescription = null) },
-                                            onClick = {
-                                                showVideoMenu = false
-                                                onAddToAlbum(currentItem)
-                                            },
-                                        )
-                                    }
-                                    if (allowDownload) {
-                                        DropdownMenuItem(
-                                            text = { Text("Download original") },
-                                            leadingIcon = { Icon(Icons.Outlined.Download, contentDescription = null) },
-                                            onClick = {
-                                                showVideoMenu = false
-                                                onDownload(currentItem)
-                                            },
-                                        )
-                                    }
-                                    if (allowDelete && isOwnItem) {
-                                        DropdownMenuItem(
-                                            text = { Text("Move to Trash", color = Color(0xFFE11D48)) },
-                                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = Color(0xFFE11D48)) },
-                                            onClick = {
-                                                showVideoMenu = false
-                                                onDelete(currentItem, false)
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        if (!isTrashView && isOwnItem && (!currentItem.isEncrypted || vaultUnlocked)) {
-                            val hasTags = (if (currentItem.isEncrypted) decryptedMeta?.tags else currentItem.tags).orEmpty().isNotEmpty()
-                            IconButton(onClick = { showTagSheet = true }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.LocalOffer,
-                                    contentDescription = "Tags",
-                                    tint = if (hasTags) accentColor else Color.White,
-                                )
-                            }
-                        }
-                        IconButton(onClick = { showInfoSheet = true }) {
-                            Icon(Icons.Outlined.Info, contentDescription = "Info & Tags", tint = Color.White)
-                        }
+                    if (!isTrashView && isOwnItem && (!currentItem.isEncrypted || vaultUnlocked)) {
+                        val hasTags = (if (currentItem.isEncrypted) decryptedMeta?.tags else currentItem.tags).orEmpty().isNotEmpty()
+                        LightboxTopCircleButton(
+                            icon = Icons.Outlined.LocalOffer,
+                            contentDescription = "Tags",
+                            tint = if (hasTags) accentColor else Color.White,
+                            onClick = { showTagSheet = true },
+                        )
                     }
+                    LightboxTopCircleButton(
+                        icon = Icons.Outlined.Info,
+                        contentDescription = "Info & Tags",
+                        onClick = { showInfoSheet = true },
+                    )
                 }
 
                 // Live device download or share preparation progress banner (tap to open Downloads queue)
@@ -616,15 +567,13 @@ fun LightboxScreen(
             }
         }
 
-        // Bottom mini thumbnail filmstrip (visible for both photos and videos) + clean action row for photos
-        val showBottomArea = !isDismissDragging && (
-            (currentItem.isVideo && items.size > 1) ||
-                (!currentItem.isVideo && showChrome)
-            )
+        // Unified fixed-height Bottom Dock: Filmstrip + Action Bar ALWAYS keep identical height for photos & videos
+        // so the filmstrip never jumps up and down when swiping between media types.
+        val showBottomArea = showChrome && !isDismissDragging && !isVideoFullscreen
         AnimatedVisibility(
             visible = showBottomArea,
-            enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(150)),
+            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { it / 3 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth(),
@@ -633,12 +582,18 @@ fun LightboxScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f))),
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.55f),
+                                Color.Black.copy(alpha = 0.88f),
+                            ),
+                        ),
                     )
                     .navigationBarsPadding()
-                    .padding(bottom = if (currentItem.isVideo) 8.dp else 0.dp),
+                    .padding(top = 12.dp, bottom = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (items.size > 1) {
                     LightboxFilmstripRow(
@@ -662,65 +617,86 @@ fun LightboxScreen(
                     )
                 }
 
-                if (!currentItem.isVideo) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (isTrashView) {
-                            IconButton(onClick = { onRestore(currentItem) }) {
-                                Icon(Icons.Outlined.RestoreFromTrash, contentDescription = "Restore", tint = Color(0xFF10B981))
-                            }
-                            IconButton(
+                // Fixed-height action bar for BOTH photos and videos
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 540.dp)
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isTrashView) {
+                        LightboxActionButton(
+                            icon = Icons.Outlined.RestoreFromTrash,
+                            label = "Restore",
+                            tint = Color(0xFF10B981),
+                            onClick = { onRestore(currentItem) },
+                        )
+                        LightboxActionButton(
+                            icon = Icons.Outlined.DeleteForever,
+                            label = "Delete",
+                            tint = Color(0xFFFB7185),
+                            onClick = {
+                                if (currentItem.isEncrypted && !vaultUnlocked) {
+                                    onDelete(currentItem, true)
+                                } else {
+                                    showPermanentDeleteConfirm = true
+                                }
+                            },
+                        )
+                    } else {
+                        if (isOwnItem) {
+                            LightboxActionButton(
+                                icon = if (currentItem.isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                label = "Favorite",
+                                tint = if (currentItem.isFavorite) Color(0xFFFF4D6D) else Color.White,
                                 onClick = {
-                                    if (currentItem.isEncrypted && !vaultUnlocked) onDelete(currentItem, true) else showPermanentDeleteConfirm = true
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    onToggleFavorite(currentItem)
                                 },
-                            ) {
-                                Icon(Icons.Outlined.DeleteForever, contentDescription = "Delete forever", tint = Color(0xFFFB7185))
-                            }
-                        } else {
-                            if (isOwnItem) {
-                                IconButton(
-                                    onClick = {
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        onToggleFavorite(currentItem)
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = if (currentItem.isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                        contentDescription = "Favorite",
-                                        tint = if (currentItem.isFavorite) Color(0xFFFF4D6D) else Color.White,
-                                    )
-                                }
-                            }
-                            if (allowDownload) {
-                                IconButton(onClick = { shareCurrentItem(currentItem) }) {
-                                    Icon(Icons.Outlined.Share, contentDescription = "Share", tint = Color.White)
-                                }
-                            }
-                            if (isOwnItem && (!currentItem.isEncrypted || vaultUnlocked)) {
-                                IconButton(onClick = { onEditPhoto(currentItem) }) {
-                                    Icon(Icons.Outlined.Edit, contentDescription = "Edit photo", tint = Color.White)
-                                }
-                            }
-                            if (isOwnItem) {
-                                IconButton(onClick = { onAddToAlbum(currentItem) }) {
-                                    Icon(Icons.Outlined.AddToPhotos, contentDescription = "Add to album", tint = Color.White)
-                                }
-                            }
-                            if (allowDownload) {
-                                IconButton(onClick = { onDownload(currentItem) }) {
-                                    Icon(Icons.Outlined.Download, contentDescription = "Download", tint = Color.White)
-                                }
-                            }
-                            if (allowDelete && isOwnItem) {
-                                IconButton(onClick = { onDelete(currentItem, false) }) {
-                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Move to Trash", tint = Color(0xFFFB7185))
-                                }
-                            }
+                            )
+                        }
+                        if (isOwnItem) {
+                            LightboxActionButton(
+                                icon = Icons.Outlined.AddToPhotos,
+                                label = "Album",
+                                onClick = { onAddToAlbum(currentItem) },
+                            )
+                        }
+                        if (currentItem.isVideo) {
+                            LightboxActionButton(
+                                icon = Icons.Outlined.Fullscreen,
+                                label = "Fullscreen",
+                                onClick = { isVideoFullscreen = true },
+                            )
+                        } else if (isOwnItem && (!currentItem.isEncrypted || vaultUnlocked)) {
+                            LightboxActionButton(
+                                icon = Icons.Outlined.Edit,
+                                label = "Edit",
+                                onClick = { onEditPhoto(currentItem) },
+                            )
+                        }
+                        if (allowDownload) {
+                            LightboxActionButton(
+                                icon = Icons.Outlined.Download,
+                                label = "Save",
+                                onClick = { onDownload(currentItem) },
+                            )
+                            LightboxActionButton(
+                                icon = Icons.Outlined.Share,
+                                label = "Share",
+                                onClick = { shareCurrentItem(currentItem) },
+                            )
+                        }
+                        if (allowDelete && isOwnItem) {
+                            LightboxActionButton(
+                                icon = Icons.Outlined.DeleteOutline,
+                                label = "Delete",
+                                tint = Color(0xFFFB7185),
+                                onClick = { onDelete(currentItem, false) },
+                            )
                         }
                     }
                 }
@@ -1320,6 +1296,81 @@ private fun ZoomablePhotoPage(
 }
 
 @Composable
+private fun LightboxTopCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color = Color.White,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.45f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun LightboxActionButton(
+    icon: ImageVector,
+    label: String,
+    tint: Color = Color.White,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(21.dp),
+        )
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = tint.copy(alpha = 0.90f),
+            maxLines = 1,
+        )
+    }
+}
+
+private fun formatMediaDuration(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L)
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hrs > 0) {
+        "%d:%02d:%02d".format(hrs, mins, secs)
+    } else {
+        "%d:%02d".format(mins, secs)
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+@Composable
 private fun LightboxFilmstripRow(
     items: List<MediaItem>,
     currentIndex: Int,
@@ -1346,14 +1397,16 @@ private fun LightboxFilmstripRow(
     Box(
         modifier = Modifier
             .padding(horizontal = 12.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.Black.copy(alpha = 0.58f))
-            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
+            .height(56.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF14161B).copy(alpha = 0.78f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp)),
+        contentAlignment = Alignment.Center,
     ) {
         LazyRow(
             state = listState,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             itemsIndexed(
@@ -1362,16 +1415,31 @@ private fun LightboxFilmstripRow(
             ) { idx, item ->
                 val isActive = idx == currentIndex
                 val isLocked = item.isEncrypted && !vaultUnlocked
+                val tileWidth by animateDpAsState(
+                    targetValue = if (isActive) 50.dp else 38.dp,
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                    label = "filmstripW",
+                )
+                val tileHeight by animateDpAsState(
+                    targetValue = if (isActive) 44.dp else 40.dp,
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                    label = "filmstripH",
+                )
+                val tileAlpha by animateFloatAsState(
+                    targetValue = if (isActive) 1f else 0.58f,
+                    animationSpec = tween(160),
+                    label = "filmstripAlpha",
+                )
                 Box(
                     modifier = Modifier
-                        .size(width = if (isActive) 48.dp else 42.dp, height = if (isActive) 48.dp else 42.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(width = tileWidth, height = tileHeight)
+                        .clip(RoundedCornerShape(7.dp))
                         .background(Color(0xFF2C313A))
                         .then(
                             if (isActive) {
-                                Modifier.border(2.dp, accentColor, RoundedCornerShape(6.dp))
+                                Modifier.border(2.dp, accentColor, RoundedCornerShape(7.dp))
                             } else {
-                                Modifier.alpha(0.62f)
+                                Modifier.alpha(tileAlpha)
                             },
                         )
                         .clickable { onSelectIndex(idx) },
@@ -1460,18 +1528,38 @@ private class VideoPlayerHolder(
 @Composable
 private fun VideoLightboxPage(
     item: MediaItem,
+    displayTitle: String,
     active: Boolean,
     vaultUnlocked: Boolean,
     shareKeyVersion: Long = 0L,
-    reserveFilmstripSpace: Boolean,
+    chromeVisible: Boolean,
+    hasFilmstrip: Boolean,
+    isFullscreen: Boolean,
+    onSetFullscreen: (Boolean) -> Unit,
+    onToggleChrome: () -> Unit,
     container: AppContainer,
-    onControllerVisibilityChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val accentColor = PiksThemeColors.current.accent
     val mediaUrl = remember(item.id) { container.api.mediaBlobUrl(item.id) }
     var isBuffering by remember(item.id, vaultUnlocked, shareKeyVersion) { mutableStateOf(true) }
     var firstFrameRendered by remember(item.id, vaultUnlocked, shareKeyVersion) { mutableStateOf(false) }
     var playbackError by remember(item.id, vaultUnlocked, shareKeyVersion) { mutableStateOf<String?>(null) }
+
+    var isPlaying by remember(item.id) { mutableStateOf(active) }
+    var positionMs by remember(item.id) { mutableLongStateOf(0L) }
+    var durationMs by remember(item.id) { mutableLongStateOf(((item.durationSec ?: 0.0) * 1000.0).toLong()) }
+    var isScrubbing by remember(item.id) { mutableStateOf(false) }
+    var scrubPositionMs by remember(item.id) { mutableLongStateOf(0L) }
+    var isMuted by remember(item.id) { mutableStateOf(false) }
+    var playbackSpeed by remember(item.id) { mutableFloatStateOf(1f) }
+    var fillVideo by remember(item.id) { mutableStateOf(false) }
+    var forceLandscape by remember(item.id) { mutableStateOf(false) }
+    var fullscreenControlsVisible by remember(item.id) { mutableStateOf(true) }
+    var seekFeedback by remember(item.id) { mutableStateOf<String?>(null) }
+    var seekFeedbackTick by remember(item.id) { mutableIntStateOf(0) }
+    var containerWidthPx by remember { mutableIntStateOf(0) }
 
     val playerHolder = remember(item.id, vaultUnlocked, shareKeyVersion) {
         val loadControl = DefaultLoadControl.Builder()
@@ -1526,7 +1614,13 @@ private fun VideoLightboxPage(
                 isBuffering = playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE
                 if (playbackState == Player.STATE_READY) {
                     playbackError = null
+                    val d = playerHolder.player.duration
+                    if (d > 0L) durationMs = d
                 }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
             }
 
             override fun onRenderedFirstFrame() {
@@ -1549,34 +1643,157 @@ private fun VideoLightboxPage(
         }
     }
 
+    // Manage immersive system bars while in Fullscreen Video mode
+    DisposableEffect(isFullscreen) {
+        val activity = context.findActivity()
+        if (isFullscreen && activity != null) {
+            val controller = WindowCompat.getInsetsController(activity.window, view)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (isFullscreen && activity != null) {
+                val controller = WindowCompat.getInsetsController(activity.window, view)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
+    LaunchedEffect(isFullscreen, forceLandscape) {
+        val activity = context.findActivity() ?: return@LaunchedEffect
+        if (isFullscreen) {
+            activity.requestedOrientation = if (forceLandscape) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
+    LaunchedEffect(isFullscreen) {
+        if (isFullscreen) {
+            fullscreenControlsVisible = true
+        } else {
+            forceLandscape = false
+            fillVideo = false
+        }
+    }
+
+    // Auto-hide fullscreen transport controls after 3.5s while playing
+    LaunchedEffect(isFullscreen, fullscreenControlsVisible, isPlaying, isScrubbing) {
+        if (isFullscreen && fullscreenControlsVisible && isPlaying && !isScrubbing) {
+            delay(3500L)
+            fullscreenControlsVisible = false
+        }
+    }
+
+    // Auto-clear double-tap seek feedback badge
+    LaunchedEffect(seekFeedbackTick) {
+        if (seekFeedback != null) {
+            delay(700L)
+            seekFeedback = null
+        }
+    }
+
     LaunchedEffect(active, playerHolder.player) {
         playerHolder.player.playWhenReady = active
     }
 
+    // Poll player position smoothly while active
+    LaunchedEffect(active, playerHolder.player) {
+        while (active) {
+            if (!isScrubbing) {
+                positionMs = playerHolder.player.currentPosition.coerceAtLeast(0L)
+            }
+            val d = playerHolder.player.duration
+            if (d > 0L) durationMs = d
+            isPlaying = playerHolder.player.isPlaying
+            delay(200L)
+        }
+    }
+
+    fun togglePlayPause() {
+        val p = playerHolder.player
+        if (p.playbackState == Player.STATE_ENDED) {
+            p.seekTo(0L)
+            p.playWhenReady = true
+        } else {
+            p.playWhenReady = !p.isPlaying
+        }
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val p = playerHolder.player
+        val maxDur = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+        val next = (p.currentPosition + deltaMs).coerceIn(0L, maxDur)
+        p.seekTo(next)
+        positionMs = next
+        seekFeedback = if (deltaMs < 0) "-10s" else "+10s"
+        seekFeedbackTick += 1
+    }
+
+    fun toggleMute() {
+        isMuted = !isMuted
+        playerHolder.player.volume = if (isMuted) 0f else 1f
+    }
+
+    fun cycleSpeed() {
+        val speeds = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)
+        val idx = speeds.indexOfFirst { abs(it - playbackSpeed) < 0.05f }
+        val next = speeds[(idx + 1) % speeds.size]
+        playbackSpeed = next
+        playerHolder.player.setPlaybackSpeed(next)
+    }
+
+    val shownPositionMs = if (isScrubbing) scrubPositionMs else positionMs
+    val sliderMax = durationMs.coerceAtLeast(1L).toFloat()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(bottom = if (reserveFilmstripSpace) 76.dp else 0.dp),
+            .background(Color.Black)
+            .onSizeChanged { containerWidthPx = it.width }
+            .pointerInput(isFullscreen, containerWidthPx) {
+                detectTapGestures(
+                    onTap = {
+                        if (isFullscreen) {
+                            fullscreenControlsVisible = !fullscreenControlsVisible
+                        } else {
+                            onToggleChrome()
+                        }
+                    },
+                    onDoubleTap = { tapOffset ->
+                        val w = containerWidthPx.coerceAtLeast(1)
+                        when {
+                            tapOffset.x < w * 0.35f -> seekBy(-10_000L)
+                            tapOffset.x > w * 0.65f -> seekBy(10_000L)
+                            else -> togglePlayPause()
+                        }
+                    },
+                )
+            },
         contentAlignment = Alignment.Center,
     ) {
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     player = playerHolder.player
-                    useController = true
-                    controllerShowTimeoutMs = 3000
-                    setControllerVisibilityListener(
-                        PlayerView.ControllerVisibilityListener { visibility ->
-                            onControllerVisibilityChanged(visibility == View.VISIBLE)
-                        },
-                    )
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 }
             },
-            update = { view ->
-                if (view.player !== playerHolder.player) {
-                    view.player = playerHolder.player
+            update = { pv ->
+                if (pv.player !== playerHolder.player) {
+                    pv.player = playerHolder.player
+                }
+                val targetResize = if (isFullscreen && fillVideo) {
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                } else {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+                if (pv.resizeMode != targetResize) {
+                    pv.resizeMode = targetResize
                 }
             },
             modifier = Modifier.fillMaxSize(),
@@ -1593,9 +1810,30 @@ private fun VideoLightboxPage(
             )
         }
 
+        // Double-tap ±10s seek feedback pill
+        AnimatedVisibility(
+            visible = seekFeedback != null,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(240)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = seekFeedback.orEmpty(),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
+        }
+
         // Centered buffering / decrypting indicator
         if (isBuffering && playbackError == null) {
-            val accentColor = PiksThemeColors.current.accent
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
@@ -1615,6 +1853,271 @@ private fun VideoLightboxPage(
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White,
                 )
+            }
+        }
+
+        // Inline Lightbox floating video transport pill — sits cleanly ABOVE the fixed filmstrip + action dock
+        AnimatedVisibility(
+            visible = !isFullscreen && chromeVisible && playbackError == null,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp)
+                .padding(bottom = if (hasFilmstrip) 142.dp else 78.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xFF14161B).copy(alpha = 0.82f))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                IconButton(
+                    onClick = { togglePlayPause() },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Text(
+                    text = formatMediaDuration(shownPositionMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontWeight = FontWeight.Medium,
+                )
+                Slider(
+                    value = shownPositionMs.toFloat().coerceIn(0f, sliderMax),
+                    onValueChange = { v ->
+                        isScrubbing = true
+                        scrubPositionMs = v.toLong()
+                    },
+                    onValueChangeFinished = {
+                        playerHolder.player.seekTo(scrubPositionMs)
+                        positionMs = scrubPositionMs
+                        isScrubbing = false
+                    },
+                    valueRange = 0f..sliderMax,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = accentColor,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(30.dp),
+                )
+                Text(
+                    text = formatMediaDuration(durationMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.7f),
+                )
+                IconButton(
+                    onClick = { toggleMute() },
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                        contentDescription = if (isMuted) "Unmute" else "Mute",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                IconButton(
+                    onClick = { onSetFullscreen(true) },
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Fullscreen,
+                        contentDescription = "Fullscreen video",
+                        tint = Color.White,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+        }
+
+        // Dedicated Fullscreen Video Overlay (top bar + center transport + bottom seekbar)
+        AnimatedVisibility(
+            visible = isFullscreen && fullscreenControlsVisible && playbackError == null,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Fullscreen Top Bar
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)),
+                        )
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LightboxTopCircleButton(
+                        icon = Icons.Outlined.FullscreenExit,
+                        contentDescription = "Exit fullscreen",
+                        onClick = { onSetFullscreen(false) },
+                    )
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    // Playback speed pill
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.Black.copy(alpha = 0.52f))
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+                            .clickable { cycleSpeed() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        val speedLabel = if (playbackSpeed == 1f) "1×" else "${playbackSpeed}×"
+                        Text(
+                            text = speedLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (playbackSpeed != 1f) accentColor else Color.White,
+                        )
+                    }
+                    // Fit / Fill toggle
+                    LightboxTopCircleButton(
+                        icon = Icons.Outlined.AspectRatio,
+                        contentDescription = if (fillVideo) "Fit video" else "Fill screen",
+                        tint = if (fillVideo) accentColor else Color.White,
+                        onClick = { fillVideo = !fillVideo },
+                    )
+                    // Rotate portrait / landscape toggle
+                    LightboxTopCircleButton(
+                        icon = Icons.Outlined.ScreenRotation,
+                        contentDescription = "Rotate screen",
+                        tint = if (forceLandscape) accentColor else Color.White,
+                        onClick = { forceLandscape = !forceLandscape },
+                    )
+                }
+
+                // Fullscreen Center Transport (-10s | Play/Pause | +10s)
+                if (!isBuffering) {
+                    Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(28.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.52f))
+                                .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                .clickable { seekBy(-10_000L) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.Replay10, contentDescription = "Rewind 10s", tint = Color.White, modifier = Modifier.size(26.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.62f))
+                                .border(1.5.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                                .clickable { togglePlayPause() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.52f))
+                                .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                .clickable { seekBy(10_000L) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.Forward10, contentDescription = "Forward 10s", tint = Color.White, modifier = Modifier.size(26.dp))
+                        }
+                    }
+                }
+
+                // Fullscreen Bottom Seekbar
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))),
+                        )
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = formatMediaDuration(shownPositionMs),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Slider(
+                        value = shownPositionMs.toFloat().coerceIn(0f, sliderMax),
+                        onValueChange = { v ->
+                            isScrubbing = true
+                            scrubPositionMs = v.toLong()
+                        },
+                        onValueChangeFinished = {
+                            playerHolder.player.seekTo(scrubPositionMs)
+                            positionMs = scrubPositionMs
+                            isScrubbing = false
+                        },
+                        valueRange = 0f..sliderMax,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = accentColor,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.28f),
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = formatMediaDuration(durationMs),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.78f),
+                    )
+                    IconButton(onClick = { toggleMute() }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                            contentDescription = if (isMuted) "Unmute" else "Mute",
+                            tint = Color.White,
+                        )
+                    }
+                    IconButton(onClick = { onSetFullscreen(false) }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = Icons.Outlined.FullscreenExit,
+                            contentDescription = "Exit fullscreen",
+                            tint = Color.White,
+                        )
+                    }
+                }
             }
         }
 

@@ -88,5 +88,23 @@ class PlacesMemoriesEditorTest {
         val rotated = PhotoEditParams().rotatedRight().rotatedRight().rotatedLeft()
         assertEquals(90, rotated.rotationDegrees)
         assertTrue(rotated.hasChanges)
+
+        // New editing capabilities: straighten auto-scale, filters, flipV, autoEnhance
+        assertEquals(1f, PhotoEditEngine.straightenAutoScale(0f, 1000f, 1000f), 1e-4f)
+        assertEquals(1.4142f, PhotoEditEngine.straightenAutoScale(45f, 1000f, 1000f), 1e-2f)
+
+        val sepiaFull = PhotoEditParams(filter = PhotoFilterPreset.SEPIA, filterIntensity = 1f)
+        assertTrue(sepiaFull.hasChanges)
+        val sepiaZero = PhotoEditParams(filter = PhotoFilterPreset.SEPIA, filterIntensity = 0f)
+        assertFalse(sepiaZero.hasChanges)
+        assertEquals(1f, PhotoEditEngine.buildColorMatrixValues(sepiaZero)[0], 1e-4f)
+
+        val flippedV = PhotoEditParams().toggledFlipVertical()
+        assertTrue(flippedV.flipVertical)
+        assertTrue(flippedV.hasChanges)
+
+        val enhanced = PhotoEditParams().autoEnhanced()
+        assertTrue(enhanced.hasChanges)
+        assertTrue(PhotoEditEngine.buildColorMatrixValues(enhanced)[0] > 1.0f)
     }
 }

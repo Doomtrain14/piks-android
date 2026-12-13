@@ -8,12 +8,28 @@ import android.graphics.Matrix
 import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,13 +43,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.RotateLeft
 import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Flip
@@ -60,13 +83,17 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -75,6 +102,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
@@ -85,6 +113,7 @@ import com.piks.android.media.CropAspectPreset
 import com.piks.android.media.NormalizedCropRect
 import com.piks.android.media.PhotoEditEngine
 import com.piks.android.media.PhotoEditParams
+import com.piks.android.media.PhotoFilterPreset
 import com.piks.android.media.PiksMediaCache
 import com.piks.android.ui.theme.PiksThemeColors
 import kotlinx.coroutines.Dispatchers
@@ -96,12 +125,17 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class EditorTab { CROP, ADJUST }
+private enum class EditorTab { CROP, FILTERS, ADJUST }
 private enum class AdjustChannel(val label: String) {
+    EXPOSURE("Exposure"),
     BRIGHTNESS("Brightness"),
     CONTRAST("Contrast"),
     SATURATION("Saturation"),
     WARMTH("Warmth"),
+    TINT("Tint"),
+    FADE("Fade"),
+    VIGNETTE("Vignette"),
+    SHARPEN("Sharpen"),
 }
 
 private enum class CropDragHandle {
@@ -125,6 +159,7 @@ fun PhotoEditorScreen(
 
     var sourceBitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
     var orientedPreviewBitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+    var filterThumbBitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
     var baseFilename by remember(item.id) { mutableStateOf(item.filename ?: "photo_${item.id.take(8)}.jpg") }
     var loading by remember(item.id) { mutableStateOf(true) }
     var loadError by remember(item.id) { mutableStateOf<String?>(null) }
@@ -132,10 +167,65 @@ fun PhotoEditorScreen(
     var saveMenuExpanded by remember { mutableStateOf(false) }
 
     var params by remember(item.id) { mutableStateOf(PhotoEditParams()) }
+    var undoStack by remember(item.id) { mutableStateOf<List<PhotoEditParams>>(emptyList()) }
+    var redoStack by remember(item.id) { mutableStateOf<List<PhotoEditParams>>(emptyList()) }
+    var dragStartParams by remember(item.id) { mutableStateOf<PhotoEditParams?>(null) }
+    var comparingOriginal by remember(item.id) { mutableStateOf(false) }
+    var straighteningActive by remember(item.id) { mutableStateOf(false) }
+
     var activeTab by remember { mutableStateOf(EditorTab.CROP) }
     var activeAspect by remember { mutableStateOf(CropAspectPreset.FREE) }
-    var activeAdjust by remember { mutableStateOf(AdjustChannel.BRIGHTNESS) }
+    var activeAdjust by remember { mutableStateOf(AdjustChannel.EXPOSURE) }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
+
+    // Smooth spring animations for rotate/flip transitions on the preview stage
+    val spinAnim = remember { Animatable(0f) }
+    val flipXAnim = remember { Animatable(1f) }
+    val flipYAnim = remember { Animatable(1f) }
+
+    fun commitEdit(next: PhotoEditParams) {
+        if (next == params) return
+        undoStack = (undoStack + params).takeLast(30)
+        redoStack = emptyList()
+        params = next
+    }
+
+    fun undo() {
+        val prev = undoStack.lastOrNull() ?: return
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        redoStack = (redoStack + params).takeLast(30)
+        undoStack = undoStack.dropLast(1)
+        params = prev
+    }
+
+    fun redo() {
+        val next = redoStack.lastOrNull() ?: return
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        undoStack = (undoStack + params).takeLast(30)
+        redoStack = redoStack.dropLast(1)
+        params = next
+    }
+
+    fun triggerSpin(fromDegrees: Float) {
+        scope.launch {
+            spinAnim.snapTo(fromDegrees)
+            spinAnim.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 360f))
+        }
+    }
+
+    fun triggerFlipX() {
+        scope.launch {
+            flipXAnim.snapTo(-0.35f)
+            flipXAnim.animateTo(1f, spring(dampingRatio = 0.68f, stiffness = 380f))
+        }
+    }
+
+    fun triggerFlipY() {
+        scope.launch {
+            flipYAnim.snapTo(-0.35f)
+            flipYAnim.animateTo(1f, spring(dampingRatio = 0.68f, stiffness = 380f))
+        }
+    }
 
     // Load a memory-safe preview bitmap (<= 1440px ARGB_8888) without holding raw multi-MB bytes in UI state
     LaunchedEffect(item.id) {
@@ -175,6 +265,16 @@ fun PhotoEditorScreen(
             } ?: throw IllegalStateException("Unsupported image format")
             sourceBitmap = decoded
             orientedPreviewBitmap = decoded
+            filterThumbBitmap = withContext(Dispatchers.Default) {
+                val longest = maxOf(decoded.width, decoded.height).coerceAtLeast(1)
+                val scale = minOf(1f, 160f / longest)
+                Bitmap.createScaledBitmap(
+                    decoded,
+                    maxOf(1, (decoded.width * scale).roundToInt()),
+                    maxOf(1, (decoded.height * scale).roundToInt()),
+                    true,
+                )
+            }
             loading = false
         } catch (t: Throwable) {
             loading = false
@@ -183,13 +283,13 @@ fun PhotoEditorScreen(
     }
 
     // Recompute rotated/flipped preview bitmap off the main thread (never manually recycle bitmaps held by Compose RenderThread)
-    LaunchedEffect(sourceBitmap, params.rotationDegrees, params.flipHorizontal) {
+    LaunchedEffect(sourceBitmap, params.rotationDegrees, params.flipHorizontal, params.flipVertical) {
         val src = sourceBitmap ?: run {
             orientedPreviewBitmap = null
             return@LaunchedEffect
         }
-        val rot = params.rotationDegrees % 360
-        if (rot == 0 && !params.flipHorizontal) {
+        val rot = ((params.rotationDegrees % 360) + 360) % 360
+        if (rot == 0 && !params.flipHorizontal && !params.flipVertical) {
             orientedPreviewBitmap = src
             return@LaunchedEffect
         }
@@ -197,7 +297,9 @@ fun PhotoEditorScreen(
             val transformed = withContext(Dispatchers.Default) {
                 val m = Matrix()
                 if (rot != 0) m.postRotate(rot.toFloat())
-                if (params.flipHorizontal) m.postScale(-1f, 1f)
+                val sx = if (params.flipHorizontal) -1f else 1f
+                val sy = if (params.flipVertical) -1f else 1f
+                if (sx != 1f || sy != 1f) m.postScale(sx, sy)
                 Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
             }
             orientedPreviewBitmap = transformed
@@ -209,10 +311,25 @@ fun PhotoEditorScreen(
     val previewImageBitmap = remember(orientedPreviewBitmap) {
         orientedPreviewBitmap?.asImageBitmap()
     }
+    val originalImageBitmap = remember(sourceBitmap) {
+        sourceBitmap?.asImageBitmap()
+    }
+    val filterThumbImageBitmap = remember(filterThumbBitmap) {
+        filterThumbBitmap?.asImageBitmap()
+    }
 
-    val colorFilter = remember(params.brightness, params.contrast, params.saturation, params.warmth) {
-        val hasColorAdj = params.brightness != 0f || params.contrast != 1f || params.saturation != 1f || params.warmth != 0f
-        if (hasColorAdj) {
+    val colorFilter = remember(
+        params.exposure,
+        params.brightness,
+        params.contrast,
+        params.saturation,
+        params.warmth,
+        params.tint,
+        params.fade,
+        params.filter,
+        params.filterIntensity,
+    ) {
+        if (params.hasColorChanges) {
             ColorFilter.colorMatrix(ColorMatrix(PhotoEditEngine.buildColorMatrixValues(params)))
         } else {
             null
@@ -268,7 +385,7 @@ fun PhotoEditorScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Top editor toolbar
+        // Top editor toolbar (Close | Undo / Redo / Compare / Reset / Save)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -281,30 +398,82 @@ fun PhotoEditorScreen(
                     Icon(Icons.Outlined.Close, contentDescription = "Close editor", tint = Color.White)
                 }
                 Text(
-                    text = "Edit Photo",
+                    text = "Edit",
                     style = MaterialTheme.typography.titleMedium,
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                IconButton(
+                    onClick = { undo() },
+                    enabled = undoStack.isNotEmpty() && !exporting,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.Undo,
+                        contentDescription = "Undo",
+                        tint = if (undoStack.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.28f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                IconButton(
+                    onClick = { redo() },
+                    enabled = redoStack.isNotEmpty() && !exporting,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.Redo,
+                        contentDescription = "Redo",
+                        tint = if (redoStack.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.28f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
                 if (params.hasChanges) {
+                    // Press & hold to compare with original unedited photo
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (comparingOriginal) accentColor.copy(alpha = 0.35f) else Color.Transparent)
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onPress = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        comparingOriginal = true
+                                        tryAwaitRelease()
+                                        comparingOriginal = false
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Compare,
+                            contentDescription = "Hold to compare original",
+                            tint = if (comparingOriginal) accentColor else Color.White.copy(alpha = 0.88f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                     IconButton(
                         onClick = {
                             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            params = PhotoEditParams()
+                            commitEdit(PhotoEditParams())
                             activeAspect = CropAspectPreset.FREE
                         },
                         enabled = !exporting,
+                        modifier = Modifier.size(36.dp),
                     ) {
                         Icon(
                             Icons.Outlined.RestartAlt,
                             contentDescription = "Reset edits",
                             tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
+                Spacer(Modifier.width(4.dp))
                 Box {
                     Row(
                         modifier = Modifier
@@ -423,40 +592,153 @@ fun PhotoEditorScreen(
                     val imgBounds = remember(stageSize, bmp.width, bmp.height) {
                         computeFittedImageBounds(stageSize, bmp.width, bmp.height)
                     }
-
-                    Image(
-                        bitmap = previewImageBitmap,
-                        contentDescription = "Photo preview",
-                        contentScale = ContentScale.Fit,
-                        colorFilter = colorFilter,
-                        modifier = Modifier.fillMaxSize(),
+                    val straightenZoom = remember(params.straightenDegrees, bmp.width, bmp.height) {
+                        PhotoEditEngine.straightenAutoScale(
+                            params.straightenDegrees,
+                            bmp.width.toFloat(),
+                            bmp.height.toFloat(),
+                        )
+                    }
+                    val animatedStraighten by animateFloatAsState(
+                        targetValue = if (comparingOriginal) 0f else params.straightenDegrees,
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
+                        label = "straightenRot",
+                    )
+                    val animatedStraightenZoom by animateFloatAsState(
+                        targetValue = if (comparingOriginal) 1f else straightenZoom,
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
+                        label = "straightenZoom",
+                    )
+                    val vignetteAlpha by animateFloatAsState(
+                        targetValue = if (comparingOriginal) 0f else (params.vignette.coerceIn(0f, 100f) / 100f),
+                        animationSpec = tween(120),
+                        label = "vignettePreview",
                     )
 
-                    // Interactive Crop Overlay
-                    if (activeTab == EditorTab.CROP && imgBounds.width > 1f && imgBounds.height > 1f) {
-                        CropOverlay(
-                            imageBounds = imgBounds,
-                            crop = params.crop,
-                            aspectRatio = activeAspect.ratio,
-                            accentColor = accentColor,
-                            onCropChange = { next -> params = params.copy(crop = next) },
-                        )
-                    } else if (!params.crop.isFullFrame && imgBounds.width > 1f && imgBounds.height > 1f) {
-                        // Subtle dimmed mask showing active crop while adjusting colors
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            drawCropScrim(
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clipToBounds(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (comparingOriginal && originalImageBitmap != null) {
+                            Image(
+                                bitmap = originalImageBitmap,
+                                contentDescription = "Original photo",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Image(
+                                bitmap = previewImageBitmap,
+                                contentDescription = "Photo preview",
+                                contentScale = ContentScale.Fit,
+                                colorFilter = colorFilter,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        rotationZ = spinAnim.value + animatedStraighten
+                                        scaleX = flipXAnim.value * animatedStraightenZoom
+                                        scaleY = flipYAnim.value * animatedStraightenZoom
+                                    },
+                            )
+                        }
+
+                        // Live radial vignette overlay over the fitted photo frame
+                        if (vignetteAlpha > 0.01f && imgBounds.width > 1f && imgBounds.height > 1f) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val cx = imgBounds.left + imgBounds.width / 2f
+                                val cy = imgBounds.top + imgBounds.height / 2f
+                                val r = maxOf(imgBounds.width, imgBounds.height) * 0.68f
+                                drawRect(
+                                    brush = Brush.radialGradient(
+                                        colorStops = arrayOf(
+                                            0.40f to Color.Transparent,
+                                            0.78f to Color.Black.copy(alpha = vignetteAlpha * 0.28f),
+                                            1.00f to Color.Black.copy(alpha = vignetteAlpha * 0.84f),
+                                        ),
+                                        center = Offset(cx, cy),
+                                        radius = r,
+                                    ),
+                                    topLeft = Offset(imgBounds.left, imgBounds.top),
+                                    size = Size(imgBounds.width, imgBounds.height),
+                                )
+                            }
+                        }
+
+                        // Live alignment grid while dragging the Straighten slider
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = straighteningActive && !comparingOriginal && imgBounds.width > 1f,
+                            enter = fadeIn(tween(140)),
+                            exit = fadeOut(tween(220)),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val gridColor = Color.White.copy(alpha = 0.42f)
+                                val steps = 6
+                                val imgRight = imgBounds.left + imgBounds.width
+                                val imgBottom = imgBounds.top + imgBounds.height
+                                for (i in 1 until steps) {
+                                    val frac = i.toFloat() / steps
+                                    val x = imgBounds.left + imgBounds.width * frac
+                                    val y = imgBounds.top + imgBounds.height * frac
+                                    drawLine(gridColor, Offset(x, imgBounds.top), Offset(x, imgBottom), strokeWidth = if (i == steps / 2) 1.5f else 0.9f)
+                                    drawLine(gridColor, Offset(imgBounds.left, y), Offset(imgRight, y), strokeWidth = if (i == steps / 2) 1.5f else 0.9f)
+                                }
+                            }
+                        }
+
+                        // Interactive Crop Overlay
+                        if (!comparingOriginal && activeTab == EditorTab.CROP && imgBounds.width > 1f && imgBounds.height > 1f) {
+                            CropOverlay(
                                 imageBounds = imgBounds,
                                 crop = params.crop,
-                                drawGuides = false,
+                                aspectRatio = activeAspect.ratio,
                                 accentColor = accentColor,
+                                onCropChange = { next -> params = params.copy(crop = next) },
                             )
+                        } else if (!comparingOriginal && !params.crop.isFullFrame && imgBounds.width > 1f && imgBounds.height > 1f) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                drawCropScrim(
+                                    imageBounds = imgBounds,
+                                    crop = params.crop,
+                                    drawGuides = false,
+                                    accentColor = accentColor,
+                                )
+                            }
+                        }
+
+                        // Floating "ORIGINAL" badge while holding Compare
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = comparingOriginal,
+                            enter = fadeIn(tween(120)),
+                            exit = fadeOut(tween(150)),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.Black.copy(alpha = 0.76f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = "ORIGINAL",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.sp,
+                                    color = Color.White,
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Bottom control panel
+        // Bottom animated studio control panel
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -464,187 +746,520 @@ fun PhotoEditorScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (activeTab == EditorTab.CROP) {
-                // Aspect ratio presets
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CropAspectPreset.entries.forEach { preset ->
-                        val selected = activeAspect == preset
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (selected) accentColor else Color.White.copy(alpha = 0.08f))
-                                .clickable {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    activeAspect = preset
-                                    val bmp = orientedPreviewBitmap
-                                    val imgAspect = if (bmp != null && bmp.height > 0) bmp.width.toFloat() / bmp.height.toFloat() else 1f
-                                    params = params.copy(
-                                        crop = NormalizedCropRect.forAspectRatio(imgAspect, preset.ratio),
+            AnimatedContent(
+                targetState = activeTab,
+                transitionSpec = {
+                    val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                    (slideInHorizontally(tween(220)) { dir * it / 5 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(180)) { -dir * it / 5 } + fadeOut(tween(140)))
+                },
+                label = "editorTabContent",
+            ) { tab ->
+                when (tab) {
+                    EditorTab.CROP -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Aspect ratio presets
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CropAspectPreset.entries.forEach { preset ->
+                                    val selected = activeAspect == preset
+                                    val chipBg by animateColorAsState(
+                                        targetValue = if (selected) accentColor else Color.White.copy(alpha = 0.08f),
+                                        animationSpec = tween(160),
+                                        label = "aspectChip",
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(chipBg)
+                                            .clickable {
+                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                activeAspect = preset
+                                                val bmp = orientedPreviewBitmap
+                                                val imgAspect = if (bmp != null && bmp.height > 0) bmp.width.toFloat() / bmp.height.toFloat() else 1f
+                                                commitEdit(
+                                                    params.copy(
+                                                        crop = NormalizedCropRect.forAspectRatio(imgAspect, preset.ratio),
+                                                    ),
+                                                )
+                                            }
+                                            .padding(horizontal = 13.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = preset.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Fine Straighten slider (-45° .. +45°)
+                            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Straighten",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                    )
+                                    val degText = if (abs(params.straightenDegrees) < 0.1f) {
+                                        "0°"
+                                    } else {
+                                        "${if (params.straightenDegrees > 0) "+" else ""}${"%.1f".format(params.straightenDegrees)}°"
+                                    }
+                                    Text(
+                                        text = degText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (abs(params.straightenDegrees) >= 0.1f) accentColor else Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.clickable(enabled = abs(params.straightenDegrees) >= 0.1f) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            commitEdit(params.copy(straightenDegrees = 0f))
+                                        },
                                     )
                                 }
-                                .padding(horizontal = 14.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                text = preset.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            )
-                        }
-                    }
-                }
+                                Slider(
+                                    value = params.straightenDegrees,
+                                    onValueChange = { v ->
+                                        if (dragStartParams == null) dragStartParams = params
+                                        straighteningActive = true
+                                        val snapped = if (abs(v) < 0.8f) 0f else v
+                                        params = params.copy(straightenDegrees = snapped)
+                                    },
+                                    onValueChangeFinished = {
+                                        straighteningActive = false
+                                        dragStartParams?.let { start ->
+                                            if (start != params) {
+                                                undoStack = (undoStack + start).takeLast(30)
+                                                redoStack = emptyList()
+                                            }
+                                        }
+                                        dragStartParams = null
+                                    },
+                                    valueRange = -45f..45f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = Color.White,
+                                        activeTrackColor = accentColor,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.2f),
+                                    ),
+                                    modifier = Modifier.height(34.dp),
+                                )
+                            }
 
-                // Rotate & Flip actions
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    EditorQuickAction(
-                        icon = Icons.AutoMirrored.Outlined.RotateLeft,
-                        label = "Rotate L",
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            activeAspect = CropAspectPreset.FREE
-                            params = params.rotatedLeft()
-                        },
-                    )
-                    EditorQuickAction(
-                        icon = Icons.AutoMirrored.Outlined.RotateRight,
-                        label = "Rotate R",
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            activeAspect = CropAspectPreset.FREE
-                            params = params.rotatedRight()
-                        },
-                    )
-                    EditorQuickAction(
-                        icon = Icons.Outlined.Flip,
-                        label = "Flip",
-                        active = params.flipHorizontal,
-                        accentColor = accentColor,
-                        onClick = {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            params = params.toggledFlip()
-                        },
-                    )
-                }
-            } else {
-                // Adjust channel chips
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AdjustChannel.entries.forEach { channel ->
-                        val selected = activeAdjust == channel
-                        val modified = when (channel) {
-                            AdjustChannel.BRIGHTNESS -> params.brightness != 0f
-                            AdjustChannel.CONTRAST -> params.contrast != 1f
-                            AdjustChannel.SATURATION -> params.saturation != 1f
-                            AdjustChannel.WARMTH -> params.warmth != 0f
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(
-                                    when {
-                                        selected -> accentColor
-                                        modified -> accentColor.copy(alpha = 0.28f)
-                                        else -> Color.White.copy(alpha = 0.08f)
+                            // Rotate L / Rotate R / Flip H / Flip V quick actions
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                EditorQuickAction(
+                                    icon = Icons.AutoMirrored.Outlined.RotateLeft,
+                                    label = "Rotate L",
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        activeAspect = CropAspectPreset.FREE
+                                        triggerSpin(90f)
+                                        commitEdit(params.rotatedLeft())
                                     },
                                 )
-                                .clickable {
-                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    activeAdjust = channel
-                                }
-                                .padding(horizontal = 14.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                text = channel.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            )
+                                EditorQuickAction(
+                                    icon = Icons.AutoMirrored.Outlined.RotateRight,
+                                    label = "Rotate R",
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        activeAspect = CropAspectPreset.FREE
+                                        triggerSpin(-90f)
+                                        commitEdit(params.rotatedRight())
+                                    },
+                                )
+                                EditorQuickAction(
+                                    icon = Icons.Outlined.Flip,
+                                    label = "Flip H",
+                                    active = params.flipHorizontal,
+                                    accentColor = accentColor,
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        triggerFlipX()
+                                        commitEdit(params.toggledFlip())
+                                    },
+                                )
+                                EditorQuickAction(
+                                    icon = Icons.Outlined.Flip,
+                                    label = "Flip V",
+                                    active = params.flipVertical,
+                                    accentColor = accentColor,
+                                    iconRotation = 90f,
+                                    onClick = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        triggerFlipY()
+                                        commitEdit(params.toggledFlipVertical())
+                                    },
+                                )
+                            }
                         }
                     }
-                }
 
-                // Active adjustment slider
-                val (sliderVal, valueRange, displayText) = when (activeAdjust) {
-                    AdjustChannel.BRIGHTNESS -> Triple(
-                        params.brightness,
-                        -50f..50f,
-                        "${if (params.brightness > 0) "+" else ""}${params.brightness.roundToInt()}",
-                    )
-                    AdjustChannel.CONTRAST -> Triple(
-                        params.contrast,
-                        0.5f..1.5f,
-                        "${(params.contrast * 100f).roundToInt()}%",
-                    )
-                    AdjustChannel.SATURATION -> Triple(
-                        params.saturation,
-                        0f..2f,
-                        "${(params.saturation * 100f).roundToInt()}%",
-                    )
-                    AdjustChannel.WARMTH -> Triple(
-                        params.warmth,
-                        -50f..50f,
-                        "${if (params.warmth > 0) "+" else ""}${params.warmth.roundToInt()}",
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(activeAdjust.label, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.78f))
-                        Text(displayText, style = MaterialTheme.typography.labelMedium, color = Color.White, fontWeight = FontWeight.SemiBold)
-                    }
-                    Slider(
-                        value = sliderVal,
-                        onValueChange = { v ->
-                            params = when (activeAdjust) {
-                                AdjustChannel.BRIGHTNESS -> params.copy(brightness = v)
-                                AdjustChannel.CONTRAST -> params.copy(contrast = v)
-                                AdjustChannel.SATURATION -> params.copy(saturation = v)
-                                AdjustChannel.WARMTH -> params.copy(warmth = v)
+                    EditorTab.FILTERS -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Live thumbnail filter strip
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                PhotoFilterPreset.entries.forEach { preset ->
+                                    val selected = params.filter == preset
+                                    val cardScale by animateFloatAsState(
+                                        targetValue = if (selected) 1.06f else 1f,
+                                        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+                                        label = "filterScale",
+                                    )
+                                    val presetFilter = remember(preset) {
+                                        if (preset == PhotoFilterPreset.ORIGINAL) {
+                                            null
+                                        } else {
+                                            ColorFilter.colorMatrix(ColorMatrix(PhotoEditEngine.presetMatrixValues(preset)))
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .graphicsLayer {
+                                                scaleX = cardScale
+                                                scaleY = cardScale
+                                            }
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                commitEdit(
+                                                    params.copy(
+                                                        filter = preset,
+                                                        filterIntensity = if (preset == PhotoFilterPreset.ORIGINAL) 1f else params.filterIntensity.coerceAtLeast(0.2f),
+                                                    ),
+                                                )
+                                            }
+                                            .padding(2.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(62.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color(0xFF23262E))
+                                                .border(
+                                                    width = if (selected) 2.dp else 1.dp,
+                                                    color = if (selected) accentColor else Color.White.copy(alpha = 0.14f),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                ),
+                                        ) {
+                                            filterThumbImageBitmap?.let { thumb ->
+                                                Image(
+                                                    bitmap = thumb,
+                                                    contentDescription = preset.label,
+                                                    contentScale = ContentScale.Crop,
+                                                    colorFilter = presetFilter,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = preset.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) accentColor else Color.White.copy(alpha = 0.78f),
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        )
+                                    }
+                                }
                             }
-                        },
-                        valueRange = valueRange,
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = accentColor,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.2f),
-                        ),
-                    )
+
+                            // Smoothly expandable Filter Intensity slider
+                            AnimatedVisibility(
+                                visible = params.filter != PhotoFilterPreset.ORIGINAL,
+                                enter = expandVertically(tween(180)) + fadeIn(tween(180)),
+                                exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text("Strength", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.78f))
+                                        Text(
+                                            "${(params.filterIntensity * 100f).roundToInt()}%",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    Slider(
+                                        value = params.filterIntensity,
+                                        onValueChange = { v ->
+                                            if (dragStartParams == null) dragStartParams = params
+                                            params = params.copy(filterIntensity = v)
+                                        },
+                                        onValueChangeFinished = {
+                                            dragStartParams?.let { start ->
+                                                if (start != params) {
+                                                    undoStack = (undoStack + start).takeLast(30)
+                                                    redoStack = emptyList()
+                                                }
+                                            }
+                                            dragStartParams = null
+                                        },
+                                        valueRange = 0f..1f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Color.White,
+                                            activeTrackColor = accentColor,
+                                            inactiveTrackColor = Color.White.copy(alpha = 0.2f),
+                                        ),
+                                        modifier = Modifier.height(34.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    EditorTab.ADJUST -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Auto Enhance chip + 9 adjustment channel chips
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                // 1-tap Auto Enhance magic button
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(accentColor.copy(alpha = 0.22f))
+                                        .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                            commitEdit(params.autoEnhanced())
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.AutoFixHigh,
+                                        contentDescription = "Auto enhance",
+                                        tint = accentColor,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "Auto",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+
+                                AdjustChannel.entries.forEach { channel ->
+                                    val selected = activeAdjust == channel
+                                    val modified = when (channel) {
+                                        AdjustChannel.EXPOSURE -> params.exposure != 0f
+                                        AdjustChannel.BRIGHTNESS -> params.brightness != 0f
+                                        AdjustChannel.CONTRAST -> params.contrast != 1f
+                                        AdjustChannel.SATURATION -> params.saturation != 1f
+                                        AdjustChannel.WARMTH -> params.warmth != 0f
+                                        AdjustChannel.TINT -> params.tint != 0f
+                                        AdjustChannel.FADE -> params.fade != 0f
+                                        AdjustChannel.VIGNETTE -> params.vignette != 0f
+                                        AdjustChannel.SHARPEN -> params.sharpen != 0f
+                                    }
+                                    val chipBg by animateColorAsState(
+                                        targetValue = when {
+                                            selected -> accentColor
+                                            modified -> accentColor.copy(alpha = 0.26f)
+                                            else -> Color.White.copy(alpha = 0.08f)
+                                        },
+                                        animationSpec = tween(160),
+                                        label = "adjustChipBg",
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(chipBg)
+                                            .clickable {
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                activeAdjust = channel
+                                            }
+                                            .padding(horizontal = 13.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        if (modified && !selected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(accentColor),
+                                            )
+                                        }
+                                        Text(
+                                            text = channel.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Active adjustment slider with 1-tap value reset
+                            val (sliderVal, valueRange, displayText) = when (activeAdjust) {
+                                AdjustChannel.EXPOSURE -> Triple(
+                                    params.exposure,
+                                    -100f..100f,
+                                    "${if (params.exposure > 0) "+" else ""}${"%.2f".format(params.exposure / 100f)} EV",
+                                )
+                                AdjustChannel.BRIGHTNESS -> Triple(
+                                    params.brightness,
+                                    -50f..50f,
+                                    "${if (params.brightness > 0) "+" else ""}${params.brightness.roundToInt()}",
+                                )
+                                AdjustChannel.CONTRAST -> Triple(
+                                    params.contrast,
+                                    0.5f..1.5f,
+                                    "${(params.contrast * 100f).roundToInt()}%",
+                                )
+                                AdjustChannel.SATURATION -> Triple(
+                                    params.saturation,
+                                    0f..2f,
+                                    "${(params.saturation * 100f).roundToInt()}%",
+                                )
+                                AdjustChannel.WARMTH -> Triple(
+                                    params.warmth,
+                                    -50f..50f,
+                                    "${if (params.warmth > 0) "+" else ""}${params.warmth.roundToInt()}",
+                                )
+                                AdjustChannel.TINT -> Triple(
+                                    params.tint,
+                                    -50f..50f,
+                                    "${if (params.tint > 0) "+" else ""}${params.tint.roundToInt()}",
+                                )
+                                AdjustChannel.FADE -> Triple(
+                                    params.fade,
+                                    0f..100f,
+                                    "${params.fade.roundToInt()}%",
+                                )
+                                AdjustChannel.VIGNETTE -> Triple(
+                                    params.vignette,
+                                    0f..100f,
+                                    "${params.vignette.roundToInt()}%",
+                                )
+                                AdjustChannel.SHARPEN -> Triple(
+                                    params.sharpen,
+                                    0f..100f,
+                                    "${params.sharpen.roundToInt()}%",
+                                )
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(activeAdjust.label, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.78f))
+                                    Text(
+                                        text = displayText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.clickable {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            commitEdit(
+                                                when (activeAdjust) {
+                                                    AdjustChannel.EXPOSURE -> params.copy(exposure = 0f)
+                                                    AdjustChannel.BRIGHTNESS -> params.copy(brightness = 0f)
+                                                    AdjustChannel.CONTRAST -> params.copy(contrast = 1f)
+                                                    AdjustChannel.SATURATION -> params.copy(saturation = 1f)
+                                                    AdjustChannel.WARMTH -> params.copy(warmth = 0f)
+                                                    AdjustChannel.TINT -> params.copy(tint = 0f)
+                                                    AdjustChannel.FADE -> params.copy(fade = 0f)
+                                                    AdjustChannel.VIGNETTE -> params.copy(vignette = 0f)
+                                                    AdjustChannel.SHARPEN -> params.copy(sharpen = 0f)
+                                                },
+                                            )
+                                        },
+                                    )
+                                }
+                                Slider(
+                                    value = sliderVal,
+                                    onValueChange = { v ->
+                                        if (dragStartParams == null) dragStartParams = params
+                                        params = when (activeAdjust) {
+                                            AdjustChannel.EXPOSURE -> params.copy(exposure = v)
+                                            AdjustChannel.BRIGHTNESS -> params.copy(brightness = v)
+                                            AdjustChannel.CONTRAST -> params.copy(contrast = v)
+                                            AdjustChannel.SATURATION -> params.copy(saturation = v)
+                                            AdjustChannel.WARMTH -> params.copy(warmth = v)
+                                            AdjustChannel.TINT -> params.copy(tint = v)
+                                            AdjustChannel.FADE -> params.copy(fade = v)
+                                            AdjustChannel.VIGNETTE -> params.copy(vignette = v)
+                                            AdjustChannel.SHARPEN -> params.copy(sharpen = v)
+                                        }
+                                    },
+                                    onValueChangeFinished = {
+                                        dragStartParams?.let { start ->
+                                            if (start != params) {
+                                                undoStack = (undoStack + start).takeLast(30)
+                                                redoStack = emptyList()
+                                            }
+                                        }
+                                        dragStartParams = null
+                                    },
+                                    valueRange = valueRange,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = Color.White,
+                                        activeTrackColor = accentColor,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.2f),
+                                    ),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            // Bottom mode switcher (Crop & Rotate | Adjust)
+            // Bottom mode switcher (Crop | Filters | Adjust)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color.White.copy(alpha = 0.06f))
                     .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 EditorModePill(
                     icon = Icons.Outlined.Crop,
-                    label = "Crop & Rotate",
+                    label = "Crop",
                     active = activeTab == EditorTab.CROP,
                     accentColor = accentColor,
                     modifier = Modifier.weight(1f),
                     onClick = { activeTab = EditorTab.CROP },
+                )
+                EditorModePill(
+                    icon = Icons.Outlined.AutoAwesome,
+                    label = "Filters",
+                    active = activeTab == EditorTab.FILTERS,
+                    accentColor = accentColor,
+                    modifier = Modifier.weight(1f),
+                    onClick = { activeTab = EditorTab.FILTERS },
                 )
                 EditorModePill(
                     icon = Icons.Outlined.Tune,
@@ -665,18 +1280,31 @@ private fun EditorQuickAction(
     label: String,
     active: Boolean = false,
     accentColor: Color = Color.White,
+    iconRotation: Float = 0f,
     onClick: () -> Unit,
 ) {
+    val bg by animateColorAsState(
+        targetValue = if (active) accentColor.copy(alpha = 0.25f) else Color.Transparent,
+        animationSpec = tween(160),
+        label = "quickActionBg",
+    )
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(if (active) accentColor.copy(alpha = 0.25f) else Color.Transparent)
+            .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Icon(icon, contentDescription = label, tint = if (active) accentColor else Color.White, modifier = Modifier.size(22.dp))
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = if (active) accentColor else Color.White,
+            modifier = Modifier
+                .size(21.dp)
+                .graphicsLayer { rotationZ = iconRotation },
+        )
         Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f))
     }
 }
@@ -690,10 +1318,15 @@ private fun EditorModePill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val bg by animateColorAsState(
+        targetValue = if (active) accentColor else Color.Transparent,
+        animationSpec = tween(180),
+        label = "modePillBg",
+    )
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (active) accentColor else Color.Transparent)
+            .background(bg)
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.Center,
