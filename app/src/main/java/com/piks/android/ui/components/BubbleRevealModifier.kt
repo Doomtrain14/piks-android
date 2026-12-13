@@ -15,6 +15,21 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** True when the user turned system animations off (Developer options / accessibility "Remove animations"). */
+@Composable
+fun rememberSystemAnimationsDisabled(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
+}
+
 /**
  * GPU-composited spring "bubble-grow" entrance reveal & bubble-shrink exit for grid tiles and album cards.
  * Plays on initial load (with capped wave stagger), tab switch, album entry, and scroll-in,
@@ -30,18 +45,7 @@ fun Modifier.piksBubbleReveal(
     isScrolling: () -> Boolean = { false },
     isDeleting: Boolean = false,
 ): Modifier {
-    val context = LocalContext.current
-    val animationsDisabled = remember(context) {
-        runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            ) == 0f
-        }.getOrDefault(false)
-    }
-
-    if (animationsDisabled) return this
+    if (rememberSystemAnimationsDisabled()) return this
 
     val fast = remember(itemKey, revealKey) { isScrolling() }
     val initialScale = if (fast) 0.86f else 0.62f

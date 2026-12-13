@@ -129,6 +129,7 @@ import com.piks.android.data.api.RealtimeServerEvent
 import com.piks.android.media.PiksAlbumCoverRequest
 import com.piks.android.media.PiksImageRequest
 import com.piks.android.ui.components.FormatUtils
+import com.piks.android.ui.components.rememberSystemAnimationsDisabled
 import com.piks.android.ui.theme.PiksThemeColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
@@ -247,6 +248,8 @@ fun AlbumChatSheet(
     avatarUrlFor: (userId: String, avatarUpdatedAt: String?) -> String?,
     onLoadComments: suspend (albumId: String) -> AlbumCommentsResponse,
     cachedConversation: AlbumCommentsResponse? = null,
+    /** True once the page has finished sliding in; messages pop in only after that. */
+    pageSettled: Boolean = true,
     onPostComment: suspend (albumId: String, body: String, parentId: String?, mediaId: String?) -> AlbumComment,
     onDeleteComment: suspend (albumId: String, commentId: String) -> Unit,
     onToggleReaction: suspend (albumId: String, commentId: String, emoji: String) -> AlbumComment,
@@ -521,6 +524,29 @@ fun AlbumChatSheet(
     }
     val typingLabel = typingLabel(typingPeers.values.map { it.name })
 
+    // Entrance: the empty page slides in first, then the bubbles grow in newest-first like the photo grid
+    var entranceStarted by remember(album.id) { mutableStateOf(false) }
+    var entranceSettled by remember(album.id) { mutableStateOf(false) }
+    // The slide spring reports "settled" only once within 1px; don't wait past the point it looks done
+    var slideLooksDone by remember(album.id) { mutableStateOf(false) }
+    LaunchedEffect(album.id) {
+        delay(CHAT_ENTRANCE_MAX_WAIT_MS)
+        slideLooksDone = true
+    }
+    LaunchedEffect(pageSettled, slideLooksDone, loading, comments.isNotEmpty()) {
+        // Cached messages pop in right away; otherwise wait for the first load
+        if ((pageSettled || slideLooksDone) && (!loading || comments.isNotEmpty())) entranceStarted = true
+    }
+    LaunchedEffect(entranceStarted) {
+        if (entranceStarted) {
+            delay(CHAT_ENTRANCE_SETTLE_MS)
+            entranceSettled = true
+        }
+    }
+    val entranceOrder = remember(displayComments) {
+        displayComments.withIndex().associate { (index, cm) -> cm.id to displayComments.lastIndex - index }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -657,7 +683,8 @@ fun AlbumChatSheet(
                     LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        // Short conversations sit just above the composer, like other messaging apps
+                        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         displayComments.forEach { comment ->
@@ -667,6 +694,13 @@ fun AlbumChatSheet(
                                         label = label,
                                         modifier = Modifier
                                             .animateItem()
+                                            .chatEntrance(
+                                                key = "day-${comment.id}",
+                                                order = entranceOrder[comment.id] ?: 0,
+                                                started = entranceStarted,
+                                                settled = entranceSettled,
+                                                origin = TransformOrigin.Center,
+                                            )
                                             .graphicsLayer { alpha = 1f - CHAT_ITEM_FADE * dimProgress },
                                     )
                                 }
@@ -691,6 +725,14 @@ fun AlbumChatSheet(
                                     // Smoothly fades out deleted messages and slides the rest into place
                                     modifier = Modifier
                                         .animateItem(fadeInSpec = null)
+                                        .chatEntrance(
+                                            key = comment.id,
+                                            order = entranceOrder[comment.id] ?: 0,
+                                            started = entranceStarted,
+                                            settled = entranceSettled,
+                                            // Grows out of the bubble's tail corner
+                                            origin = TransformOrigin(if (isMine) 1f else 0f, 1f),
+                                        )
                                         .graphicsLayer {
                                             alpha = if (comment.id == lastActionId) 1f else 1f - CHAT_ITEM_FADE * dimProgress
                                         },
@@ -983,6 +1025,13 @@ fun AlbumChatSheet(
                                     label = typingLabel.orEmpty(),
                                     modifier = Modifier
                                         .animateItem(fadeInSpec = null)
+                                        .chatEntrance(
+                                            key = "typing",
+                                            order = 0,
+                                            started = entranceStarted,
+                                            settled = entranceSettled,
+                                            origin = TransformOrigin(0f, 1f),
+                                        )
                                         .graphicsLayer { alpha = 1f - CHAT_ITEM_FADE * dimProgress },
                                 )
                             }
@@ -1427,6 +1476,49 @@ private fun formatChatRelativeTime(iso: String): String {
 
 private const val CHAT_DIM_ALPHA = 0.6f
 private const val CHAT_ITEM_FADE = 0.78f
+
+/** Entrance pop matches the photo grid: 0.62 → 1 spring with a short wave stagger (newest first). */
+private const val CHAT_ENTRANCE_SCALE = 0.62f
+private const val CHAT_ENTRANCE_STAGGER_MS = 30L
+private const val CHAT_ENTRANCE_STAGGER_LIMIT = 14
+/** After this, rows composed later (scrolling back, new messages) are shown without the entrance. */
+private const val CHAT_ENTRANCE_SETTLE_MS = 1_000L
+/** Upper bound on waiting for the page slide before the bubbles start popping in. */
+private const val CHAT_ENTRANCE_MAX_WAIT_MS = 340L
+
+/**
+ * Hides a chat row until the entrance starts, then grows it in after its stagger slot.
+ * Rows beyond the stagger window (off screen) appear without animation.
+ */
+@Composable
+private fun Modifier.chatEntrance(
+    key: Any,
+    order: Int,
+    started: Boolean,
+    settled: Boolean,
+    origin: TransformOrigin,
+): Modifier {
+    if (rememberSystemAnimationsDisabled()) return this
+    val scale = remember(key) { Animatable(if (settled) 1f else CHAT_ENTRANCE_SCALE) }
+    val alpha = remember(key) { Animatable(if (settled) 1f else 0f) }
+    LaunchedEffect(key, started) {
+        if (!started || alpha.value >= 1f) return@LaunchedEffect
+        if (order >= CHAT_ENTRANCE_STAGGER_LIMIT) {
+            scale.snapTo(1f)
+            alpha.snapTo(1f)
+            return@LaunchedEffect
+        }
+        if (order > 0) delay(order * CHAT_ENTRANCE_STAGGER_MS)
+        launch { alpha.animateTo(1f, tween(durationMillis = 220)) }
+        scale.animateTo(1f, spring(dampingRatio = 0.64f, stiffness = 340f))
+    }
+    return graphicsLayer {
+        scaleX = scale.value
+        scaleY = scale.value
+        this.alpha = alpha.value
+        transformOrigin = origin
+    }
+}
 
 private enum class ChatDeliveryStatus(val label: String) {
     SENT("Sent"),

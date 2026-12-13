@@ -31,7 +31,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -80,6 +82,11 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.PermanentDrawerSheet
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -103,6 +110,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -192,40 +200,85 @@ fun PiksAppShell(
         scope.launch { drawerState.close() }
     }
 
+    val shellLayout = currentPiksShellLayout()
+    // A resize into the permanent-drawer layout must not leave the modal drawer's scrim behind
+    LaunchedEffect(shellLayout) {
+        if (shellLayout == PiksShellLayout.PERMANENT_DRAWER) drawerState.snapTo(DrawerValue.Closed)
+    }
+    val hasActiveBackgroundTask = pendingUploadCount > 0 ||
+        activeDownloadCount > 0 ||
+        activeEmptyTrash?.isRunning == true ||
+        activeBulkTransfer != null
+    val drawerContent: @Composable () -> Unit = {
+        PiksDrawerContent(
+            user = user,
+            avatarUrl = avatarUrl,
+            imageLoader = imageLoader,
+            section = section,
+            albumCount = albumCount,
+            trashCount = trashCount,
+            vaultStatus = vaultStatus,
+            vaultAutoLockDeadlineMs = vaultAutoLockDeadlineMs,
+            hasActiveBackgroundTask = hasActiveBackgroundTask,
+            onSelect = ::selectSection,
+            onVaultAction = onVaultAction,
+            onToggleTheme = onToggleTheme,
+            onLogout = {
+                scope.launch { drawerState.close() }
+                onLogout()
+            },
+        )
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         // Disable edge-swipe opening while panning the interactive Places map (still allow closing when open)
-        gesturesEnabled = section != NavSection.PLACES || drawerState.isOpen,
+        gesturesEnabled = shellLayout != PiksShellLayout.PERMANENT_DRAWER &&
+            (section != NavSection.PLACES || drawerState.isOpen),
         drawerContent = {
-            ModalDrawerSheet(
-                drawerContainerColor = c.surface,
-                drawerContentColor = c.ink,
-                modifier = Modifier.width(292.dp),
-            ) {
-                PiksDrawerContent(
-                    user = user,
-                    avatarUrl = avatarUrl,
-                    imageLoader = imageLoader,
-                    section = section,
-                    albumCount = albumCount,
-                    trashCount = trashCount,
-                    vaultStatus = vaultStatus,
-                    vaultAutoLockDeadlineMs = vaultAutoLockDeadlineMs,
-                    hasActiveBackgroundTask = pendingUploadCount > 0 ||
-                        activeDownloadCount > 0 ||
-                        activeEmptyTrash?.isRunning == true ||
-                        activeBulkTransfer != null,
-                    onSelect = ::selectSection,
-                    onVaultAction = onVaultAction,
-                    onToggleTheme = onToggleTheme,
-                    onLogout = {
-                        scope.launch { drawerState.close() }
-                        onLogout()
-                    },
-                )
+            if (shellLayout != PiksShellLayout.PERMANENT_DRAWER) {
+                ModalDrawerSheet(
+                    drawerContainerColor = c.surface,
+                    drawerContentColor = c.ink,
+                    modifier = Modifier.width(292.dp),
+                ) {
+                    drawerContent()
+                }
             }
         },
     ) {
+        Row(modifier = Modifier.fillMaxSize()) {
+        when (shellLayout) {
+            PiksShellLayout.PERMANENT_DRAWER -> {
+                PermanentDrawerSheet(
+                    drawerContainerColor = c.surface,
+                    drawerContentColor = c.ink,
+                    drawerShape = RectangleShape,
+                    modifier = Modifier.width(280.dp),
+                ) {
+                    drawerContent()
+                }
+                VerticalDivider(color = c.border)
+            }
+            PiksShellLayout.RAIL -> {
+                PiksNavigationRail(
+                    section = section,
+                    onOpenMenu = {
+                        shellFocusManager.clearFocus()
+                        searchFocused = false
+                        scope.launch { drawerState.open() }
+                    },
+                    onSelect = ::selectSection,
+                )
+                VerticalDivider(color = c.border)
+            }
+            PiksShellLayout.BOTTOM_BAR -> Unit
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+        ) {
         Scaffold(
             containerColor = c.canvas,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -263,6 +316,7 @@ fun PiksAppShell(
                         searchFocused = false
                         scope.launch { drawerState.open() }
                     },
+                    showMenuButton = shellLayout == PiksShellLayout.BOTTOM_BAR,
                     onLogoClick = {
                         shellFocusManager.clearFocus()
                         searchFocused = false
@@ -283,7 +337,10 @@ fun PiksAppShell(
                 )
             },
             bottomBar = {
-                if (showBottomBar) {
+                if (shellLayout != PiksShellLayout.BOTTOM_BAR) {
+                    // Tablets navigate from the side; just keep content clear of the system navigation bar
+                    Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                } else if (showBottomBar) {
                     PiksBottomBar(
                         section = section,
                         onSelect = {
@@ -315,6 +372,8 @@ fun PiksAppShell(
                 }
             }
         }
+        }
+        }
     }
 }
 
@@ -337,6 +396,7 @@ private fun PiksTopBar(
     offlineBannerState: String,
     onRetryConnection: () -> Unit,
     onOpenDrawer: () -> Unit,
+    showMenuButton: Boolean,
     onLogoClick: () -> Unit,
     onOpenUpload: () -> Unit,
     onOpenDownloads: () -> Unit,
@@ -368,12 +428,14 @@ private fun PiksTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            IconButton(onClick = onOpenDrawer, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = Icons.Outlined.Menu,
-                    contentDescription = "Open menu",
-                    tint = c.muted,
-                )
+            if (showMenuButton) {
+                IconButton(onClick = onOpenDrawer, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Menu,
+                        contentDescription = "Open menu",
+                        tint = c.muted,
+                    )
+                }
             }
 
             // App icon beside search bar: loops splash-style animation during background activity
@@ -1069,6 +1131,94 @@ private fun PiksBottomBar(
             }
         }
     }
+}
+
+/**
+ * Material navigation rail for medium-width tablets: the main destinations plus Settings at the
+ * bottom; the menu button opens the full drawer (vault, theme, administration, account).
+ */
+@Composable
+private fun PiksNavigationRail(
+    section: NavSection,
+    onOpenMenu: () -> Unit,
+    onSelect: (NavSection) -> Unit,
+) {
+    val c = PiksThemeColors.current
+    NavigationRail(
+        containerColor = c.surface,
+        contentColor = c.ink,
+        header = {
+            IconButton(onClick = onOpenMenu) {
+                Icon(
+                    imageVector = Icons.Outlined.Menu,
+                    contentDescription = "Open menu",
+                    tint = c.muted,
+                )
+            }
+        },
+    ) {
+        Spacer(Modifier.height(8.dp))
+        listOf(
+            NavSection.PHOTOS to "Photos",
+            NavSection.FAVORITES to "Favorites",
+            NavSection.ALBUMS to "Albums",
+            NavSection.PLACES to "Places",
+            NavSection.TRASH to "Trash",
+        ).forEach { (id, label) ->
+            PiksRailItem(id = id, label = label, active = section == id, onSelect = onSelect)
+        }
+        Spacer(Modifier.weight(1f))
+        PiksRailItem(
+            id = NavSection.SETTINGS,
+            label = "Settings",
+            active = section == NavSection.SETTINGS || section == NavSection.BACKUP,
+            onSelect = onSelect,
+        )
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun PiksRailItem(
+    id: NavSection,
+    label: String,
+    active: Boolean,
+    onSelect: (NavSection) -> Unit,
+) {
+    val c = PiksThemeColors.current
+    val activeColor = when (id) {
+        NavSection.FAVORITES -> Color(0xFFF43F5E)
+        NavSection.TRASH -> c.danger
+        else -> c.accent
+    }
+    NavigationRailItem(
+        selected = active,
+        onClick = { onSelect(id) },
+        icon = {
+            when (id) {
+                NavSection.PHOTOS -> PiksIconPhotos(active = active, inactiveTint = c.subtle)
+                NavSection.FAVORITES -> PiksIconFavorites(active = active, inactiveTint = c.subtle)
+                NavSection.ALBUMS -> PiksIconAlbums(active = active, inactiveTint = c.subtle)
+                NavSection.PLACES -> PiksIconPlaces(active = active, inactiveTint = c.subtle)
+                NavSection.TRASH -> PiksIconTrash(active = active, inactiveTint = c.subtle)
+                else -> PiksIconSettings(active = active, inactiveTint = c.subtle)
+            }
+        },
+        label = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            )
+        },
+        colors = NavigationRailItemDefaults.colors(
+            selectedIconColor = activeColor,
+            selectedTextColor = activeColor,
+            indicatorColor = activeColor.copy(alpha = 0.14f),
+            unselectedIconColor = c.subtle,
+            unselectedTextColor = c.subtle,
+        ),
+    )
 }
 
 @Composable

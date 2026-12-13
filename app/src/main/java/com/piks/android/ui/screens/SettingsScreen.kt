@@ -89,6 +89,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -134,8 +136,10 @@ import com.piks.android.ui.components.PiksIconVaultShield
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSecondaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
+import com.piks.android.ui.components.PiksShellLayout
 import com.piks.android.ui.components.PiksSurfaceCard
 import com.piks.android.ui.components.PiksTextField
+import com.piks.android.ui.components.currentPiksShellLayout
 import com.piks.android.ui.theme.PIKS_ACCENT_PRESETS
 import com.piks.android.ui.theme.PiksThemeColors
 import com.piks.android.ui.theme.parseAccentColor
@@ -260,6 +264,9 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            // Readable column on tablets instead of edge-to-edge rows
+            .wrapContentWidth(Alignment.CenterHorizontally)
+            .widthIn(max = 720.dp)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
@@ -806,6 +813,13 @@ fun SettingsScreen(
                     spacing = gridSpacing,
                     rounded = roundedGridCorners,
                 )
+                if (currentPiksShellLayout() != PiksShellLayout.BOTTOM_BAR) {
+                    Text(
+                        text = "Columns are for phone width. On this tablet Piks adds columns to fill the screen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                }
                 CompactInlineSelectorRow(
                     label = "Columns",
                     options = listOf(

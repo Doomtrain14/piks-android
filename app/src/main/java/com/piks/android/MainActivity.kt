@@ -17,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -1007,6 +1008,7 @@ private fun PiksRootApp(
                     },
                     onLoadComments = viewModel::loadAlbumComments,
                     cachedConversation = remember(chatAlbum.id) { viewModel.cachedAlbumComments(chatAlbum.id) },
+                    pageSettled = transition.currentState == EnterExitState.Visible,
                     onPostComment = viewModel::postAlbumComment,
                     onDeleteComment = viewModel::deleteAlbumComment,
                     onToggleReaction = viewModel::toggleCommentReaction,

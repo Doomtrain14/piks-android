@@ -28,6 +28,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -170,6 +171,7 @@ import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksTagEditorSection
+import com.piks.android.ui.components.adaptiveGridColumns
 import com.piks.android.ui.components.piksBubbleReveal
 import com.piks.android.ui.theme.PiksThemeColors
 
@@ -414,7 +416,9 @@ fun GalleryScreen(
     val edgeZonePx = with(density) { 64.dp.toPx() }
     val maxAutoScrollPx = with(density) { 18.dp.toPx() }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        // Tablets and landscape add columns so tiles stay about phone-sized
+        val gridColumns = adaptiveGridColumns(gridDensity.columns, maxWidth.value)
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = onRefresh,
@@ -427,7 +431,7 @@ fun GalleryScreen(
             }
             LazyVerticalGrid(
                 state = gridState,
-                columns = GridCells.Fixed(gridDensity.columns),
+                columns = GridCells.Fixed(gridColumns),
                 contentPadding = PaddingValues(
                     start = tileGap,
                     end = tileGap,
@@ -1039,7 +1043,7 @@ fun GalleryScreen(
                 if (loading && items.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "skeleton-shimmer") {
                         GallerySkeletonShimmer(
-                            columns = gridDensity.columns,
+                            columns = gridColumns,
                             tileGap = tileGap,
                             roundedCorners = roundedGridCorners,
                             tileAspect = tileAspect,

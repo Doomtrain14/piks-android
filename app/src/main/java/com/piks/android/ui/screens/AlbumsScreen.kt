@@ -88,6 +88,7 @@ import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksControlHeight
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksTextField
+import com.piks.android.ui.components.PiksAdaptiveGridCells
 import com.piks.android.ui.components.piksBubbleReveal
 import com.piks.android.ui.theme.PiksThemeColors
 
@@ -150,7 +151,7 @@ fun AlbumsScreen(
     ) {
         LazyVerticalGrid(
             state = albumGridState,
-            columns = GridCells.Fixed(2),
+            columns = PiksAdaptiveGridCells(baseColumns = 2),
             contentPadding = PaddingValues(14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
