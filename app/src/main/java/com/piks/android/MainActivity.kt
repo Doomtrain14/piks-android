@@ -375,6 +375,15 @@ private fun PiksRootApp(
                     color = c.muted,
                 )
             }
+            Text(
+                text = "v${BuildConfig.VERSION_NAME}",
+                style = MaterialTheme.typography.labelMedium,
+                color = c.subtle,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp),
+            )
         }
         return
     }
@@ -997,6 +1006,7 @@ private fun PiksRootApp(
                         }
                     },
                     onLoadComments = viewModel::loadAlbumComments,
+                    cachedConversation = remember(chatAlbum.id) { viewModel.cachedAlbumComments(chatAlbum.id) },
                     onPostComment = viewModel::postAlbumComment,
                     onDeleteComment = viewModel::deleteAlbumComment,
                     onToggleReaction = viewModel::toggleCommentReaction,

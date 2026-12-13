@@ -2942,8 +2942,13 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    /** Last loaded conversation per album, so reopening a chat shows messages instantly. */
+    private val chatCache = java.util.concurrent.ConcurrentHashMap<String, AlbumCommentsResponse>()
+
+    fun cachedAlbumComments(albumId: String): AlbumCommentsResponse? = chatCache[albumId]
+
     suspend fun loadAlbumComments(albumId: String): AlbumCommentsResponse =
-        container.api.listAlbumComments(albumId)
+        container.api.listAlbumComments(albumId).also { chatCache[albumId] = it }
 
     fun sendTyping(albumId: String, typing: Boolean) {
         viewModelScope.launch {
@@ -2989,6 +2994,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         stopRealtimeStream()
         notificationPollJob?.cancel()
         notificationPollJob = null
+        chatCache.clear()
         NotificationSyncWorker.cancel(container.appContext)
         UploadNotifications.clearSeenNotifications(container.appContext)
         _state.update { it.copy(unreadAlbumCommentCounts = emptyMap(), chatTargetAlbum = null, chatAttachedMedia = null) }

@@ -246,6 +246,7 @@ fun AlbumChatSheet(
     imageLoader: ImageLoader,
     avatarUrlFor: (userId: String, avatarUpdatedAt: String?) -> String?,
     onLoadComments: suspend (albumId: String) -> AlbumCommentsResponse,
+    cachedConversation: AlbumCommentsResponse? = null,
     onPostComment: suspend (albumId: String, body: String, parentId: String?, mediaId: String?) -> AlbumComment,
     onDeleteComment: suspend (albumId: String, commentId: String) -> Unit,
     onToggleReaction: suspend (albumId: String, commentId: String, emoji: String) -> AlbumComment,
@@ -264,7 +265,8 @@ fun AlbumChatSheet(
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
+    // Start at the newest message without scrolling: an out-of-range index is clamped to the last item
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = Int.MAX_VALUE / 2)
     val composerFocus = remember { FocusRequester() }
     val rootCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
     // Messages only count as seen while this page is actually on screen
@@ -276,11 +278,11 @@ fun AlbumChatSheet(
         keyboardController?.hide()
     }
 
-    var comments by remember(album.id) { mutableStateOf<List<AlbumComment>>(emptyList()) }
+    var comments by remember(album.id) { mutableStateOf(cachedConversation?.comments.orEmpty()) }
     var initialLoadDone by remember(album.id) { mutableStateOf(false) }
     var animatedCommentIds by remember(album.id) { mutableStateOf<Set<String>>(emptySet()) }
     var sendPulse by remember { mutableStateOf(false) }
-    var loading by remember(album.id) { mutableStateOf(true) }
+    var loading by remember(album.id) { mutableStateOf(comments.isEmpty()) }
     var sending by remember { mutableStateOf(false) }
     var serverUnsupported by remember(album.id) { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -290,7 +292,11 @@ fun AlbumChatSheet(
     var attachedMedia by remember(album.id, initialMedia?.id) { mutableStateOf(initialMedia) }
     var actionTarget by remember { mutableStateOf<ChatActionTarget?>(null) }
     var lastActionId by remember { mutableStateOf<String?>(null) }
-    var receipts by remember(album.id) { mutableStateOf<Map<String, AlbumChatReceipt>>(emptyMap()) }
+    var receipts by remember(album.id) {
+        mutableStateOf(
+            cachedConversation?.receipts.orEmpty().filter { it.userId != currentUserId }.associateBy { it.userId },
+        )
+    }
     var typingPeers by remember(album.id) { mutableStateOf<Map<String, TypingPeer>>(emptyMap()) }
     val dimProgress by animateFloatAsState(
         targetValue = if (actionTarget != null) 1f else 0f,
@@ -498,8 +504,14 @@ fun AlbumChatSheet(
         out
     }
     val listItemCount = displayComments.size + dayBreaks.size + if (typingPeers.isNotEmpty()) 1 else 0
+    // Follow new messages; the first load already starts at the bottom (no visible scroll while the page slides in)
+    var followedTailId by remember(album.id) { mutableStateOf(displayComments.lastOrNull()?.id) }
     LaunchedEffect(displayComments.lastOrNull()?.id) {
-        if (listItemCount > 0) listState.animateScrollToItem(listItemCount - 1)
+        val tail = displayComments.lastOrNull()?.id
+        if (tail != null && followedTailId != null && tail != followedTailId && listItemCount > 0) {
+            listState.animateScrollToItem(listItemCount - 1)
+        }
+        followedTailId = tail
     }
     LaunchedEffect(typingPeers.isNotEmpty()) {
         if (typingPeers.isNotEmpty() && listItemCount > 0) {
@@ -678,7 +690,7 @@ fun AlbumChatSheet(
                                     animate = comment.id in animatedCommentIds,
                                     // Smoothly fades out deleted messages and slides the rest into place
                                     modifier = Modifier
-                                        .animateItem()
+                                        .animateItem(fadeInSpec = null)
                                         .graphicsLayer {
                                             alpha = if (comment.id == lastActionId) 1f else 1f - CHAT_ITEM_FADE * dimProgress
                                         },
@@ -970,7 +982,7 @@ fun AlbumChatSheet(
                                 TypingIndicatorRow(
                                     label = typingLabel.orEmpty(),
                                     modifier = Modifier
-                                        .animateItem()
+                                        .animateItem(fadeInSpec = null)
                                         .graphicsLayer { alpha = 1f - CHAT_ITEM_FADE * dimProgress },
                                 )
                             }

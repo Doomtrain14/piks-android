@@ -615,13 +615,19 @@ fun PlacesScreen(
 
     // Lifecycle binding + zoom listener
     DisposableEffect(lifecycleOwner, mapView) {
+        // Re-cluster once the zoom settles (like iOS regionDidChange) instead of on every pinch frame,
+        // so pins regroup once per gesture rather than churning through intermediate layouts.
+        val zoomSettled = Runnable {
+            val z = mapView.zoomLevelDouble
+            if (abs(z - mapZoom) >= 0.6) {
+                mapZoom = z
+            }
+        }
         val listener = object : MapListener {
             override fun onScroll(event: ScrollEvent?): Boolean = false
             override fun onZoom(event: ZoomEvent?): Boolean {
-                val z = event?.zoomLevel ?: mapView.zoomLevelDouble
-                if (abs(z - mapZoom) >= 0.65) {
-                    mapZoom = z
-                }
+                mapView.removeCallbacks(zoomSettled)
+                mapView.postDelayed(zoomSettled, 260L)
                 return false
             }
         }
@@ -636,6 +642,7 @@ fun PlacesScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         mapView.onResume()
         onDispose {
+            mapView.removeCallbacks(zoomSettled)
             lifecycleOwner.lifecycle.removeObserver(observer)
             mapView.removeMapListener(listener)
             mapView.onPause()

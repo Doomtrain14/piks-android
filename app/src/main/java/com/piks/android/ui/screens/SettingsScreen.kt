@@ -13,6 +13,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -227,6 +237,7 @@ fun SettingsScreen(
     var showAppLockSheet by remember { mutableStateOf(false) }
     var showFreeUpSpaceSheet by remember { mutableStateOf(false) }
     var showDiagnosticsSheet by remember { mutableStateOf(false) }
+    var showGridSheet by remember { mutableStateOf(false) }
     var showLegacyFreeUpConfirm by remember { mutableStateOf(false) }
     var pendingDeleteBatch by remember { mutableStateOf<List<ReclaimableLocalItem>>(emptyList()) }
 
@@ -494,65 +505,47 @@ fun SettingsScreen(
                     }
                 }
 
-                HorizontalDivider(color = c.border)
-
-                CompactInlineSelectorRow(
-                    label = "Columns",
-                    options = listOf(
-                        GridDensity.LARGE to "2",
-                        GridDensity.COMFORTABLE to "3",
-                        GridDensity.COMPACT to "4",
-                        GridDensity.CONDENSED to "5",
-                    ),
-                    selected = gridDensity,
-                    onSelect = onSetGridDensity,
-                )
-
-                CompactInlineSelectorRow(
-                    label = "Tile shape",
-                    options = listOf(
-                        GridAspect.SQUARE to "Square",
-                        GridAspect.PORTRAIT to "Portrait",
-                    ),
-                    selected = gridAspect,
-                    onSelect = onSetGridAspect,
-                )
-
-                CompactInlineSelectorRow(
-                    label = "Spacing",
-                    options = listOf(
-                        GridSpacing.NONE to "None",
-                        GridSpacing.TIGHT to "Tight",
-                        GridSpacing.NORMAL to "Normal",
-                        GridSpacing.WIDE to "Wide",
-                    ),
-                    selected = gridSpacing,
-                    onSelect = onSetGridSpacing,
-                )
-
-                CompactInlineSelectorRow(
-                    label = "Map theme",
-                    options = listOf(
-                        ThemeMode.SYSTEM to "System",
-                        ThemeMode.LIGHT to "Light",
-                        ThemeMode.DARK to "Dark",
-                    ),
-                    selected = mapTheme,
-                    onSelect = onSetMapTheme,
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Rounded corners", style = MaterialTheme.typography.bodyMedium, color = c.ink)
-                    Switch(
-                        checked = roundedGridCorners,
-                        onCheckedChange = onSetRoundedGridCorners,
-                    )
-                }
             }
+
+            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+            val gridSummary = buildString {
+                append("${gridDensity.columns} columns")
+                append(if (gridAspect == GridAspect.PORTRAIT) " · Portrait" else " · Square")
+                append(
+                    when (gridSpacing) {
+                        GridSpacing.NONE -> " · No gaps"
+                        GridSpacing.TIGHT -> " · Tight"
+                        GridSpacing.NORMAL -> ""
+                        GridSpacing.WIDE -> " · Wide gaps"
+                    },
+                )
+                if (roundedGridCorners) append(" · Rounded")
+            }
+            SettingsNavRow(
+                title = "Photo grid",
+                subtitle = gridSummary,
+                leading = {
+                    SettingsIconBadge(icon = Icons.Outlined.GridView, tint = c.accent, containerColor = c.accentSoft)
+                },
+                onClick = { showGridSheet = true },
+            )
+
+            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+            SettingsMenuRow(
+                title = "Places map",
+                leading = {
+                    SettingsIconBadge(icon = Icons.Outlined.Map, tint = c.accent, containerColor = c.accentSoft)
+                },
+                options = listOf(
+                    ThemeMode.SYSTEM to "Match app",
+                    ThemeMode.LIGHT to "Light",
+                    ThemeMode.DARK to "Dark",
+                ),
+                selected = mapTheme,
+                onSelect = onSetMapTheme,
+            )
         }
 
         // 3. NOTIFICATIONS
@@ -644,17 +637,6 @@ fun SettingsScreen(
                 },
             )
 
-            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
-
-            val userFolder = user.username.lowercase().replace(Regex("[^a-z0-9._-]"), "_")
-            SettingsNavRow(
-                title = "Storage Folder Structure",
-                subtitle = "$userFolder/YYYY/MM/ & vault/",
-                leading = {
-                    SettingsIconBadge(icon = Icons.Outlined.Folder, tint = c.accent, containerColor = c.accentSoft)
-                },
-                onClick = { showFolderDialog = true },
-            )
         }
 
         // 5. SECURITY & PRIVACY
@@ -740,23 +722,15 @@ fun SettingsScreen(
             )
         }
 
-        // 6. SESSION & TOOLS
-        SettingsSectionGroup(title = "SESSION & TOOLS") {
-            ListItem(
-                headlineContent = { Text("Server", style = MaterialTheme.typography.titleSmall, color = c.ink) },
-                supportingContent = {
-                    Text(
-                        text = serverUrl,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                leadingContent = {
+        // 6. ABOUT
+        SettingsSectionGroup(title = "ABOUT") {
+            SettingsNavRow(
+                title = "Server",
+                subtitle = serverUrl,
+                leading = {
                     SettingsIconBadge(icon = Icons.Outlined.Dns, tint = c.accent, containerColor = c.accentSoft)
                 },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                onClick = { showFolderDialog = true },
             )
 
             HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
@@ -775,46 +749,105 @@ fun SettingsScreen(
 
                 SettingsNavRow(
                     title = "Diagnostics",
-                    subtitle = "Inspect runtime ring-buffer logs & export",
+                    subtitle = "Recent app events you can copy or share",
                     leading = {
                         SettingsIconBadge(icon = Icons.Outlined.BugReport, tint = c.accent, containerColor = c.accentSoft)
                     },
                     onClick = { showDiagnosticsSheet = true },
                 )
             }
+        }
 
-            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
-
-            ListItem(
-                modifier = Modifier.clickable { showSignOutConfirm = true },
-                headlineContent = { Text("Sign Out", style = MaterialTheme.typography.titleSmall, color = c.danger) },
-                supportingContent = {
-                    Text("Clear session & local Vault keys", style = MaterialTheme.typography.bodySmall, color = c.muted)
-                },
-                leadingContent = {
-                    SettingsIconBadge(
-                        icon = Icons.AutoMirrored.Outlined.Logout,
-                        tint = c.danger,
-                        containerColor = c.dangerSoft,
-                    )
-                },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            )
+        // Sign out stands on its own so it is never tapped by accident inside a list
+        OutlinedButton(
+            onClick = { showSignOutConfirm = true },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, c.danger.copy(alpha = 0.5f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = c.danger),
+        ) {
+            Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Sign out", style = MaterialTheme.typography.labelLarge)
         }
 
         // Subtle version footer
         Text(
-            text = "Piks v${BuildConfig.VERSION_NAME}",
+            text = "Piks v${BuildConfig.VERSION_NAME} · @${user.username}",
             style = MaterialTheme.typography.labelSmall,
             color = c.subtle,
             textAlign = TextAlign.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp),
+                .padding(vertical = 4.dp),
         )
     }
 
     // --- Focused Sub-Sheets & Dialogs ---
+
+    if (showGridSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showGridSheet = false },
+            containerColor = c.surface,
+            contentColor = c.ink,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 20.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("Photo grid", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                PhotoGridPreview(
+                    columns = gridDensity.columns,
+                    portrait = gridAspect == GridAspect.PORTRAIT,
+                    spacing = gridSpacing,
+                    rounded = roundedGridCorners,
+                )
+                CompactInlineSelectorRow(
+                    label = "Columns",
+                    options = listOf(
+                        GridDensity.LARGE to "2",
+                        GridDensity.COMFORTABLE to "3",
+                        GridDensity.COMPACT to "4",
+                        GridDensity.CONDENSED to "5",
+                    ),
+                    selected = gridDensity,
+                    onSelect = onSetGridDensity,
+                )
+                CompactInlineSelectorRow(
+                    label = "Tile shape",
+                    options = listOf(
+                        GridAspect.SQUARE to "Square",
+                        GridAspect.PORTRAIT to "Portrait",
+                    ),
+                    selected = gridAspect,
+                    onSelect = onSetGridAspect,
+                )
+                CompactInlineSelectorRow(
+                    label = "Spacing",
+                    options = listOf(
+                        GridSpacing.NONE to "None",
+                        GridSpacing.TIGHT to "Tight",
+                        GridSpacing.NORMAL to "Normal",
+                        GridSpacing.WIDE to "Wide",
+                    ),
+                    selected = gridSpacing,
+                    onSelect = onSetGridSpacing,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Rounded corners", style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                    Switch(checked = roundedGridCorners, onCheckedChange = onSetRoundedGridCorners)
+                }
+            }
+        }
+    }
 
     if (showMessageNotificationsSheet) {
         MessageNotificationsSheet(
@@ -1271,9 +1304,15 @@ fun SettingsScreen(
             onDismissRequest = { showFolderDialog = false },
             containerColor = c.surfaceRaised,
             shape = RoundedCornerShape(10.dp),
-            title = { Text("Storage Folder Structure", style = MaterialTheme.typography.titleLarge, color = c.ink) },
+            title = { Text("Server & storage", style = MaterialTheme.typography.titleLarge, color = c.ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = serverUrl,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.ink,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     Text(
                         text = "Your uploads are organized under your username folder in the configured storage directory:",
                         style = MaterialTheme.typography.bodySmall,
@@ -1904,4 +1943,96 @@ private fun ChangePasswordDialog(
             TextButton(onClick = onDismiss) { Text("Cancel", color = c.muted) }
         },
     )
+}
+
+/** Settings row that shows the current choice on the right and opens a dropdown of options. */
+@Composable
+private fun <T> SettingsMenuRow(
+    title: String,
+    leading: @Composable () -> Unit,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+) {
+    val c = PiksThemeColors.current
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = options.firstOrNull { it.first == selected }?.second.orEmpty()
+    ListItem(
+        modifier = Modifier.clickable { expanded = true },
+        headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink) },
+        leadingContent = leading,
+        trailingContent = {
+            // Menu anchored to the current value so it opens right where the user tapped
+            Box {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(selectedLabel, style = MaterialTheme.typography.bodyMedium, color = c.muted)
+                    Icon(
+                        imageVector = Icons.Outlined.ArrowDropDown,
+                        contentDescription = null,
+                        tint = c.subtle,
+                    )
+                }
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                ) {
+                    options.forEach { (value, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            trailingIcon = {
+                                if (value == selected) {
+                                    Icon(Icons.Outlined.Check, contentDescription = null, tint = c.accent)
+                                }
+                            },
+                            onClick = {
+                                expanded = false
+                                onSelect(value)
+                            },
+                        )
+                    }
+                }
+            }
+        },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+    )
+}
+/** Miniature of the gallery grid that updates live as grid options change. */
+@Composable
+private fun PhotoGridPreview(
+    columns: Int,
+    portrait: Boolean,
+    spacing: GridSpacing,
+    rounded: Boolean,
+) {
+    val c = PiksThemeColors.current
+    val accent = c.accent
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(150.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.canvas)
+            .border(1.dp, c.border, RoundedCornerShape(12.dp)),
+    ) {
+        // Real gaps scaled to the preview's smaller size
+        val gap = spacing.dpValue.dp.toPx() * 0.6f
+        val tileW = (size.width - gap * (columns - 1)) / columns
+        val tileH = if (portrait) tileW * 4f / 3f else tileW
+        val radius = if (rounded) 6.dp.toPx() else 0f
+        var y = 0f
+        var row = 0
+        while (y < size.height) {
+            for (col in 0 until columns) {
+                val shade = 0.16f + ((row * columns + col) * 7 % 5) * 0.09f
+                drawRoundRect(
+                    color = accent.copy(alpha = shade),
+                    topLeft = androidx.compose.ui.geometry.Offset(col * (tileW + gap), y),
+                    size = androidx.compose.ui.geometry.Size(tileW, tileH),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
+                )
+            }
+            y += tileH + gap
+            row += 1
+        }
+    }
 }
