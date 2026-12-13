@@ -308,7 +308,11 @@ private fun PiksRootApp(
     val notifContext = LocalContext.current
     val notificationPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> }
+    ) { granted ->
+        if (granted) {
+            viewModel.onNotificationPermissionGranted()
+        }
+    }
     var askedNotificationPerm by remember { mutableStateOf(false) }
     LaunchedEffect(state.user?.id, state.showInitialSetupWizard) {
         if (state.user != null && !state.showInitialSetupWizard && !askedNotificationPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1120,6 +1124,7 @@ private fun PiksRootApp(
             onPostComment = viewModel::postAlbumComment,
             onDeleteComment = viewModel::deleteAlbumComment,
             onToggleReaction = viewModel::toggleCommentReaction,
+            realtimeEvents = viewModel.realtimeEvents,
             onMarkRead = viewModel::markAlbumCommentsRead,
             onOpenMedia = viewModel::openMediaFromChat,
             onDismiss = viewModel::closeAlbumChat,

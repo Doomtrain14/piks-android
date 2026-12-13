@@ -35,7 +35,7 @@ class NotificationSyncWorker(
             for (notif in res.notifications) {
                 if (notif.isRead) continue
                 if (currentUserId != null && notif.actorUserId == currentUserId) continue
-                if (UploadNotifications.markSeenIfNew(applicationContext, notif.id)) {
+                if (!UploadNotifications.hasSeen(applicationContext, notif.id)) {
                     UploadNotifications.notifyAlbumComment(
                         context = applicationContext,
                         albumId = notif.albumId,
@@ -43,6 +43,7 @@ class NotificationSyncWorker(
                         senderName = notif.actorDisplayName.ifBlank { "Member" },
                         messagePreview = notif.messagePreview,
                         isReply = notif.type == "album_reply" || notif.type == "reply",
+                        notificationId = notif.id,
                     )
                 }
             }

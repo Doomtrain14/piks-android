@@ -628,3 +628,12 @@ data class NotificationsResponse(
     val notifications: List<AlbumActivityNotification> = emptyList(),
     val unreadCount: Int = 0,
 )
+
+@Serializable
+data class RealtimeServerEvent(
+    val type: String = "",
+    val albumId: String? = null,
+    val comment: AlbumComment? = null,
+    val commentId: String? = null,
+    val notification: AlbumActivityNotification? = null,
+)

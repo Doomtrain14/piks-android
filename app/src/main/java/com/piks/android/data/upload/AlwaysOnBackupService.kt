@@ -99,20 +99,47 @@ class AlwaysOnBackupService : Service() {
     private fun startNotificationLoop(container: com.piks.android.AppContainer) {
         if (notificationLoopJob?.isActive == true) return
         notificationLoopJob = serviceScope.launch {
+            var backoffMs = 2_000L
             while (isActive) {
-                try {
-                    if (container.cookieJar.hasSessionCookie()) {
-                        val serverUrl = container.settingsStore.getServerUrl()
-                        val selfId = if (serverUrl.isNotBlank()) {
-                            container.settingsStore.getCachedUserProfile(serverUrl)?.id
-                        } else {
-                            null
+                if (!container.cookieJar.hasSessionCookie()) {
+                    delay(15_000L)
+                    continue
+                }
+                val serverUrl = container.settingsStore.getServerUrl()
+                val selfId = if (serverUrl.isNotBlank()) {
+                    container.settingsStore.getCachedUserProfile(serverUrl)?.id
+                } else {
+                    null
+                }
+                // Deliver any missed notifications first
+                runCatching {
+                    val res = container.api.listNotifications(unreadOnly = true, limit = 30)
+                    for (notif in res.notifications) {
+                        if (notif.isRead) continue
+                        if (selfId != null && notif.actorUserId == selfId) continue
+                        if (!UploadNotifications.hasSeen(applicationContext, notif.id)) {
+                            UploadNotifications.notifyAlbumComment(
+                                context = applicationContext,
+                                albumId = notif.albumId,
+                                albumName = notif.albumName.ifBlank { "Shared album" },
+                                senderName = notif.actorDisplayName.ifBlank { "Member" },
+                                messagePreview = notif.messagePreview,
+                                isReply = notif.type == "album_reply" || notif.type == "reply",
+                                notificationId = notif.id,
+                            )
                         }
-                        val res = container.api.listNotifications(unreadOnly = true, limit = 30)
-                        for (notif in res.notifications) {
-                            if (notif.isRead) continue
-                            if (selfId != null && notif.actorUserId == selfId) continue
-                            if (UploadNotifications.markSeenIfNew(applicationContext, notif.id)) {
+                    }
+                }
+                // Then hold a real-time SSE stream for instant background delivery
+                try {
+                    container.api.streamRealtimeEvents { evt ->
+                        if (evt.type == "connected") {
+                            backoffMs = 2_000L
+                        } else if (evt.type == "notification") {
+                            val notif = evt.notification ?: return@streamRealtimeEvents
+                            if (notif.isRead) return@streamRealtimeEvents
+                            if (selfId != null && notif.actorUserId == selfId) return@streamRealtimeEvents
+                            if (!UploadNotifications.hasSeen(applicationContext, notif.id)) {
                                 UploadNotifications.notifyAlbumComment(
                                     context = applicationContext,
                                     albumId = notif.albumId,
@@ -120,14 +147,16 @@ class AlwaysOnBackupService : Service() {
                                     senderName = notif.actorDisplayName.ifBlank { "Member" },
                                     messagePreview = notif.messagePreview,
                                     isReply = notif.type == "album_reply" || notif.type == "reply",
+                                    notificationId = notif.id,
                                 )
                             }
                         }
                     }
                 } catch (_: Throwable) {
-                    // Retry on next cycle
+                    // Reconnect with backoff
                 }
-                delay(30_000L)
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
             }
         }
     }

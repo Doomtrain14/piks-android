@@ -13,6 +13,7 @@ import com.piks.android.crypto.PiksCryptoEngine
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AdminOverview
 import com.piks.android.data.api.AdminUserSummary
+import com.piks.android.data.api.AlbumActivityNotification
 import com.piks.android.data.api.AlbumComment
 import com.piks.android.data.api.AlbumPublicLink
 import com.piks.android.data.api.AlbumShareDetails
@@ -22,6 +23,7 @@ import com.piks.android.data.api.EmptyTrashJobStatus
 import com.piks.android.data.api.EncryptedMediaMetadata
 import com.piks.android.data.api.MediaItem
 import com.piks.android.data.api.MemoryYearGroup
+import com.piks.android.data.api.RealtimeServerEvent
 import com.piks.android.data.api.SetupStatusResponse
 import com.piks.android.data.api.ShareableUser
 import com.piks.android.data.api.StorageHealthInfo
@@ -1434,6 +1436,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     )
                 }
                 notificationsEndpointUnsupported = false
+                startRealtimeStream()
                 if (notificationPollJob?.isActive != true) {
                     startNotificationPolling()
                 } else {
@@ -2765,10 +2768,93 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     // --- Shared Album Conversations & Member Notifications ---
 
+    private val _realtimeEvents = MutableSharedFlow<RealtimeServerEvent>(extraBufferCapacity = 32)
+    val realtimeEvents = _realtimeEvents.asSharedFlow()
+
+    private var realtimeStreamJob: Job? = null
     private var notificationPollJob: Job? = null
     private val seenNotificationIds = Collections.synchronizedSet(mutableSetOf<String>())
     @Volatile
     private var notificationsEndpointUnsupported: Boolean = false
+
+    fun onNotificationPermissionGranted() {
+        viewModelScope.launch {
+            pollNotificationsOnce()
+        }
+    }
+
+    fun startRealtimeStream() {
+        if (realtimeStreamJob?.isActive == true) return
+        realtimeStreamJob = viewModelScope.launch {
+            var backoffMs = 2_000L
+            while (true) {
+                if (_state.value.user == null || !container.cookieJar.hasSessionCookie()) break
+                try {
+                    container.diagnostics.log("SSE", "Connecting to /api/events/stream")
+                    container.api.streamRealtimeEvents { evt ->
+                        when (evt.type) {
+                            "connected" -> {
+                                backoffMs = 2_000L
+                                container.diagnostics.log("SSE", "Connected live")
+                            }
+                            "comment_created", "comment_updated", "comment_deleted" -> {
+                                _realtimeEvents.tryEmit(evt)
+                            }
+                            "notification" -> {
+                                evt.notification?.let { handleIncomingNotification(it) }
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ApiException) {
+                    if (e.status == 404 || e.status == 401) {
+                        container.diagnostics.log("SSE", "Stream stopped (HTTP ${e.status})")
+                        break
+                    }
+                } catch (_: Throwable) {
+                    container.diagnostics.log("SSE", "Disconnected, retrying in ${backoffMs / 1000}s")
+                }
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(15_000L)
+            }
+        }
+    }
+
+    private fun stopRealtimeStream() {
+        realtimeStreamJob?.cancel()
+        realtimeStreamJob = null
+    }
+
+    private fun handleIncomingNotification(notif: AlbumActivityNotification) {
+        val currentUser = _state.value.user ?: return
+        if (notif.isRead) return
+        val isSelf = notif.actorUserId == currentUser.id
+        val isViewingChat = _state.value.chatTargetAlbum?.id == notif.albumId
+        if (!isViewingChat && !isSelf) {
+            _state.update { cur ->
+                val next = cur.unreadAlbumCommentCounts.toMutableMap()
+                next[notif.albumId] = (next[notif.albumId] ?: 0) + 1
+                cur.copy(unreadAlbumCommentCounts = next)
+            }
+        }
+        if (isSelf || isViewingChat) return
+        if (notif.id in seenNotificationIds || UploadNotifications.hasSeen(container.appContext, notif.id)) return
+        val delivered = UploadNotifications.notifyAlbumComment(
+            context = container.appContext,
+            albumId = notif.albumId,
+            albumName = notif.albumName.ifBlank { "Shared album" },
+            senderName = notif.actorDisplayName.ifBlank { "Member" },
+            messagePreview = notif.messagePreview,
+            isReply = notif.type == "album_reply" || notif.type == "reply",
+            notificationId = notif.id,
+        )
+        if (delivered) {
+            seenNotificationIds.add(notif.id)
+        } else {
+            container.diagnostics.log("Notif", "System notification blocked (POST_NOTIFICATIONS not granted)")
+        }
+    }
 
     fun openAlbumChat(album: AlbumSummary, media: MediaItem? = null) {
         _state.update {
@@ -2856,10 +2942,11 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         notificationPollJob?.cancel()
         notificationsEndpointUnsupported = false
         NotificationSyncWorker.schedule(container.appContext)
+        startRealtimeStream()
         notificationPollJob = viewModelScope.launch {
             pollNotificationsOnce()
             while (true) {
-                delay(10_000L)
+                delay(20_000L)
                 if (notificationsEndpointUnsupported) break
                 pollNotificationsOnce()
             }
@@ -2867,6 +2954,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     private fun stopNotificationPolling() {
+        stopRealtimeStream()
         notificationPollJob?.cancel()
         notificationPollJob = null
         seenNotificationIds.clear()
@@ -2886,22 +2974,23 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 if (!notif.isRead) {
                     counts[notif.albumId] = (counts[notif.albumId] ?: 0) + 1
                 }
-                val isNew = seenNotificationIds.add(notif.id) &&
-                    UploadNotifications.markSeenIfNew(container.appContext, notif.id)
-                if (isNew) {
-                    val isSelf = notif.actorUserId == currentUser.id
-                    val isViewingChat = activeChatAlbumId == notif.albumId
-                    if (!isSelf && !isViewingChat && !notif.isRead) {
-                        val albumName = notif.albumName.ifBlank { "Shared album" }
-                        val sender = notif.actorDisplayName.ifBlank { "Member" }
-                        UploadNotifications.notifyAlbumComment(
-                            context = container.appContext,
-                            albumId = notif.albumId,
-                            albumName = albumName,
-                            senderName = sender,
-                            messagePreview = notif.messagePreview,
-                            isReply = notif.type == "album_reply" || notif.type == "reply",
-                        )
+                val isSelf = notif.actorUserId == currentUser.id
+                val isViewingChat = activeChatAlbumId == notif.albumId
+                if (!isSelf && !isViewingChat && !notif.isRead &&
+                    notif.id !in seenNotificationIds &&
+                    !UploadNotifications.hasSeen(container.appContext, notif.id)
+                ) {
+                    val delivered = UploadNotifications.notifyAlbumComment(
+                        context = container.appContext,
+                        albumId = notif.albumId,
+                        albumName = notif.albumName.ifBlank { "Shared album" },
+                        senderName = notif.actorDisplayName.ifBlank { "Member" },
+                        messagePreview = notif.messagePreview,
+                        isReply = notif.type == "album_reply" || notif.type == "reply",
+                        notificationId = notif.id,
+                    )
+                    if (delivered) {
+                        seenNotificationIds.add(notif.id)
                     }
                 }
             }

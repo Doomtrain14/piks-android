@@ -1,7 +1,10 @@
 package com.piks.android.data.api
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -48,6 +51,12 @@ class PiksApiClient(
     /** Cookie-free HTTP/2 client for direct presigned S3/R2 requests (never leaks session cookies). */
     private val directOkHttpClient: OkHttpClient = okHttpClient.newBuilder()
         .cookieJar(CookieJar.NO_COOKIES)
+        .build()
+
+    /** Long-lived SSE streaming client with disabled read timeout. */
+    private val sseOkHttpClient: OkHttpClient = okHttpClient.newBuilder()
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private data class CachedDirectUrl(
@@ -911,6 +920,51 @@ class PiksApiClient(
             if (!albumId.isNullOrBlank()) put("albumId", albumId)
         }
         requestJson("POST", "/api/notifications/read", body, OkResponse.serializer())
+    }
+
+    /**
+     * Connects to `GET /api/events/stream` and emits parsed SSE events in real time
+     * until disconnected or the coroutine is cancelled.
+     */
+    suspend fun streamRealtimeEvents(
+        onEvent: suspend (RealtimeServerEvent) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val base = baseUrl()
+        if (base.isBlank()) throw ApiException(0, "Server URL not configured")
+        val request = Request.Builder()
+            .url("$base/api/events/stream")
+            .header("Accept", "text/event-stream")
+            .header("Cache-Control", "no-cache")
+            .get()
+            .build()
+        val call = sseOkHttpClient.newCall(request)
+        val job = currentCoroutineContext()[kotlinx.coroutines.Job]
+        val cancelHandle = job?.invokeOnCompletion { call.cancel() }
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw ApiException(response.code, "SSE HTTP ${response.code}")
+                }
+                val source = response.body?.source() ?: return@use
+                while (currentCoroutineContext().isActive && !source.exhausted()) {
+                    val line = source.readUtf8Line() ?: break
+                    if (line.startsWith("data:")) {
+                        val payload = line.substring(5).trim()
+                        if (payload.isNotEmpty()) {
+                            val evt = runCatching {
+                                json.decodeFromString(RealtimeServerEvent.serializer(), payload)
+                            }.getOrNull()
+                            if (evt != null) {
+                                onEvent(evt)
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            cancelHandle?.dispose()
+            call.cancel()
+        }
     }
 
     // --- Admin ---

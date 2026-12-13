@@ -1,14 +1,18 @@
 package com.piks.android.data.upload
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.work.ForegroundInfo
 import com.piks.android.MainActivity
 
@@ -268,6 +272,28 @@ object UploadNotifications {
     private const val MAX_SEEN_IDS = 200
     private val seenLock = Any()
 
+    fun canPostNotifications(context: Context): Boolean {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+        return true
+    }
+
+    fun hasSeen(context: Context, id: String): Boolean {
+        if (id.isBlank()) return true
+        synchronized(seenLock) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_SEEN_NOTIFS, Context.MODE_PRIVATE)
+            return prefs.getString(KEY_SEEN_IDS, "")
+                .orEmpty()
+                .split(',')
+                .contains(id)
+        }
+    }
+
     /**
      * Persistently marks a server notification ID as seen across foreground polling,
      * WorkManager background sync, and AlwaysOnBackupService. Returns true only on first sight.
@@ -301,6 +327,10 @@ object UploadNotifications {
         }
     }
 
+    /**
+     * Posts a high-priority system notification for a shared album message/reply/reaction.
+     * Returns true only when permission is granted and the OS accepted the notification.
+     */
     fun notifyAlbumComment(
         context: Context,
         albumId: String,
@@ -308,7 +338,9 @@ object UploadNotifications {
         senderName: String,
         messagePreview: String,
         isReply: Boolean = false,
-    ) {
+        notificationId: String? = null,
+    ): Boolean {
+        if (!canPostNotifications(context)) return false
         ensureChannels(context)
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val notifId = NOTIFICATION_ID_CHAT_BASE + (albumId.hashCode() and 0x7FFF) % 200
@@ -340,10 +372,14 @@ object UploadNotifications {
             .setContentIntent(openIntent)
             .build()
 
-        try {
+        return try {
             manager.notify(notifId, notification)
+            if (!notificationId.isNullOrBlank()) {
+                markSeenIfNew(context, notificationId)
+            }
+            true
         } catch (_: SecurityException) {
-            // POST_NOTIFICATIONS not granted
+            false
         }
     }
 }

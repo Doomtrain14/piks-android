@@ -12,6 +12,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,6 +77,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,11 +91,13 @@ import com.piks.android.data.api.AlbumComment
 import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.api.ApiException
 import com.piks.android.data.api.MediaItem
+import com.piks.android.data.api.RealtimeServerEvent
 import com.piks.android.media.PiksAlbumCoverRequest
 import com.piks.android.media.PiksImageRequest
 import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.theme.PiksThemeColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Duration
@@ -205,15 +210,23 @@ fun AlbumChatSheet(
     onPostComment: suspend (albumId: String, body: String, parentId: String?, mediaId: String?) -> AlbumComment,
     onDeleteComment: suspend (albumId: String, commentId: String) -> Unit,
     onToggleReaction: suspend (albumId: String, commentId: String, emoji: String) -> AlbumComment,
+    realtimeEvents: SharedFlow<RealtimeServerEvent>? = null,
     onMarkRead: (albumId: String) -> Unit,
     onOpenMedia: (album: AlbumSummary, mediaId: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val c = PiksThemeColors.current
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
+
+    fun dismissKeyboard() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
 
     var comments by remember(album.id) { mutableStateOf<List<AlbumComment>>(emptyList()) }
     var initialLoadDone by remember(album.id) { mutableStateOf(false) }
@@ -263,11 +276,44 @@ fun AlbumChatSheet(
         }
     }
 
+    // Auto-hide keyboard the instant the user starts scrolling through messages
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            dismissKeyboard()
+        }
+    }
+
+    // Real-time SSE updates for this album (<100ms delivery for messages, reactions, deletions)
+    LaunchedEffect(album.id, realtimeEvents) {
+        val flow = realtimeEvents ?: return@LaunchedEffect
+        flow.collect { evt ->
+            if (evt.albumId != album.id) return@collect
+            when (evt.type) {
+                "comment_created" -> {
+                    val created = evt.comment ?: return@collect
+                    if (comments.none { it.id == created.id }) {
+                        animatedCommentIds = animatedCommentIds + created.id
+                        comments = comments + created
+                        onMarkRead(album.id)
+                    }
+                }
+                "comment_updated" -> {
+                    val updated = evt.comment ?: return@collect
+                    comments = comments.map { if (it.id == updated.id) updated else it }
+                }
+                "comment_deleted" -> {
+                    val cid = evt.commentId ?: return@collect
+                    comments = comments.filterNot { it.id == cid }
+                }
+            }
+        }
+    }
+
     LaunchedEffect(album.id) {
         refresh(initial = true)
         onMarkRead(album.id)
         while (isActive && !serverUnsupported) {
-            delay(4_000L)
+            delay(20_000L)
             refresh(initial = false)
         }
     }
@@ -338,12 +384,17 @@ fun AlbumChatSheet(
                 }
             }
 
-            // Messages list
+            // Messages list (tap anywhere outside the composer hides the keyboard)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(c.canvas),
+                    .background(c.canvas)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { dismissKeyboard() },
+                    ),
             ) {
                 when {
                     loading && comments.isEmpty() -> {
