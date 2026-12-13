@@ -1,15 +1,21 @@
 package com.piks.android.ui.screens
 
-import android.content.Context
 import android.annotation.SuppressLint
-import android.view.MotionEvent
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.os.Build
+import android.view.MotionEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,6 +83,8 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.toBitmap
 import com.piks.android.crypto.VaultManager
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.MediaItem
@@ -90,11 +98,22 @@ import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.PiksIconPlaces
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.theme.PiksThemeColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapListener
 import org.osmdroid.events.ScrollEvent
 import org.osmdroid.events.ZoomEvent
 import org.osmdroid.tileprovider.MapTileProviderBasic
+import org.osmdroid.tileprovider.modules.SqlTileWriter
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.BoundingBox
@@ -104,18 +123,30 @@ import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.TilesOverlay
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.InputStream
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.tan
 
-private fun buildEsriTileSource(name: String, servicePath: String): OnlineTileSourceBase {
+private fun buildEsriTileSource(
+    name: String,
+    servicePath: String,
+    opaqueBackdropArgb: Int? = null,
+): OnlineTileSourceBase {
     return object : OnlineTileSourceBase(
         name,
         0,
         16,
         256,
         "",
-        arrayOf("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/$servicePath/MapServer/tile/"),
+        arrayOf("https://services.arcgisonline.com/arcgis/rest/services/Canvas/$servicePath/MapServer/tile/"),
     ) {
         override fun getTileURLString(pMapTileIndex: Long): String {
             return baseUrl +
@@ -123,13 +154,172 @@ private fun buildEsriTileSource(name: String, servicePath: String): OnlineTileSo
                 MapTileIndex.getY(pMapTileIndex) + "/" +
                 MapTileIndex.getX(pMapTileIndex)
         }
+
+        private fun normalizeBitmap(raw: Bitmap?): Drawable? {
+            raw ?: return null
+            if (opaqueBackdropArgb == null || !raw.hasAlpha()) {
+                return BitmapDrawable(raw)
+            }
+            // Composite Esri RGBA PNG base tiles (e.g. coastal z=13 with RGBA(0,0,0,0) ocean pixels)
+            // onto a solid backdrop so transparent pixels never render black via BitmapPool reuse.
+            val out = Bitmap.createBitmap(raw.width, raw.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            canvas.drawColor(opaqueBackdropArgb)
+            canvas.drawBitmap(raw, 0f, 0f, null)
+            raw.recycle()
+            return BitmapDrawable(out)
+        }
+
+        override fun getDrawable(aFilePath: String): Drawable? {
+            return try {
+                val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                normalizeBitmap(BitmapFactory.decodeFile(aFilePath, opts))
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        override fun getDrawable(aFileInputStream: InputStream): Drawable? {
+            return try {
+                val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                normalizeBitmap(BitmapFactory.decodeStream(aFileInputStream, null, opts))
+            } catch (_: Throwable) {
+                null
+            }
+        }
     }
 }
 
-private val ESRI_LIGHT_GRAY_BASE = buildEsriTileSource("EsriLightGrayBase", "World_Light_Gray_Base")
-private val ESRI_LIGHT_GRAY_REF = buildEsriTileSource("EsriLightGrayRef", "World_Light_Gray_Reference")
-private val ESRI_DARK_GRAY_BASE = buildEsriTileSource("EsriDarkGrayBase", "World_Dark_Gray_Base")
-private val ESRI_DARK_GRAY_REF = buildEsriTileSource("EsriDarkGrayRef", "World_Dark_Gray_Reference")
+private val ESRI_LIGHT_GRAY_BASE = buildEsriTileSource(
+    name = "EsriLightGrayBase",
+    servicePath = "World_Light_Gray_Base",
+    opaqueBackdropArgb = android.graphics.Color.rgb(212, 218, 224),
+)
+private val ESRI_LIGHT_GRAY_REF = buildEsriTileSource(
+    name = "EsriLightGrayRef",
+    servicePath = "World_Light_Gray_Reference",
+    opaqueBackdropArgb = null,
+)
+private val ESRI_DARK_GRAY_BASE = buildEsriTileSource(
+    name = "EsriDarkGrayBase",
+    servicePath = "World_Dark_Gray_Base",
+    opaqueBackdropArgb = android.graphics.Color.rgb(34, 38, 44),
+)
+private val ESRI_DARK_GRAY_REF = buildEsriTileSource(
+    name = "EsriDarkGrayRef",
+    servicePath = "World_Dark_Gray_Reference",
+    opaqueBackdropArgb = null,
+)
+
+private val tilePrefetchClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .build()
+}
+
+private fun latLngToTileXY(latDeg: Double, lngDeg: Double, zoom: Int): Pair<Int, Int> {
+    val n = (1 shl zoom).toDouble()
+    val clampedLat = latDeg.coerceIn(-85.0511, 85.0511)
+    val latRad = clampedLat * PI / 180.0
+    val x = floor((lngDeg + 180.0) / 360.0 * n).toInt().coerceIn(0, (1 shl zoom) - 1)
+    val y = floor((1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n)
+        .toInt()
+        .coerceIn(0, (1 shl zoom) - 1)
+    return x to y
+}
+
+/**
+ * Computes a deduplicated, bounded list of `(z, x, y)` tile indices covering the user's
+ * geotagged photo regions across overview and detail zoom levels so Places loads instantly.
+ */
+private fun computePhotoAreaTileIndices(
+    points: List<GeotaggedMedia>,
+    maxZoom: Int,
+    maxTiles: Int = 110,
+): List<Long> {
+    if (points.isEmpty()) return emptyList()
+    val result = LinkedHashSet<Long>()
+    val zoomSpecs = listOf(
+        4 to 0,
+        7 to 0,
+        10 to 1,
+        12 to 1,
+        14 to 1,
+    ).filter { it.first <= maxZoom }
+
+    for ((z, radius) in zoomSpecs) {
+        val maxCoord = (1 shl z) - 1
+        val seenCenters = HashSet<Long>()
+        for (pt in points) {
+            val (cx, cy) = latLngToTileXY(pt.latitude, pt.longitude, z)
+            val centerKey = (cx.toLong() shl 24) or cy.toLong()
+            if (!seenCenters.add(centerKey)) continue
+            for (dx in -radius..radius) {
+                for (dy in -radius..radius) {
+                    val tx = (cx + dx).coerceIn(0, maxCoord)
+                    val ty = (cy + dy).coerceIn(0, maxCoord)
+                    result.add(MapTileIndex.getTileIndex(z, tx, ty))
+                    if (result.size >= maxTiles) return result.toList()
+                }
+            }
+        }
+    }
+    return result.toList()
+}
+
+private suspend fun prefetchPhotoAreaTiles(
+    points: List<GeotaggedMedia>,
+    sources: List<OnlineTileSourceBase>,
+    maxZoom: Int,
+) = withContext(Dispatchers.IO) {
+    val indices = computePhotoAreaTileIndices(points, maxZoom = maxZoom, maxTiles = 96)
+    if (indices.isEmpty() || sources.isEmpty()) return@withContext
+    val writer = try {
+        SqlTileWriter()
+    } catch (_: Throwable) {
+        return@withContext
+    }
+    val sem = Semaphore(4)
+    val expiry = System.currentTimeMillis() + 30L * 24L * 60L * 60L * 1000L
+    try {
+        coroutineScope {
+            val jobs = sources.flatMap { source ->
+                indices.map { idx ->
+                    async {
+                        if (writer.exists(source, idx)) return@async
+                        sem.withPermit {
+                            if (writer.exists(source, idx)) return@withPermit
+                            val url = source.getTileURLString(idx)
+                            val req = Request.Builder()
+                                .url(url)
+                                .header("User-Agent", "PiksAndroid/1.0 (Self-Hosted Photo Library)")
+                                .get()
+                                .build()
+                            try {
+                                tilePrefetchClient.newCall(req).execute().use { resp ->
+                                    if (resp.isSuccessful) {
+                                        val bytes = resp.body?.bytes()
+                                        if (bytes != null && bytes.isNotEmpty()) {
+                                            writer.saveFile(source, idx, ByteArrayInputStream(bytes), expiry)
+                                        }
+                                    }
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                }
+            }
+            jobs.awaitAll()
+        }
+    } finally {
+        try {
+            writer.onDetach()
+        } catch (_: Throwable) {
+        }
+    }
+}
 
 /**
  * Color matrix that converts standard free OpenStreetMap tiles into a crisp dark charcoal
@@ -253,7 +443,11 @@ fun PlacesScreen(
         MapView(context, MapTileProviderBasic(context, if (mapDark) ESRI_DARK_GRAY_BASE else ESRI_LIGHT_GRAY_BASE)).apply {
             setMultiTouchControls(true)
             isFlingEnabled = true
-            isTilesScaledToDpi = true
+            // Keep native 1:1 tile sharpness so Esri text labels stay crisp without 3x DPI stretch blur
+            isTilesScaledToDpi = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                isForceDarkAllowed = false
+            }
             isHorizontalMapRepetitionEnabled = true
             isVerticalMapRepetitionEnabled = false
             setScrollableAreaLimitLatitude(85.0, -85.0, 0)
@@ -275,6 +469,21 @@ fun PlacesScreen(
                 false
             }
         }
+    }
+
+    // Proactively cache map tiles around all user photo regions into osmdroid's persistent SqlTileWriter
+    LaunchedEffect(geotaggedPoints, mapDark, simpleMap) {
+        if (geotaggedPoints.isEmpty()) return@LaunchedEffect
+        val sources: List<OnlineTileSourceBase> = if (simpleMap) {
+            if (mapDark) listOf(ESRI_DARK_GRAY_BASE, ESRI_DARK_GRAY_REF) else listOf(ESRI_LIGHT_GRAY_BASE, ESRI_LIGHT_GRAY_REF)
+        } else {
+            listOf(TileSourceFactory.MAPNIK)
+        }
+        prefetchPhotoAreaTiles(
+            points = geotaggedPoints,
+            sources = sources,
+            maxZoom = if (simpleMap) 16 else 18,
+        )
     }
 
     // Manage basemap provider & Esri reference overlay ONLY when style/theme changes
@@ -396,24 +605,30 @@ fun PlacesScreen(
         }
     }
 
-    // Diff cluster markers incrementally with cached pin drawables (never clears tile overlays -> zero flicker!)
+    // Diff cluster markers incrementally with cached photo-thumbnail + count pin drawables
     val accentArgb = c.accent.toArgb()
     val pinDrawableCache = remember { HashMap<String, BitmapDrawable>() }
+    val thumbBitmapCache = remember { HashMap<String, Bitmap>() }
     val activeMarkers = remember { LinkedHashMap<String, Marker>() }
     var lastMarkerAccentArgb by remember { mutableStateOf(accentArgb) }
 
-    LaunchedEffect(clusters, accentArgb) {
+    LaunchedEffect(clusters, accentArgb, vaultUnlocked) {
         val accentChanged = lastMarkerAccentArgb != accentArgb
         if (accentChanged) {
             lastMarkerAccentArgb = accentArgb
             pinDrawableCache.clear()
         }
 
-        fun cachedPinDrawable(count: Int): BitmapDrawable {
+        fun cachedPinDrawable(coverMediaId: String?, count: Int): BitmapDrawable {
+            val thumb = coverMediaId?.let { thumbBitmapCache[it] }
             val label = if (count > 99) "99+" else count.toString()
-            val key = "$accentArgb:$label"
+            val key = "$accentArgb:${coverMediaId ?: "none"}:${thumb != null}:$label"
             return pinDrawableCache.getOrPut(key) {
-                createClusterPinDrawable(context, count, accentArgb)
+                if (thumb != null && !thumb.isRecycled) {
+                    createPhotoClusterPinDrawable(context, thumb, count, accentArgb)
+                } else {
+                    createClusterPinDrawable(context, count, accentArgb)
+                }
             }
         }
 
@@ -429,23 +644,28 @@ fun PlacesScreen(
             }
         }
 
-        // Update existing or add newly formed cluster markers
+        // Update existing or add newly formed cluster markers (immediately using cached thumb or fallback)
+        val pendingThumbLoads = mutableListOf<Pair<PlaceCluster, Marker>>()
         for (cluster in clusters) {
+            val coverItem = cluster.items.firstOrNull()?.item
+            val coverId = if (coverItem != null && (!coverItem.isEncrypted || vaultUnlocked)) coverItem.id else null
             val existing = activeMarkers[cluster.id]
+            val marker: Marker
             if (existing != null) {
-                if (accentChanged) {
-                    existing.icon = cachedPinDrawable(cluster.count)
+                marker = existing
+                if (accentChanged || (coverId != null && thumbBitmapCache[coverId] != null)) {
+                    marker.icon = cachedPinDrawable(coverId, cluster.count)
                     changed = true
                 }
-                existing.setOnMarkerClickListener { _, _ ->
+                marker.setOnMarkerClickListener { _, _ ->
                     selectedCluster = cluster
                     true
                 }
             } else {
-                val marker = Marker(mapView).apply {
+                marker = Marker(mapView).apply {
                     position = GeoPoint(cluster.latitude, cluster.longitude)
-                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-                    icon = cachedPinDrawable(cluster.count)
+                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    icon = cachedPinDrawable(coverId, cluster.count)
                     setOnMarkerClickListener { _, _ ->
                         selectedCluster = cluster
                         true
@@ -455,10 +675,51 @@ fun PlacesScreen(
                 mapView.overlays.add(marker)
                 changed = true
             }
+            if (coverItem != null && coverId != null && thumbBitmapCache[coverId] == null) {
+                pendingThumbLoads += cluster to marker
+            }
         }
 
         if (changed) {
             mapView.invalidate()
+        }
+
+        // Load missing cluster cover thumbnails in parallel and upgrade markers in-place
+        if (pendingThumbLoads.isNotEmpty()) {
+            val sem = Semaphore(4)
+            pendingThumbLoads.forEach { (cluster, marker) ->
+                val coverItem = cluster.items.firstOrNull()?.item ?: return@forEach
+                launch {
+                    val bmp = sem.withPermit {
+                        withContext(Dispatchers.IO) {
+                            try {
+                                val req = ImageRequest.Builder(context)
+                                    .data(
+                                        PiksImageRequest(
+                                            item = coverItem,
+                                            fullSize = false,
+                                            vaultUnlocked = vaultUnlocked,
+                                        ),
+                                    )
+                                    .size(144, 144)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .build()
+                                val res = imageLoader.execute(req)
+                                (res as? SuccessResult)?.image?.toBitmap()
+                            } catch (_: Throwable) {
+                                null
+                            }
+                        }
+                    }
+                    if (bmp != null && !bmp.isRecycled) {
+                        thumbBitmapCache[coverItem.id] = bmp
+                        if (activeMarkers[cluster.id] === marker) {
+                            marker.icon = cachedPinDrawable(coverItem.id, cluster.count)
+                            mapView.invalidate()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -789,6 +1050,119 @@ fun PlacesScreen(
             }
         }
     }
+}
+
+/**
+ * Renders a rounded-square photo thumbnail map pin with crisp white border, bottom pointer tail,
+ * soft shadow, and a top-right accent count badge (e.g. 2, 14, 99+) for multi-photo clusters.
+ */
+private fun createPhotoClusterPinDrawable(
+    context: Context,
+    thumb: Bitmap,
+    count: Int,
+    accentArgb: Int,
+): BitmapDrawable {
+    val d = context.resources.displayMetrics.density
+    val cardSize = 48f * d
+    val padTop = 10f * d
+    val padSide = 10f * d
+    val tailH = 7f * d
+    val padBottom = 4f * d
+    val totalW = (cardSize + padSide * 2f).toInt()
+    val totalH = (padTop + cardSize + tailH + padBottom).toInt()
+
+    val bmp = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val cardLeft = padSide
+    val cardTop = padTop
+    val cardRect = RectF(cardLeft, cardTop, cardLeft + cardSize, cardTop + cardSize)
+    val cornerR = 10f * d
+    val borderW = 2.5f * d
+
+    // Subtle drop shadow + white frame
+    val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.FILL
+        setShadowLayer(4f * d, 0f, 1.5f * d, android.graphics.Color.argb(95, 0, 0, 0))
+    }
+    canvas.drawRoundRect(cardRect, cornerR, cornerR, framePaint)
+
+    // Bottom pointer triangle
+    val cx = cardLeft + cardSize / 2f
+    val tailPath = Path().apply {
+        moveTo(cx - 5.5f * d, cardRect.bottom - 1f * d)
+        lineTo(cx + 5.5f * d, cardRect.bottom - 1f * d)
+        lineTo(cx, cardRect.bottom + tailH)
+        close()
+    }
+    val tailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.FILL
+    }
+    canvas.drawPath(tailPath, tailPaint)
+
+    // Center-cropped photo thumbnail inside rounded frame
+    val innerRect = RectF(
+        cardRect.left + borderW,
+        cardRect.top + borderW,
+        cardRect.right - borderW,
+        cardRect.bottom - borderW,
+    )
+    val clipPath = Path().apply {
+        addRoundRect(innerRect, cornerR - borderW * 0.6f, cornerR - borderW * 0.6f, Path.Direction.CW)
+    }
+    canvas.save()
+    canvas.clipPath(clipPath)
+    val srcSide = minOf(thumb.width, thumb.height).coerceAtLeast(1)
+    val srcX = (thumb.width - srcSide) / 2
+    val srcY = (thumb.height - srcSide) / 2
+    val srcRect = Rect(srcX, srcY, srcX + srcSide, srcY + srcSide)
+    val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    canvas.drawBitmap(thumb, srcRect, innerRect, imgPaint)
+    canvas.restore()
+
+    // Crisp outer accent hairline
+    val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = (accentArgb and 0x00FFFFFF) or (0x88 shl 24)
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * d
+    }
+    canvas.drawRoundRect(cardRect, cornerR, cornerR, rimPaint)
+
+    // Top-right photo count pill badge
+    if (count > 1) {
+        val label = if (count > 99) "99+" else count.toString()
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textAlign = Paint.Align.CENTER
+            textSize = 10.5f * d
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val textW = textPaint.measureText(label)
+        val badgeH = 19f * d
+        val badgeW = maxOf(badgeH, textW + 10f * d)
+        val badgeRight = minOf(totalW - 2f * d, cardRect.right + 6f * d)
+        val badgeTop = maxOf(2f * d, cardRect.top - 6f * d)
+        val badgeRect = RectF(badgeRight - badgeW, badgeTop, badgeRight, badgeTop + badgeH)
+
+        val badgeBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentArgb
+            style = Paint.Style.FILL
+        }
+        val badgeBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 1.8f * d
+        }
+        canvas.drawRoundRect(badgeRect, badgeH / 2f, badgeH / 2f, badgeBg)
+        canvas.drawRoundRect(badgeRect, badgeH / 2f, badgeH / 2f, badgeBorder)
+
+        val fm = textPaint.fontMetrics
+        val baseline = badgeRect.centerY() - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(label, badgeRect.centerX(), baseline, textPaint)
+    }
+
+    return BitmapDrawable(context.resources, bmp)
 }
 
 private fun createClusterPinDrawable(

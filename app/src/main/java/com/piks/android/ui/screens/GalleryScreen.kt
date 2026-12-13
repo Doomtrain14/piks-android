@@ -608,10 +608,7 @@ fun GalleryScreen(
                                         Box {
                                             IconButton(
                                                 onClick = { albumMenuExpanded = true },
-                                                modifier = Modifier
-                                                    .size(34.dp)
-                                                    .clip(CircleShape)
-                                                    .background(c.surfaceSubtle),
+                                                modifier = Modifier.size(32.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Outlined.MoreVert,
@@ -681,10 +678,7 @@ fun GalleryScreen(
                                         Box {
                                             IconButton(
                                                 onClick = { albumMenuExpanded = true },
-                                                modifier = Modifier
-                                                    .size(34.dp)
-                                                    .clip(CircleShape)
-                                                    .background(c.surfaceSubtle),
+                                                modifier = Modifier.size(32.dp),
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Outlined.MoreVert,

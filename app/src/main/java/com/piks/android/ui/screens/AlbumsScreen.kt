@@ -186,11 +186,12 @@ fun AlbumsScreen(
                         Box {
                             Row(
                                 modifier = Modifier
+                                    .height(36.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(c.surfaceSubtle)
                                     .border(1.dp, c.border, RoundedCornerShape(8.dp))
                                     .clickable { sortMenuExpanded = true }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
@@ -237,10 +238,30 @@ fun AlbumsScreen(
                             }
                         }
                     }
-                    PiksPrimaryButton(
-                        text = "New Album",
-                        onClick = { showCreateDialog = true },
-                    )
+                    Row(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.accent)
+                            .clickable { showCreateDialog = true }
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "New Album",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
