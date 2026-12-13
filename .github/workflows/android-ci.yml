@@ -46,8 +46,28 @@ jobs:
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
 
+      - name: Configure persistent release signing keystore
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > piks-release.jks
+          cat > keystore.properties <<EOF
+          storeFile=piks-release.jks
+          storePassword=${KEYSTORE_PASS}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASS}
+          EOF
+
       - name: Build Release APK
         run: ./gradlew assembleRelease --no-daemon
+
+      - name: Clean up temporary keystore files
+        if: always()
+        run: rm -f piks-release.jks keystore.properties
 
       - name: Collect and verify APK
         run: |
