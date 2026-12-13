@@ -699,8 +699,9 @@ private fun PiksRootApp(
                                     null
                                 }
                             },
+                            onLoadLibraryMedia = viewModel::loadAlbumPickerMedia,
                             onOpenAlbum = viewModel::openAlbum,
-                            onCreateAlbum = { name, desc -> viewModel.createAlbum(name, desc) },
+                            onCreateAlbum = { name, desc, mediaIds -> viewModel.createAlbum(name, desc, mediaIds) },
                             onRenameAlbum = viewModel::renameAlbum,
                             onDeleteAlbum = viewModel::deleteAlbum,
                             onShareAlbum = { sharingAlbum = it },

@@ -2966,6 +2966,15 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         return details
     }
 
+    suspend fun loadAlbumPickerMedia(cursor: String?): Pair<List<MediaItem>, String?> {
+        return try {
+            val res = container.api.listMedia(cursor = cursor, limit = 90)
+            res.items to res.nextCursor
+        } catch (_: Exception) {
+            emptyList<MediaItem>() to null
+        }
+    }
+
     fun createAlbum(name: String, description: String = "", mediaIds: List<String> = emptyList()) {
         viewModelScope.launch {
             try {

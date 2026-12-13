@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Sort
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Collections
@@ -38,33 +41,46 @@ import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AlbumSummary
+import com.piks.android.data.api.MediaItem
 import com.piks.android.data.prefs.AlbumSortMode
 import com.piks.android.media.PiksAlbumCoverRequest
+import com.piks.android.media.PiksImageRequest
+import kotlinx.coroutines.launch
 import com.piks.android.ui.components.EmptyStateArtwork
 import com.piks.android.ui.components.EmptyStateKind
 import com.piks.android.ui.components.FormatUtils
@@ -88,8 +104,9 @@ fun AlbumsScreen(
     shareKeyVersion: Long = 0L,
     imageLoader: ImageLoader,
     avatarUrlFor: (userId: String, avatarUpdatedAt: String?) -> String? = { _, _ -> null },
+    onLoadLibraryMedia: suspend (cursor: String?) -> Pair<List<MediaItem>, String?> = { emptyList<MediaItem>() to null },
     onOpenAlbum: (String) -> Unit,
-    onCreateAlbum: (name: String, description: String) -> Unit,
+    onCreateAlbum: (name: String, description: String, mediaIds: List<String>) -> Unit,
     onRenameAlbum: (id: String, name: String, description: String) -> Unit,
     onDeleteAlbum: (String) -> Unit,
     onShareAlbum: (AlbumSummary) -> Unit = {},
@@ -575,14 +592,14 @@ fun AlbumsScreen(
     }
 
     if (showCreateDialog) {
-        AlbumFormDialog(
-            title = "New Album",
-            confirmLabel = "Create",
-            initialName = "",
-            initialDescription = "",
-            onConfirm = { name, desc ->
+        CreateAlbumSheet(
+            vaultUnlocked = vaultUnlocked,
+            shareKeyVersion = shareKeyVersion,
+            imageLoader = imageLoader,
+            onLoadLibraryMedia = onLoadLibraryMedia,
+            onConfirm = { name, desc, mediaIds ->
                 showCreateDialog = false
-                onCreateAlbum(name, desc)
+                onCreateAlbum(name, desc, mediaIds)
             },
             onDismiss = { showCreateDialog = false },
         )
@@ -614,6 +631,253 @@ fun AlbumsScreen(
             },
             onDismiss = { deletingAlbum = null },
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CreateAlbumSheet(
+    vaultUnlocked: Boolean,
+    shareKeyVersion: Long,
+    imageLoader: ImageLoader,
+    onLoadLibraryMedia: suspend (cursor: String?) -> Pair<List<MediaItem>, String?>,
+    onConfirm: (name: String, description: String, mediaIds: List<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var name by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var libraryItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var nextCursor by remember { mutableStateOf<String?>(null) }
+    var loadingMedia by remember { mutableStateOf(true) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun loadMore(reset: Boolean) {
+        scope.launch {
+            val cursor = if (reset) null else nextCursor
+            if (!reset && cursor == null) return@launch
+            loadingMedia = true
+            val (fetched, next) = onLoadLibraryMedia(cursor)
+            libraryItems = if (reset) {
+                fetched
+            } else {
+                val existing = libraryItems.map { it.id }.toSet()
+                libraryItems + fetched.filterNot { it.id in existing }
+            }
+            nextCursor = next
+            loadingMedia = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        loadMore(reset = true)
+    }
+
+    val cleanName = name.trim()
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = c.surface,
+        contentColor = c.ink,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("New Album", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel", color = c.muted)
+                }
+            }
+
+            PiksTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = "Album title",
+                placeholder = "Summer Trip 2026",
+            )
+            PiksTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = "Description (optional)",
+                placeholder = "Notes about this collection",
+            )
+
+            HorizontalDivider(color = c.border)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Add Photos & Videos (Optional)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = c.ink,
+                    )
+                    Text(
+                        text = if (selectedIds.isEmpty()) {
+                            "Skip to create an empty album, or tap items below."
+                        } else {
+                            "${selectedIds.size} ${if (selectedIds.size == 1) "item" else "items"} selected"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (selectedIds.isEmpty()) c.muted else c.accent,
+                    )
+                }
+                if (selectedIds.isNotEmpty()) {
+                    TextButton(onClick = { selectedIds = emptySet() }) {
+                        Text("Clear", color = c.accent)
+                    }
+                }
+            }
+
+            if (loadingMedia && libraryItems.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = c.accent)
+                }
+            } else if (libraryItems.isEmpty()) {
+                Text(
+                    text = "No photos or videos in your Piks library yet. You can create an empty album now.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp),
+                ) {
+                    itemsIndexed(libraryItems, key = { _, it -> it.id }) { idx, item ->
+                        val isSelected = item.id in selectedIds
+                        val isLocked = item.isEncrypted && !vaultUnlocked
+                        if (idx == libraryItems.lastIndex && nextCursor != null && !loadingMedia) {
+                            LaunchedEffect(nextCursor) { loadMore(reset = false) }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.surfaceSubtle)
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.border(2.5.dp, c.accent, RoundedCornerShape(8.dp))
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .clickable {
+                                    selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isLocked) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = "Locked encrypted item",
+                                    tint = c.warning,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            } else {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(
+                                            PiksImageRequest(
+                                                item = item,
+                                                fullSize = false,
+                                                vaultUnlocked = vaultUnlocked,
+                                                shareKeyVersion = shareKeyVersion,
+                                            ),
+                                        )
+                                        .size(220, 220)
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .build(),
+                                    contentDescription = item.filename ?: "Media item",
+                                    imageLoader = imageLoader,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            if (item.isVideo && !isLocked) {
+                                Text(
+                                    text = FormatUtils.formatDuration(item.durationSec),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(4.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color.Black.copy(alpha = 0.62f))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(5.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSelected) Color.White else Color.Black.copy(alpha = 0.35f))
+                                    .border(1.5.dp, if (isSelected) c.accent else Color.White, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = c.accent,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (loadingMedia) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = c.accent)
+                            }
+                        }
+                    }
+                }
+            }
+
+            PiksPrimaryButton(
+                text = if (selectedIds.isEmpty()) "Create Album" else "Create Album (${selectedIds.size})",
+                enabled = cleanName.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onConfirm(cleanName, description.trim(), selectedIds.toList()) },
+            )
+            Spacer(Modifier.height(10.dp))
+        }
     }
 }
 
