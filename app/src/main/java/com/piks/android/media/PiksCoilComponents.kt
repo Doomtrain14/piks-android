@@ -14,6 +14,10 @@ import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.key.Keyer
 import coil3.memory.MemoryCache
+import coil3.EventListener
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
+import com.piks.android.data.DiagnosticLogger
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.Options
 import coil3.request.allowHardware
@@ -425,6 +429,7 @@ fun buildPiksImageLoader(
     api: PiksApiClient,
     vaultManager: VaultManager,
     mediaCache: PiksMediaCache,
+    diagnostics: DiagnosticLogger? = null,
 ): ImageLoader {
     return ImageLoader.Builder(context)
         .memoryCache {
@@ -436,6 +441,16 @@ fun buildPiksImageLoader(
         .decoderCoroutineContext(coilDecodeDispatcher)
         .allowHardware(true)
         .crossfade(false)
+        .eventListener(
+            object : EventListener() {
+                // Profile photos are plain authenticated URLs; record why one fails (HTTP status etc.)
+                override fun onError(request: ImageRequest, result: ErrorResult) {
+                    val url = request.data as? String ?: return
+                    if ("/api/auth/avatar/" !in url) return
+                    diagnostics?.log("avatar", "Profile photo failed: ${result.throwable.message ?: result.throwable::class.simpleName}")
+                }
+            },
+        )
         .components {
             add(PiksImageKeyer())
             add(PiksImageFetcherFactory(api, vaultManager, mediaCache))

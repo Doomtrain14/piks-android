@@ -66,11 +66,16 @@ import com.piks.android.data.db.UploadTaskStatus
 import com.piks.android.data.prefs.StorageSaverTarget
 import com.piks.android.data.prefs.UploadQuality
 import com.piks.android.data.upload.BackupConditionEvaluator
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import com.piks.android.ui.components.AnimatedPiksLogo
 import com.piks.android.ui.components.NavSection
 import com.piks.android.ui.components.PiksAppShell
 import com.piks.android.ui.components.PiksPasswordConfirmDialog
 import com.piks.android.ui.components.PiksToastBanner
+import com.piks.android.ui.components.PiksHeaderHeight
+import com.piks.android.ui.components.PiksShellLayout
+import com.piks.android.ui.components.currentPiksShellLayout
 import com.piks.android.ui.screens.AdminScreen
 import com.piks.android.ui.screens.AlbumChatSheet
 import com.piks.android.ui.screens.AlbumPickerDialog
@@ -578,6 +583,8 @@ private fun PiksRootApp(
             onLogout = viewModel::logout,
             snackbarHostState = snackbarHostState,
             mainOverlayActive = state.chatTargetAlbum != null,
+            showUploadFab = state.selectedIds.isEmpty() &&
+                (state.section == NavSection.PHOTOS || state.section == NavSection.FAVORITES || state.section == NavSection.ALBUMS),
             mainOverlay = {
             // Shared album conversation: a solid page pushed in from the right over the main pane (tablets keep
             // the rail/sidebar visible), with the same spring as iOS and no cross-fade
@@ -1031,14 +1038,27 @@ private fun PiksRootApp(
             state.selectedIds.isNotEmpty() -> 182.dp
             else -> 76.dp
         }
+        // Tablets: toasts sit at the top right of the main pane, just below the header
+        val toastAtTop = currentPiksShellLayout() != PiksShellLayout.BOTTOM_BAR &&
+            !state.showInitialSetupWizard && state.lightboxIndex == null && state.editingMedia == null
         PiksToastBanner(
             toast = state.activeToast,
             onDismiss = viewModel::dismissToast,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = toastBottomPad)
-                .zIndex(30f),
+            fromTop = toastAtTop,
+            modifier = if (toastAtTop) {
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = PiksHeaderHeight + 10.dp, end = 4.dp)
+                    .widthIn(max = 440.dp)
+                    .zIndex(30f)
+            } else {
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = toastBottomPad)
+                    .zIndex(30f)
+            },
         )
     }
 

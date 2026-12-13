@@ -192,6 +192,8 @@ fun PiksAppShell(
     /** Full-height page over the main pane only (tablets keep the rail/sidebar visible), e.g. album chat. */
     mainOverlayActive: Boolean = false,
     mainOverlay: @Composable BoxScope.() -> Unit = {},
+    /** Tablets show Upload as a lower-right FAB on library pages (hidden while selecting). */
+    showUploadFab: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -234,9 +236,6 @@ fun PiksAppShell(
             vaultStatus = vaultStatus,
             vaultAutoLockDeadlineMs = vaultAutoLockDeadlineMs,
             hasActiveBackgroundTask = hasActiveBackgroundTask,
-            // The permanent sidebar hosts Upload as its primary action (the top bar has none on tablets)
-            onUpload = if (shellLayout == PiksShellLayout.PERMANENT_DRAWER) onOpenUpload else null,
-            pendingUploadCount = pendingUploadCount,
             onSelect = ::selectSection,
             onVaultAction = onVaultAction,
             onToggleTheme = onToggleTheme,
@@ -281,16 +280,10 @@ fun PiksAppShell(
             PiksShellLayout.RAIL -> {
                 PiksNavigationRail(
                     section = section,
-                    pendingUploadCount = pendingUploadCount,
                     onOpenMenu = {
                         shellFocusManager.clearFocus()
                         searchFocused = false
                         scope.launch { drawerState.open() }
-                    },
-                    onUpload = {
-                        shellFocusManager.clearFocus()
-                        searchFocused = false
-                        onOpenUpload()
                     },
                     onSelect = ::selectSection,
                 )
@@ -310,7 +303,24 @@ fun PiksAppShell(
         Scaffold(
             containerColor = c.canvas,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            // Tablets show snackbars at the top right of the main pane instead (see below)
+            snackbarHost = { if (shellLayout == PiksShellLayout.BOTTOM_BAR) SnackbarHost(snackbarHostState) },
+            floatingActionButton = {
+                // Tablets: Upload is the main pane's lower-right floating action (Material FAB placement)
+                if (shellLayout != PiksShellLayout.BOTTOM_BAR && showUploadFab && !mainOverlayActive) {
+                    ExtendedFloatingActionButton(
+                        onClick = {
+                            shellFocusManager.clearFocus()
+                            searchFocused = false
+                            onOpenUpload()
+                        },
+                        containerColor = c.accent,
+                        contentColor = Color.White,
+                        icon = { Icon(Icons.Outlined.Upload, contentDescription = null) },
+                        text = { Text(if (pendingUploadCount > 0) "Upload · $pendingUploadCount" else "Upload") },
+                    )
+                }
+            },
             topBar = {
                 PiksTopBar(
                     searchQuery = searchQuery,
@@ -402,6 +412,16 @@ fun PiksAppShell(
             }
         }
         mainOverlay()
+        if (shellLayout != PiksShellLayout.BOTTOM_BAR) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = PiksHeaderHeight + 8.dp, end = 8.dp)
+                    .widthIn(max = 440.dp),
+            )
+        }
         }
         }
         }
@@ -1208,9 +1228,7 @@ private fun PiksBottomBar(
 @Composable
 private fun PiksNavigationRail(
     section: NavSection,
-    pendingUploadCount: Int,
     onOpenMenu: () -> Unit,
-    onUpload: () -> Unit,
     onSelect: (NavSection) -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -1224,21 +1242,6 @@ private fun PiksNavigationRail(
                     contentDescription = "Open menu",
                     tint = c.muted,
                 )
-            }
-            // Primary action lives in the rail on tablets (Material rail FAB)
-            FloatingActionButton(
-                onClick = onUpload,
-                containerColor = c.accent,
-                contentColor = Color.White,
-                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 0.dp, pressedElevation = 2.dp),
-            ) {
-                BadgedBox(
-                    badge = {
-                        if (pendingUploadCount > 0) Badge { Text(pendingUploadCount.toString()) }
-                    },
-                ) {
-                    Icon(Icons.Outlined.Upload, contentDescription = "Upload")
-                }
             }
         },
     ) {
@@ -1317,8 +1320,6 @@ private fun PiksDrawerContent(
     vaultStatus: VaultStatus,
     vaultAutoLockDeadlineMs: Long?,
     hasActiveBackgroundTask: Boolean,
-    onUpload: (() -> Unit)? = null,
-    pendingUploadCount: Int = 0,
     onSelect: (NavSection) -> Unit,
     onVaultAction: () -> Unit,
     onToggleTheme: () -> Unit,
@@ -1390,19 +1391,6 @@ private fun PiksDrawerContent(
             }
         }
         HorizontalDivider(color = c.border)
-
-        if (onUpload != null) {
-            // Primary action at the top of the permanent sidebar, like Compose in Gmail
-            ExtendedFloatingActionButton(
-                onClick = onUpload,
-                containerColor = c.accent,
-                contentColor = Color.White,
-                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 0.dp, pressedElevation = 2.dp),
-                icon = { Icon(Icons.Outlined.Upload, contentDescription = null) },
-                text = { Text(if (pendingUploadCount > 0) "Upload · $pendingUploadCount" else "Upload") },
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 14.dp),
-            )
-        }
 
         Column(
             modifier = Modifier
@@ -1826,6 +1814,8 @@ fun PiksToastBanner(
     toast: ToastBannerState?,
     onDismiss: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    /** Slides down from the top (tablet placement) instead of up from the bottom. */
+    fromTop: Boolean = false,
 ) {
     val c = PiksThemeColors.current
     val progressAnim = remember(toast?.id) {
@@ -1872,8 +1862,8 @@ fun PiksToastBanner(
 
     AnimatedVisibility(
         visible = toast != null,
-        enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(150)),
-        exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(130)),
+        enter = slideInVertically(initialOffsetY = { if (fromTop) -it / 2 else it / 2 }) + fadeIn(tween(150)),
+        exit = slideOutVertically(targetOffsetY = { if (fromTop) -it / 2 else it / 2 }) + fadeOut(tween(130)),
         modifier = modifier,
     ) {
         val current = toast ?: return@AnimatedVisibility

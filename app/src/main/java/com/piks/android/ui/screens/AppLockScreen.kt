@@ -142,12 +142,28 @@ fun playUnlockChime(context: Context) {
     }
 }
 
+/** Biometric hardware on this device, used to word the prompt (face first, then fingerprint). */
+private fun biometricInstructions(activity: FragmentActivity): String {
+    val pm = activity.packageManager
+    val hasFace = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+        pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_FACE)
+    val hasFingerprint = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_FINGERPRINT)
+    return when {
+        hasFace && hasFingerprint -> "Look at your device to unlock with your face. If it isn't recognized, touch the fingerprint sensor."
+        hasFingerprint -> "Touch the fingerprint sensor to unlock."
+        hasFace -> "Look at your device to unlock with your face."
+        else -> "Use your biometrics to unlock."
+    }
+}
+
 fun launchBiometricPrompt(
     activity: FragmentActivity,
     title: String = "Unlock Piks",
     subtitle: String = "Verify your identity to access your photo library",
     onSuccess: () -> Unit,
     onError: (String) -> Unit = {},
+    /** A face or finger was seen but not recognized; the prompt stays open for another try. */
+    onFailedAttempt: () -> Unit = {},
 ) {
     val executor = ContextCompat.getMainExecutor(activity)
     val prompt = BiometricPrompt(
@@ -156,6 +172,10 @@ fun launchBiometricPrompt(
         object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                 onSuccess()
+            }
+
+            override fun onAuthenticationFailed() {
+                onFailedAttempt()
             }
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -169,13 +189,17 @@ fun launchBiometricPrompt(
         },
     )
 
+    // Weak biometrics include face unlock on most phones (strong-only would leave just the fingerprint).
+    // No confirm tap, so a recognized face unlocks straight away; the system falls back to the fingerprint.
     val info = BiometricPrompt.PromptInfo.Builder()
         .setTitle(title)
         .setSubtitle(subtitle)
+        .setDescription(biometricInstructions(activity))
         .setAllowedAuthenticators(
             BiometricManager.Authenticators.BIOMETRIC_STRONG or
                 BiometricManager.Authenticators.BIOMETRIC_WEAK,
         )
+        .setConfirmationRequired(false)
         .setNegativeButtonText("Use PIN")
         .build()
 
@@ -238,6 +262,7 @@ fun AppLockScreen(
             activity = act,
             onSuccess = ::completeUnlock,
             onError = { msg -> errorMsg = msg },
+            onFailedAttempt = { errorMsg = "Not recognized. Try again, or touch the fingerprint sensor." },
         )
     }
 

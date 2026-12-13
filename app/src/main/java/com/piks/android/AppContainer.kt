@@ -176,7 +176,7 @@ class AppContainer(context: Context) {
     val mediaDownloader = MediaDownloader(appContext, api, vaultManager, mediaCache, diagnostics)
     val mediaPrefetcher = MediaPrefetcher(api, vaultManager, mediaCache, hdBitmapCache)
     val placeNameResolver = PlaceNameResolver(appContext, api)
-    val imageLoader: ImageLoader = buildPiksImageLoader(appContext, api, vaultManager, mediaCache)
+    val imageLoader: ImageLoader = buildPiksImageLoader(appContext, api, vaultManager, mediaCache, diagnostics)
 
     private val _libraryRefreshEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val libraryRefreshEvents: SharedFlow<Unit> = _libraryRefreshEvents.asSharedFlow()

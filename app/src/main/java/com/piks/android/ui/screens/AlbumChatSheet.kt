@@ -129,6 +129,7 @@ import com.piks.android.data.api.RealtimeServerEvent
 import com.piks.android.media.PiksAlbumCoverRequest
 import com.piks.android.media.PiksImageRequest
 import com.piks.android.ui.components.FormatUtils
+import com.piks.android.ui.components.PiksHeaderHeight
 import com.piks.android.ui.components.rememberSystemAnimationsDisabled
 import com.piks.android.ui.theme.PiksThemeColors
 import kotlinx.coroutines.delay
@@ -565,7 +566,8 @@ fun AlbumChatSheet(
                 .then(dimOverlay)
                 .background(c.surface)
                 .statusBarsPadding()
-                .height(60.dp)
+                // Same height as the app's top bar and sidebar header so the divider lines meet on tablets
+                .height(PiksHeaderHeight)
                 .padding(end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
