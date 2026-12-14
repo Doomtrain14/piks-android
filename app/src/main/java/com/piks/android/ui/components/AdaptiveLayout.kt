@@ -1,8 +1,14 @@
 package com.piks.android.ui.components
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -22,6 +28,14 @@ private const val EXPANDED_MIN_WIDTH_DP = 840
 
 /** Shared height of the top bar and the sidebar header so their bottom borders form one line. */
 val PiksHeaderHeight = 58.dp
+
+/**
+ * Top inset covering both the mobile status bar and Android tablet desktop/windowed mode's
+ * window title bar (`captionBar`), matching Material's `PermanentDrawerSheet` top inset exactly.
+ */
+@Composable
+fun Modifier.piksTopBarPadding(): Modifier =
+    windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))
 
 /** Widest common phone in portrait; wider windows add grid columns instead of enlarging tiles. */
 private const val PHONE_REFERENCE_WIDTH_DP = 440f

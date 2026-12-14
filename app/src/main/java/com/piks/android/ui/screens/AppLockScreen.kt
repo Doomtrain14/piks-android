@@ -70,6 +70,7 @@ import com.piks.android.ui.components.PiksLogo
 import com.piks.android.ui.components.PiksLogoTransformOut
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksTextField
+import com.piks.android.ui.components.piksTopBarPadding
 import com.piks.android.ui.theme.PiksThemeColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -330,7 +331,7 @@ fun AppLockScreen(
                     radius = 900f,
                 ),
             )
-            .statusBarsPadding()
+            .piksTopBarPadding()
             .navigationBarsPadding(),
         contentAlignment = Alignment.Center,
     ) {

@@ -417,7 +417,7 @@ fun PiksAppShell(
                 hostState = snackbarHostState,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .statusBarsPadding()
+                    .piksTopBarPadding()
                     .padding(top = PiksHeaderHeight + 8.dp, end = 8.dp)
                     .widthIn(max = 440.dp),
             )
@@ -470,7 +470,7 @@ private fun PiksTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(c.surface)
-            .statusBarsPadding(),
+            .piksTopBarPadding(),
     ) {
         val activityAnchor: @Composable () -> Unit = {
             // App icon beside search bar: loops splash-style animation during background activity

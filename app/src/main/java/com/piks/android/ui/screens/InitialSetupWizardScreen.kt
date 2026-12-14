@@ -74,6 +74,7 @@ import com.piks.android.ui.components.PiksSecondaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksSurfaceCard
 import com.piks.android.ui.components.PiksTextField
+import com.piks.android.ui.components.piksTopBarPadding
 import com.piks.android.ui.theme.PiksThemeColors
 import com.piks.android.viewmodel.InitialSetupConfig
 
@@ -173,7 +174,7 @@ fun InitialSetupWizardScreen(
                     radius = 900f,
                 ),
             )
-            .statusBarsPadding()
+            .piksTopBarPadding()
             .navigationBarsPadding()
             .imePadding(),
     ) {

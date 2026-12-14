@@ -98,6 +98,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
@@ -115,6 +116,8 @@ import com.piks.android.media.PhotoEditEngine
 import com.piks.android.media.PhotoEditParams
 import com.piks.android.media.PhotoFilterPreset
 import com.piks.android.media.PiksMediaCache
+import com.piks.android.ui.components.PiksConfirmDialog
+import com.piks.android.ui.components.piksTopBarPadding
 import com.piks.android.ui.theme.PiksThemeColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -150,21 +153,20 @@ fun PhotoEditorScreen(
     onSaveToDevice: (filename: String, editedFile: File) -> Unit,
     onClose: () -> Unit,
 ) {
-    BackHandler(onBack = onClose)
-
     val accentColor = PiksThemeColors.current.accent
     val context = LocalContext.current
+    val density = LocalDensity.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
 
     var sourceBitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
-    var orientedPreviewBitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
     var filterThumbBitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
     var baseFilename by remember(item.id) { mutableStateOf(item.filename ?: "photo_${item.id.take(8)}.jpg") }
     var loading by remember(item.id) { mutableStateOf(true) }
     var loadError by remember(item.id) { mutableStateOf<String?>(null) }
     var exporting by remember { mutableStateOf(false) }
     var saveMenuExpanded by remember { mutableStateOf(false) }
+    var showDiscardConfirm by remember(item.id) { mutableStateOf(false) }
 
     var params by remember(item.id) { mutableStateOf(PhotoEditParams()) }
     var undoStack by remember(item.id) { mutableStateOf<List<PhotoEditParams>>(emptyList()) }
@@ -172,21 +174,43 @@ fun PhotoEditorScreen(
     var dragStartParams by remember(item.id) { mutableStateOf<PhotoEditParams?>(null) }
     var comparingOriginal by remember(item.id) { mutableStateOf(false) }
     var straighteningActive by remember(item.id) { mutableStateOf(false) }
+    // Continuous cumulative 90° angle so 270° -> 0° rotates smoothly +90° instead of whipping -270°
+    var cumulativeRot90 by remember(item.id) { mutableStateOf(0f) }
 
     var activeTab by remember { mutableStateOf(EditorTab.CROP) }
     var activeAspect by remember { mutableStateOf(CropAspectPreset.FREE) }
     var activeAdjust by remember { mutableStateOf(AdjustChannel.EXPOSURE) }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
 
-    // Smooth spring animations for rotate/flip transitions on the preview stage
-    val spinAnim = remember { Animatable(0f) }
-    val flipXAnim = remember { Animatable(1f) }
-    val flipYAnim = remember { Animatable(1f) }
+    fun requestClose() {
+        if (exporting) return
+        if (params.hasChanges) {
+            showDiscardConfirm = true
+        } else {
+            onClose()
+        }
+    }
 
-    fun commitEdit(next: PhotoEditParams) {
+    BackHandler(onBack = ::requestClose)
+
+    fun syncCumulativeRotation(targetDegrees: Int) {
+        val currentMod = ((cumulativeRot90.roundToInt() % 360) + 360) % 360
+        val targetMod = ((targetDegrees % 360) + 360) % 360
+        var delta = targetMod - currentMod
+        if (delta > 180) delta -= 360
+        if (delta < -180) delta += 360
+        cumulativeRot90 += delta.toFloat()
+    }
+
+    fun commitEdit(next: PhotoEditParams, rotationStepDelta: Float? = null) {
         if (next == params) return
         undoStack = (undoStack + params).takeLast(30)
         redoStack = emptyList()
+        if (rotationStepDelta != null) {
+            cumulativeRot90 += rotationStepDelta
+        } else {
+            syncCumulativeRotation(next.rotationDegrees)
+        }
         params = next
     }
 
@@ -195,6 +219,7 @@ fun PhotoEditorScreen(
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         redoStack = (redoStack + params).takeLast(30)
         undoStack = undoStack.dropLast(1)
+        syncCumulativeRotation(prev.rotationDegrees)
         params = prev
     }
 
@@ -203,28 +228,8 @@ fun PhotoEditorScreen(
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         undoStack = (undoStack + params).takeLast(30)
         redoStack = redoStack.dropLast(1)
+        syncCumulativeRotation(next.rotationDegrees)
         params = next
-    }
-
-    fun triggerSpin(fromDegrees: Float) {
-        scope.launch {
-            spinAnim.snapTo(fromDegrees)
-            spinAnim.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 360f))
-        }
-    }
-
-    fun triggerFlipX() {
-        scope.launch {
-            flipXAnim.snapTo(-0.35f)
-            flipXAnim.animateTo(1f, spring(dampingRatio = 0.68f, stiffness = 380f))
-        }
-    }
-
-    fun triggerFlipY() {
-        scope.launch {
-            flipYAnim.snapTo(-0.35f)
-            flipYAnim.animateTo(1f, spring(dampingRatio = 0.68f, stiffness = 380f))
-        }
     }
 
     // Load a memory-safe preview bitmap (<= 1440px ARGB_8888) without holding raw multi-MB bytes in UI state
@@ -264,7 +269,6 @@ fun PhotoEditorScreen(
                 decodeOrientedEditorBitmap(bytes, maxDimension = 1440)
             } ?: throw IllegalStateException("Unsupported image format")
             sourceBitmap = decoded
-            orientedPreviewBitmap = decoded
             filterThumbBitmap = withContext(Dispatchers.Default) {
                 val longest = maxOf(decoded.width, decoded.height).coerceAtLeast(1)
                 val scale = minOf(1f, 160f / longest)
@@ -282,36 +286,7 @@ fun PhotoEditorScreen(
         }
     }
 
-    // Recompute rotated/flipped preview bitmap off the main thread (never manually recycle bitmaps held by Compose RenderThread)
-    LaunchedEffect(sourceBitmap, params.rotationDegrees, params.flipHorizontal, params.flipVertical) {
-        val src = sourceBitmap ?: run {
-            orientedPreviewBitmap = null
-            return@LaunchedEffect
-        }
-        val rot = ((params.rotationDegrees % 360) + 360) % 360
-        if (rot == 0 && !params.flipHorizontal && !params.flipVertical) {
-            orientedPreviewBitmap = src
-            return@LaunchedEffect
-        }
-        try {
-            val transformed = withContext(Dispatchers.Default) {
-                val m = Matrix()
-                if (rot != 0) m.postRotate(rot.toFloat())
-                val sx = if (params.flipHorizontal) -1f else 1f
-                val sy = if (params.flipVertical) -1f else 1f
-                if (sx != 1f || sy != 1f) m.postScale(sx, sy)
-                Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
-            }
-            orientedPreviewBitmap = transformed
-        } catch (_: Throwable) {
-            orientedPreviewBitmap = src
-        }
-    }
-
-    val previewImageBitmap = remember(orientedPreviewBitmap) {
-        orientedPreviewBitmap?.asImageBitmap()
-    }
-    val originalImageBitmap = remember(sourceBitmap) {
+    val sourceImageBitmap = remember(sourceBitmap) {
         sourceBitmap?.asImageBitmap()
     }
     val filterThumbImageBitmap = remember(filterThumbBitmap) {
@@ -382,7 +357,7 @@ fun PhotoEditorScreen(
             .zIndex(25f)
             .background(Color(0xFF0A0A0D))
             .pointerInput(Unit) {}
-            .statusBarsPadding()
+            .piksTopBarPadding()
             .navigationBarsPadding(),
     ) {
         // Top editor toolbar (Close | Undo / Redo / Compare / Reset / Save)
@@ -394,7 +369,7 @@ fun PhotoEditorScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose, enabled = !exporting) {
+                IconButton(onClick = ::requestClose, enabled = !exporting) {
                     Icon(Icons.Outlined.Close, contentDescription = "Close editor", tint = Color.White)
                 }
                 Text(
@@ -587,82 +562,151 @@ fun PhotoEditorScreen(
                         color = Color(0xFFFB7185),
                     )
                 }
-                orientedPreviewBitmap != null && previewImageBitmap != null -> {
-                    val bmp = orientedPreviewBitmap!!
-                    val imgBounds = remember(stageSize, bmp.width, bmp.height) {
+                sourceBitmap != null && sourceImageBitmap != null -> {
+                    val bmp = sourceBitmap!!
+                    val isQuarterTurn = ((params.rotationDegrees % 180) + 180) % 180 != 0
+                    val rotW = if (isQuarterTurn) bmp.height else bmp.width
+                    val rotH = if (isQuarterTurn) bmp.width else bmp.height
+                    val baseBounds = remember(stageSize, bmp.width, bmp.height) {
                         computeFittedImageBounds(stageSize, bmp.width, bmp.height)
                     }
-                    val straightenZoom = remember(params.straightenDegrees, bmp.width, bmp.height) {
+                    val imgBounds = remember(stageSize, rotW, rotH) {
+                        computeFittedImageBounds(stageSize, rotW, rotH)
+                    }
+                    val targetFitRatio = if (isQuarterTurn && baseBounds.height > 0.5f) {
+                        imgBounds.width / baseBounds.height
+                    } else {
+                        1f
+                    }
+                    val straightenZoom = remember(params.straightenDegrees, rotW, rotH) {
                         PhotoEditEngine.straightenAutoScale(
                             params.straightenDegrees,
-                            bmp.width.toFloat(),
-                            bmp.height.toFloat(),
+                            rotW.toFloat(),
+                            rotH.toFloat(),
                         )
                     }
-                    val animatedStraighten by animateFloatAsState(
-                        targetValue = if (comparingOriginal) 0f else params.straightenDegrees,
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
-                        label = "straightenRot",
+
+                    // Pure GPU springs for discrete actions (Rotate / Flip / Compare / Reset)
+                    val animatedRot90 by animateFloatAsState(
+                        targetValue = if (comparingOriginal) 0f else cumulativeRot90,
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 340f),
+                        label = "editorRot90",
                     )
-                    val animatedStraightenZoom by animateFloatAsState(
-                        targetValue = if (comparingOriginal) 1f else straightenZoom,
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
-                        label = "straightenZoom",
+                    val animatedFitRatio by animateFloatAsState(
+                        targetValue = if (comparingOriginal) 1f else targetFitRatio,
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 340f),
+                        label = "editorFitRatio",
                     )
-                    val vignetteAlpha by animateFloatAsState(
-                        targetValue = if (comparingOriginal) 0f else (params.vignette.coerceIn(0f, 100f) / 100f),
-                        animationSpec = tween(120),
-                        label = "vignettePreview",
+                    val animatedFlipX by animateFloatAsState(
+                        targetValue = if (!comparingOriginal && params.flipHorizontal) -1f else 1f,
+                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 360f),
+                        label = "editorFlipX",
+                    )
+                    val animatedFlipY by animateFloatAsState(
+                        targetValue = if (!comparingOriginal && params.flipVertical) -1f else 1f,
+                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 360f),
+                        label = "editorFlipY",
+                    )
+                    val animatedFrameW by animateFloatAsState(
+                        targetValue = if (comparingOriginal) baseBounds.width else imgBounds.width,
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 340f),
+                        label = "editorFrameW",
+                    )
+                    val animatedFrameH by animateFloatAsState(
+                        targetValue = if (comparingOriginal) baseBounds.height else imgBounds.height,
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 340f),
+                        label = "editorFrameH",
                     )
 
+                    // Straighten tracks finger 1:1 on GPU while dragging (zero spring lag/stutter),
+                    // and springs smoothly on tap-to-reset, Undo/Redo, or Compare.
+                    val settledStraighten by animateFloatAsState(
+                        targetValue = if (comparingOriginal) 0f else params.straightenDegrees,
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+                        label = "straightenRot",
+                    )
+                    val settledStraightenZoom by animateFloatAsState(
+                        targetValue = if (comparingOriginal) 1f else straightenZoom,
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+                        label = "straightenZoom",
+                    )
+                    val liveStraighten = if (straighteningActive && !comparingOriginal) params.straightenDegrees else settledStraighten
+                    val liveStraightenZoom = if (straighteningActive && !comparingOriginal) straightenZoom else settledStraightenZoom
+                    val vignetteAlpha = if (comparingOriginal) 0f else (params.vignette.coerceIn(0f, 100f) / 100f)
+
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clipToBounds(),
+                        modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (comparingOriginal && originalImageBitmap != null) {
-                            Image(
-                                bitmap = originalImageBitmap,
-                                contentDescription = "Original photo",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            Image(
-                                bitmap = previewImageBitmap,
-                                contentDescription = "Photo preview",
-                                contentScale = ContentScale.Fit,
-                                colorFilter = colorFilter,
+                        // Clipped photo frame matches the exact rotated photo bounds so straightening
+                        // rotates cleanly inside the frame with zero corner bleed
+                        val frameWdp = with(density) { animatedFrameW.coerceAtLeast(1f).toDp() }
+                        val frameHdp = with(density) { animatedFrameH.coerceAtLeast(1f).toDp() }
+                        val baseWdp = with(density) { baseBounds.width.coerceAtLeast(1f).toDp() }
+                        val baseHdp = with(density) { baseBounds.height.coerceAtLeast(1f).toDp() }
+
+                        Box(
+                            modifier = Modifier
+                                .size(width = frameWdp, height = frameHdp)
+                                .clipToBounds(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            // Outer GPU layer: fine straighten + auto-zoom
+                            Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
-                                        rotationZ = spinAnim.value + animatedStraighten
-                                        scaleX = flipXAnim.value * animatedStraightenZoom
-                                        scaleY = flipYAnim.value * animatedStraightenZoom
+                                        rotationZ = liveStraighten
+                                        scaleX = liveStraightenZoom
+                                        scaleY = liveStraightenZoom
                                     },
-                            )
-                        }
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                // Middle GPU layer: H/V flip in post-rotation screen axes
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = animatedFlipX
+                                            scaleY = animatedFlipY
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    // Inner GPU layer: static source bitmap rotated by 90° steps & scaled to fit
+                                    Image(
+                                        bitmap = sourceImageBitmap,
+                                        contentDescription = if (comparingOriginal) "Original photo" else "Photo preview",
+                                        contentScale = ContentScale.FillBounds,
+                                        colorFilter = if (comparingOriginal) null else colorFilter,
+                                        modifier = Modifier
+                                            .size(width = baseWdp, height = baseHdp)
+                                            .graphicsLayer {
+                                                rotationZ = animatedRot90
+                                                scaleX = animatedFitRatio
+                                                scaleY = animatedFitRatio
+                                            },
+                                    )
+                                }
+                            }
 
-                        // Live radial vignette overlay over the fitted photo frame
-                        if (vignetteAlpha > 0.01f && imgBounds.width > 1f && imgBounds.height > 1f) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val cx = imgBounds.left + imgBounds.width / 2f
-                                val cy = imgBounds.top + imgBounds.height / 2f
-                                val r = maxOf(imgBounds.width, imgBounds.height) * 0.68f
-                                drawRect(
-                                    brush = Brush.radialGradient(
-                                        colorStops = arrayOf(
-                                            0.40f to Color.Transparent,
-                                            0.78f to Color.Black.copy(alpha = vignetteAlpha * 0.28f),
-                                            1.00f to Color.Black.copy(alpha = vignetteAlpha * 0.84f),
+                            // Live radial vignette overlay clipped inside the exact photo frame
+                            if (vignetteAlpha > 0.01f) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val cx = size.width / 2f
+                                    val cy = size.height / 2f
+                                    val r = maxOf(size.width, size.height) * 0.68f
+                                    drawRect(
+                                        brush = Brush.radialGradient(
+                                            colorStops = arrayOf(
+                                                0.40f to Color.Transparent,
+                                                0.78f to Color.Black.copy(alpha = vignetteAlpha * 0.28f),
+                                                1.00f to Color.Black.copy(alpha = vignetteAlpha * 0.84f),
+                                            ),
+                                            center = Offset(cx, cy),
+                                            radius = r,
                                         ),
-                                        center = Offset(cx, cy),
-                                        radius = r,
-                                    ),
-                                    topLeft = Offset(imgBounds.left, imgBounds.top),
-                                    size = Size(imgBounds.width, imgBounds.height),
-                                )
+                                    )
+                                }
                             }
                         }
 
@@ -779,8 +823,13 @@ fun PhotoEditorScreen(
                                             .clickable {
                                                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                                 activeAspect = preset
-                                                val bmp = orientedPreviewBitmap
-                                                val imgAspect = if (bmp != null && bmp.height > 0) bmp.width.toFloat() / bmp.height.toFloat() else 1f
+                                                val bmp = sourceBitmap
+                                                val isQuarter = ((params.rotationDegrees % 180) + 180) % 180 != 0
+                                                val imgAspect = if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                                                    if (isQuarter) bmp.height.toFloat() / bmp.width.toFloat() else bmp.width.toFloat() / bmp.height.toFloat()
+                                                } else {
+                                                    1f
+                                                }
                                                 commitEdit(
                                                     params.copy(
                                                         crop = NormalizedCropRect.forAspectRatio(imgAspect, preset.ratio),
@@ -832,7 +881,10 @@ fun PhotoEditorScreen(
                                     onValueChange = { v ->
                                         if (dragStartParams == null) dragStartParams = params
                                         straighteningActive = true
-                                        val snapped = if (abs(v) < 0.8f) 0f else v
+                                        val snapped = if (abs(v) < 0.35f) 0f else v
+                                        if (snapped == 0f && params.straightenDegrees != 0f) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        }
                                         params = params.copy(straightenDegrees = snapped)
                                     },
                                     onValueChangeFinished = {
@@ -867,8 +919,7 @@ fun PhotoEditorScreen(
                                     onClick = {
                                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                         activeAspect = CropAspectPreset.FREE
-                                        triggerSpin(90f)
-                                        commitEdit(params.rotatedLeft())
+                                        commitEdit(params.rotatedLeft(), rotationStepDelta = -90f)
                                     },
                                 )
                                 EditorQuickAction(
@@ -877,8 +928,7 @@ fun PhotoEditorScreen(
                                     onClick = {
                                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                         activeAspect = CropAspectPreset.FREE
-                                        triggerSpin(-90f)
-                                        commitEdit(params.rotatedRight())
+                                        commitEdit(params.rotatedRight(), rotationStepDelta = 90f)
                                     },
                                 )
                                 EditorQuickAction(
@@ -888,7 +938,6 @@ fun PhotoEditorScreen(
                                     accentColor = accentColor,
                                     onClick = {
                                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        triggerFlipX()
                                         commitEdit(params.toggledFlip())
                                     },
                                 )
@@ -900,7 +949,6 @@ fun PhotoEditorScreen(
                                     iconRotation = 90f,
                                     onClick = {
                                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        triggerFlipY()
                                         commitEdit(params.toggledFlipVertical())
                                     },
                                 )
@@ -1271,6 +1319,20 @@ fun PhotoEditorScreen(
                 )
             }
         }
+    }
+
+    if (showDiscardConfirm) {
+        PiksConfirmDialog(
+            title = "Discard edits?",
+            description = "You have unsaved changes to this photo. Discard them and exit?",
+            confirmLabel = "Discard",
+            danger = true,
+            onConfirm = {
+                showDiscardConfirm = false
+                onClose()
+            },
+            onDismiss = { showDiscardConfirm = false },
+        )
     }
 }
 

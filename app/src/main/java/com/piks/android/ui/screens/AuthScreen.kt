@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.piks.android.data.api.SetupStatusResponse
 import com.piks.android.ui.components.AnimatedPiksLogo
+import com.piks.android.ui.components.piksTopBarPadding
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSecondaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
@@ -102,7 +103,7 @@ fun AuthScreen(
                     radius = 900f,
                 ),
             )
-            .statusBarsPadding()
+            .piksTopBarPadding()
             .navigationBarsPadding()
             .imePadding(),
     ) {

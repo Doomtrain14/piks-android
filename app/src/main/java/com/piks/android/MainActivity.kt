@@ -76,6 +76,7 @@ import com.piks.android.ui.components.PiksToastBanner
 import com.piks.android.ui.components.PiksHeaderHeight
 import com.piks.android.ui.components.PiksShellLayout
 import com.piks.android.ui.components.currentPiksShellLayout
+import com.piks.android.ui.components.piksTopBarPadding
 import com.piks.android.ui.screens.AdminScreen
 import com.piks.android.ui.screens.AlbumChatSheet
 import com.piks.android.ui.screens.AlbumPickerDialog
@@ -1048,7 +1049,7 @@ private fun PiksRootApp(
             modifier = if (toastAtTop) {
                 Modifier
                     .align(Alignment.TopEnd)
-                    .statusBarsPadding()
+                    .piksTopBarPadding()
                     .padding(top = PiksHeaderHeight + 10.dp, end = 4.dp)
                     .widthIn(max = 440.dp)
                     .zIndex(30f)

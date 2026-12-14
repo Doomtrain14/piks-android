@@ -165,6 +165,7 @@ import com.piks.android.media.PiksEncryptedDataSource
 import com.piks.android.media.PiksImageRequest
 import com.piks.android.media.PiksMediaCache
 import com.piks.android.ui.components.FormatUtils
+import com.piks.android.ui.components.piksTopBarPadding
 import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksTagEditorSection
@@ -420,7 +421,7 @@ fun LightboxScreen(
                             ),
                         ),
                     )
-                    .statusBarsPadding()
+                    .piksTopBarPadding()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
