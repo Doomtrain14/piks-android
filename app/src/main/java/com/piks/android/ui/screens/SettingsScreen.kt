@@ -813,17 +813,31 @@ fun SettingsScreen(
                     spacing = gridSpacing,
                     rounded = roundedGridCorners,
                 )
-                CompactInlineSelectorRow(
-                    label = "Columns",
-                    options = listOf(
-                        GridDensity.LARGE,
-                        GridDensity.COMFORTABLE,
-                        GridDensity.COMPACT,
-                        GridDensity.CONDENSED,
-                    ).map { it to effectiveGridColumns(it.columns).toString() },
-                    selected = gridDensity,
-                    onSelect = onSetGridDensity,
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Columns",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.ink,
+                    )
+                    PiksSegmentedBar(
+                        options = listOf(
+                            GridDensity.LARGE,
+                            GridDensity.COMFORTABLE,
+                            GridDensity.COMPACT,
+                            GridDensity.CONDENSED,
+                            GridDensity.DENSE,
+                            GridDensity.ULTRA,
+                            GridDensity.MICRO,
+                        ).map { it to effectiveGridColumns(it.columns).toString() },
+                        selected = gridDensity,
+                        onSelect = onSetGridDensity,
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 CompactInlineSelectorRow(
                     label = "Tile shape",
                     options = listOf(

@@ -39,7 +39,7 @@ fun Modifier.piksTopBarPadding(): Modifier =
 
 /** Widest common phone in portrait; wider windows add grid columns instead of enlarging tiles. */
 private const val PHONE_REFERENCE_WIDTH_DP = 440f
-private const val MAX_GRID_COLUMNS = 12
+private const val MAX_GRID_COLUMNS = 16
 
 @Composable
 fun currentPiksShellLayout(): PiksShellLayout {

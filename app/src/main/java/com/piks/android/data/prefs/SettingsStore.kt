@@ -27,6 +27,9 @@ enum class ThemeMode(val key: String) {
 }
 
 enum class GridDensity(val key: String, val columns: Int) {
+    MICRO("micro", 8),
+    ULTRA("ultra", 7),
+    DENSE("dense", 6),
     CONDENSED("condensed", 5),
     COMPACT("compact", 4),
     COMFORTABLE("comfortable", 3),

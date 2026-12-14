@@ -7,6 +7,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -153,6 +154,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 import java.util.Locale
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AlbumSummary
@@ -178,7 +180,14 @@ import com.piks.android.ui.components.piksBubbleReveal
 import com.piks.android.ui.theme.PiksThemeColors
 
 private sealed class TimelineRowItem {
-    data class DayHeader(val key: String, val label: String, val count: Int, val itemIds: List<String>) : TimelineRowItem()
+    data class MonthBreak(val key: String, val label: String, val count: Int, val isFirst: Boolean) : TimelineRowItem()
+    data class DayHeader(
+        val key: String,
+        val label: String,
+        val count: Int,
+        val itemIds: List<String>,
+        val isFirstInMonth: Boolean,
+    ) : TimelineRowItem()
     data class MediaTile(val item: MediaItem, val flatIndex: Int) : TimelineRowItem()
 }
 
@@ -189,21 +198,17 @@ private fun computeTrashDaysLeft(deletedAt: String?, retentionDays: Int): Int? {
     return (retentionDays - elapsedDays).coerceAtLeast(0)
 }
 
-private data class TimelineMonthAnchor(
-    val ym: YearMonth,
-    val shortLabel: String,
-    val fullLabel: String,
-    val gridIndex: Int,
-)
-
-private val monthShortFmt = DateTimeFormatter.ofPattern("MMM", Locale.getDefault())
-private val monthFullFmt = DateTimeFormatter.ofPattern("MMM yyyy", Locale.getDefault())
+private val monthBreakFmt = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
+private val monthPillFmt = DateTimeFormatter.ofPattern("MMM yyyy", Locale.getDefault())
 private val dateDisplayFmt = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault())
 private val gridDensityZoomOrder = listOf(
     GridDensity.LARGE,       // 2 columns (most zoomed in)
     GridDensity.COMFORTABLE, // 3 columns
     GridDensity.COMPACT,     // 4 columns
-    GridDensity.CONDENSED,   // 5 columns (most zoomed out)
+    GridDensity.CONDENSED,   // 5 columns
+    GridDensity.DENSE,       // 6 columns
+    GridDensity.ULTRA,       // 7 columns
+    GridDensity.MICRO,       // 8 columns (most zoomed out)
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -323,44 +328,68 @@ fun GalleryScreen(
         (if (section == NavSection.TRASH) 1 else 0) +
         (if (showMemoriesCarousel) 1 else 0) +
         (if (showMatchingAlbums) 1 else 0) + 1
-    val (timelineRows, monthAnchors) = remember(items, headerSlotOffset) {
+    val (timelineRows, rowMonthLabels) = remember(items) {
         val out = mutableListOf<TimelineRowItem>()
-        val anchors = mutableListOf<TimelineMonthAnchor>()
-        val seenMonths = HashSet<YearMonth>()
+        val monthLabels = mutableListOf<String>()
         val grouped = items.withIndex().groupBy { (_, item) -> FormatUtils.dayKeyFromIso(item.takenAt) }
+        val monthCounts = HashMap<YearMonth, Int>()
         for ((date, entries) in grouped) {
             val ym = YearMonth.from(date)
-            if (seenMonths.add(ym)) {
-                anchors += TimelineMonthAnchor(
-                    ym = ym,
-                    shortLabel = if (ym.monthValue == 1 || anchors.isEmpty()) "${ym.year}" else ym.format(monthShortFmt),
-                    fullLabel = ym.format(monthFullFmt),
-                    gridIndex = headerSlotOffset + out.size,
+            monthCounts[ym] = (monthCounts[ym] ?: 0) + entries.size
+        }
+        var currentMonth: YearMonth? = null
+        var monthIndex = 0
+        for ((date, entries) in grouped) {
+            val ym = YearMonth.from(date)
+            val pillLabel = ym.format(monthPillFmt)
+            val isNewMonth = ym != currentMonth
+            if (isNewMonth) {
+                currentMonth = ym
+                out += TimelineRowItem.MonthBreak(
+                    key = "month-$ym",
+                    label = ym.format(monthBreakFmt),
+                    count = monthCounts[ym] ?: entries.size,
+                    isFirst = monthIndex == 0,
                 )
+                monthLabels += pillLabel
+                monthIndex += 1
             }
             out += TimelineRowItem.DayHeader(
                 key = "day-$date",
                 label = FormatUtils.formatDayHeader(date),
                 count = entries.size,
                 itemIds = entries.map { it.value.id },
+                isFirstInMonth = isNewMonth,
             )
+            monthLabels += pillLabel
             for ((idx, media) in entries) {
                 out += TimelineRowItem.MediaTile(media, idx)
+                monthLabels += pillLabel
             }
         }
-        out to anchors
+        out to monthLabels
     }
     val rowDayHeaders = remember(timelineRows) {
         var current: TimelineRowItem.DayHeader? = null
         timelineRows.map { row ->
-            if (row is TimelineRowItem.DayHeader) current = row
-            current
+            when (row) {
+                is TimelineRowItem.MonthBreak -> {
+                    current = null
+                    null
+                }
+                is TimelineRowItem.DayHeader -> {
+                    current = row
+                    row
+                }
+                is TimelineRowItem.MediaTile -> current
+            }
         }
     }
 
     val context = LocalContext.current
     val sharedPlaceholder = remember(c.surfaceSubtle) { ColorPainter(c.surfaceSubtle) }
     val targetTilePx = when (gridDensity) {
+        GridDensity.MICRO, GridDensity.ULTRA, GridDensity.DENSE -> 180
         GridDensity.CONDENSED -> 220
         GridDensity.COMPACT -> 320
         GridDensity.COMFORTABLE -> 440
@@ -429,7 +458,7 @@ fun GalleryScreen(
         ) {
             val tileGap = when {
                 gridSpacing == GridSpacing.NONE -> 0.dp
-                gridDensity == GridDensity.CONDENSED && gridSpacing == GridSpacing.WIDE -> 12.dp
+                gridDensity.columns >= 5 && gridSpacing == GridSpacing.WIDE -> 12.dp
                 else -> gridSpacing.dpValue.dp
             }
             LazyVerticalGrid(
@@ -1006,9 +1035,9 @@ fun GalleryScreen(
                                     )
                                 }
 
-                                // Single-tap Grid Density cycle button (5-col Condensed -> 4-col Compact -> 3-col Comfortable -> 2-col Large)
+                                // Single-tap Grid Density cycle button (strictly 2, 3, 4, 5 columns)
                                 val densityIcon = when (gridDensity) {
-                                    GridDensity.CONDENSED -> Icons.Outlined.Apps
+                                    GridDensity.MICRO, GridDensity.ULTRA, GridDensity.DENSE, GridDensity.CONDENSED -> Icons.Outlined.Apps
                                     GridDensity.COMPACT -> Icons.Outlined.ViewComfy
                                     GridDensity.COMFORTABLE -> Icons.Outlined.GridView
                                     GridDensity.LARGE -> Icons.Outlined.Window
@@ -1024,6 +1053,7 @@ fun GalleryScreen(
                                                 GridDensity.COMPACT -> GridDensity.COMFORTABLE
                                                 GridDensity.COMFORTABLE -> GridDensity.LARGE
                                                 GridDensity.LARGE -> GridDensity.CONDENSED
+                                                GridDensity.DENSE, GridDensity.ULTRA, GridDensity.MICRO -> GridDensity.LARGE
                                             }
                                             onDensityChange(next)
                                         },
@@ -1106,18 +1136,21 @@ fun GalleryScreen(
                     items = timelineRows,
                     key = { row ->
                         when (row) {
+                            is TimelineRowItem.MonthBreak -> row.key
                             is TimelineRowItem.DayHeader -> row.key
                             is TimelineRowItem.MediaTile -> row.item.id
                         }
                     },
                     contentType = { row ->
                         when (row) {
+                            is TimelineRowItem.MonthBreak -> "month_break"
                             is TimelineRowItem.DayHeader -> "day_header"
                             is TimelineRowItem.MediaTile -> "media_tile"
                         }
                     },
                     span = { row ->
                         when (row) {
+                            is TimelineRowItem.MonthBreak -> GridItemSpan(maxLineSpan)
                             is TimelineRowItem.DayHeader -> GridItemSpan(maxLineSpan)
                             is TimelineRowItem.MediaTile -> GridItemSpan(1)
                         }
@@ -1132,12 +1165,52 @@ fun GalleryScreen(
                         fadeOutSpec = tween(200),
                     )
                     when (row) {
+                        is TimelineRowItem.MonthBreak -> {
+                            Row(
+                                modifier = itemAnimModifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        top = if (row.isFirst) 12.dp else 34.dp,
+                                        bottom = 4.dp,
+                                        start = 8.dp,
+                                        end = 8.dp,
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = row.label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = c.ink,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                HorizontalDivider(
+                                    modifier = Modifier.weight(1f),
+                                    color = c.border,
+                                    thickness = 1.dp,
+                                )
+                                Text(
+                                    text = "${row.count} ${if (row.count == 1) "item" else "items"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.subtle,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+
                         is TimelineRowItem.DayHeader -> {
                             val allDaySelected = row.itemIds.isNotEmpty() && row.itemIds.all { it in selectedIds }
                             Row(
                                 modifier = itemAnimModifier
                                     .fillMaxWidth()
-                                    .padding(top = 18.dp, bottom = 6.dp, start = 8.dp, end = 8.dp),
+                                    .padding(
+                                        top = if (row.isFirstInMonth) 8.dp else 26.dp,
+                                        bottom = 10.dp,
+                                        start = 8.dp,
+                                        end = 8.dp,
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -1288,12 +1361,15 @@ fun GalleryScreen(
             modifier = Modifier.align(Alignment.TopStart),
         )
 
-        // Isolated scrubber composable so gridState scroll/index reads NEVER recompose GalleryScreen
-        TimelineScrubberOverlay(
+        // Simple smooth right-edge scroller (isolated so scroll reads never recompose GalleryScreen)
+        SimpleTimelineScroller(
             gridState = gridState,
-            monthAnchors = monthAnchors,
+            headerSlotOffset = headerSlotOffset,
+            rowMonthLabels = rowMonthLabels,
             enabled = selectedIds.isEmpty(),
-            modifier = Modifier.align(Alignment.CenterEnd),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight(),
         )
 
         // Floating multi-select bulk action bar (spacious 2-row dock with prominent Delete button)
@@ -2039,11 +2115,13 @@ private fun StickyDateHeaderOverlay(
             } else {
                 val rowIdx = (firstIdx - headerSlotOffset).coerceIn(0, rowDayHeaders.lastIndex)
                 val activeHeader = rowDayHeaders[rowIdx] ?: return@derivedStateOf null
-                // Smoothly push outgoing sticky date header upward when the next DayHeader approaches
+                // Smoothly push outgoing sticky date header upward when the next MonthBreak or DayHeader approaches
                 var pushY = 0f
                 for (info in gridState.layoutInfo.visibleItemsInfo) {
                     val rIdx = info.index - headerSlotOffset
-                    if (rIdx > rowIdx && rIdx in timelineRows.indices && timelineRows[rIdx] is TimelineRowItem.DayHeader) {
+                    if (rIdx > rowIdx && rIdx in timelineRows.indices &&
+                        (timelineRows[rIdx] is TimelineRowItem.DayHeader || timelineRows[rIdx] is TimelineRowItem.MonthBreak)
+                    ) {
                         val topY = info.offset.y.toFloat()
                         if (topY in 0f..stickyHeightPx) {
                             pushY = topY - stickyHeightPx
@@ -2134,127 +2212,191 @@ private fun StickyDateHeaderOverlay(
     }
 }
 
+/**
+ * Minimal right-edge scrollbar thumb that glides smoothly as the user flicks through photos,
+ * and shows a floating Month & Year pill beside the thumb only while actively dragging.
+ */
 @Composable
-private fun TimelineScrubberOverlay(
+private fun SimpleTimelineScroller(
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
-    monthAnchors: List<TimelineMonthAnchor>,
+    headerSlotOffset: Int,
+    rowMonthLabels: List<String>,
     enabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    if (monthAnchors.size < 2 || !enabled) return
+    if (rowMonthLabels.size < 6 || !enabled) return
     val c = PiksThemeColors.current
     val view = LocalView.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    var scrubbingLabel by remember { mutableStateOf<String?>(null) }
-    var lastScrubMonthIdx by remember { mutableStateOf(-1) }
-    var scrubberHeightPx by remember { mutableFloatStateOf(1f) }
-    val showScrubber by remember {
-        derivedStateOf { gridState.isScrollInProgress || scrubbingLabel != null }
+
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var dragMonthLabel by remember { mutableStateOf<String?>(null) }
+    var lastHapticMonth by remember { mutableStateOf<String?>(null) }
+    var trackHeightPx by remember { mutableFloatStateOf(1f) }
+    var recentlyScrolled by remember { mutableStateOf(false) }
+
+    val thumbHeightDp = 52.dp
+    val thumbHeightPx = remember(density) { with(density) { thumbHeightDp.toPx() } }
+
+    LaunchedEffect(gridState.isScrollInProgress, isDragging) {
+        if (gridState.isScrollInProgress || isDragging) {
+            recentlyScrolled = true
+        } else if (recentlyScrolled) {
+            kotlinx.coroutines.delay(1_200L)
+            recentlyScrolled = false
+        }
     }
-    val activeMonthIndex by remember(monthAnchors) {
+
+    val scrollInfo by remember(gridState) {
         derivedStateOf {
-            val firstVisible = gridState.firstVisibleItemIndex
-            monthAnchors.indexOfLast { it.gridIndex <= firstVisible }.coerceAtLeast(0)
+            val info = gridState.layoutInfo
+            val total = info.totalItemsCount
+            val visible = info.visibleItemsInfo
+            if (total <= 1 || visible.isEmpty()) {
+                Pair(false, 0f)
+            } else {
+                val canScroll = gridState.canScrollForward || gridState.canScrollBackward
+                val first = visible.first()
+                val last = visible.last()
+                val visibleSpan = (last.index - first.index + 1).coerceAtLeast(1)
+                val maxFirst = (total - visibleSpan).coerceAtLeast(1)
+                val itemH = first.size.height.coerceAtLeast(1).toFloat()
+                val partial = (-first.offset.y / itemH).coerceIn(0f, 1f)
+                val frac = ((first.index + partial) / maxFirst.toFloat()).coerceIn(0f, 1f)
+                Pair(canScroll, frac)
+            }
         }
     }
 
-    Box(modifier = modifier, contentAlignment = Alignment.CenterEnd) {
-        AnimatedVisibility(
-            visible = showScrubber,
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(180)),
-            modifier = Modifier.padding(end = 3.dp, top = 76.dp, bottom = 36.dp),
-        ) {
-            val visibleAnchors = remember(monthAnchors) {
-                if (monthAnchors.size <= 14) {
-                    monthAnchors
-                } else {
-                    val step = (monthAnchors.size.toFloat() / 14f)
-                    List(14) { i -> monthAnchors[(i * step).toInt().coerceAtMost(monthAnchors.lastIndex)] }
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight(0.62f)
-                    .onSizeChanged { scrubberHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-                    .pointerInput(monthAnchors) {
-                        detectVerticalDragGestures(
-                            onDragStart = { offset ->
-                                val idx = ((offset.y / scrubberHeightPx) * monthAnchors.size)
-                                    .toInt()
-                                    .coerceIn(0, monthAnchors.lastIndex)
-                                lastScrubMonthIdx = idx
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                val target = monthAnchors[idx]
-                                scrubbingLabel = target.fullLabel
-                                scope.launch { gridState.scrollToItem(target.gridIndex) }
-                            },
-                            onVerticalDrag = { change, _ ->
-                                val idx = ((change.position.y / scrubberHeightPx) * monthAnchors.size)
-                                    .toInt()
-                                    .coerceIn(0, monthAnchors.lastIndex)
-                                if (idx != lastScrubMonthIdx) {
-                                    lastScrubMonthIdx = idx
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                }
-                                val target = monthAnchors[idx]
-                                scrubbingLabel = target.fullLabel
-                                scope.launch { gridState.scrollToItem(target.gridIndex) }
-                            },
-                            onDragEnd = {
-                                scrubbingLabel = null
-                                lastScrubMonthIdx = -1
-                            },
-                            onDragCancel = {
-                                scrubbingLabel = null
-                                lastScrubMonthIdx = -1
-                            },
-                        )
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(c.surface.copy(alpha = 0.88f))
-                        .border(1.dp, c.border, RoundedCornerShape(999.dp))
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    visibleAnchors.forEach { anchor ->
-                        val isCurrent = activeMonthIndex in monthAnchors.indices &&
-                            monthAnchors[activeMonthIndex].ym == anchor.ym
-                        Text(
-                            text = anchor.shortLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            color = if (isCurrent) c.accent else c.subtle,
-                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable {
-                                    scope.launch { gridState.animateScrollToItem(anchor.gridIndex) }
-                                }
-                                .padding(horizontal = 3.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-            }
-        }
+    val (canScroll, passiveFraction) = scrollInfo
+    if (!canScroll && !isDragging) return
 
-        scrubbingLabel?.let { label ->
+    val activeFraction = if (isDragging) dragFraction else passiveFraction
+    val visible = recentlyScrolled || isDragging
+    val alpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(durationMillis = if (visible) 130 else 260),
+        label = "scrollerAlpha",
+    )
+    val thumbWidth by animateDpAsState(
+        targetValue = if (isDragging) 12.dp else 5.dp,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+        label = "scrollerWidth",
+    )
+
+    fun scrubAt(yPx: Float) {
+        val usable = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+        val frac = ((yPx - thumbHeightPx / 2f) / usable).coerceIn(0f, 1f)
+        dragFraction = frac
+        val total = gridState.layoutInfo.totalItemsCount
+        val targetGridIdx = (frac * (total - 1).coerceAtLeast(0)).roundToInt()
+            .coerceIn(0, (total - 1).coerceAtLeast(0))
+        val rowIdx = (targetGridIdx - headerSlotOffset).coerceIn(0, rowMonthLabels.lastIndex)
+        val label = rowMonthLabels[rowIdx]
+        dragMonthLabel = label
+        if (lastHapticMonth != null && lastHapticMonth != label) {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+        lastHapticMonth = label
+        scope.launch { gridState.scrollToItem(targetGridIdx) }
+    }
+
+    val thumbOffsetY = (activeFraction * (trackHeightPx - thumbHeightPx).coerceAtLeast(0f))
+
+    Box(
+        modifier = modifier
+            .padding(top = 56.dp, bottom = 24.dp, end = 3.dp),
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        // Floating Month & Year pill beside the thumb — shown ONLY while dragging
+        AnimatedVisibility(
+            visible = isDragging && dragMonthLabel != null,
+            enter = fadeIn(tween(110)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 26.dp)
+                .graphicsLayer {
+                    translationY = thumbOffsetY + (thumbHeightPx - 32.dp.toPx()) / 2f
+                },
+        ) {
             Box(
                 modifier = Modifier
-                    .padding(end = 52.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(999.dp))
                     .background(c.accent)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 13.dp, vertical = 6.dp),
             ) {
                 Text(
-                    text = label,
+                    text = dragMonthLabel.orEmpty(),
                     style = MaterialTheme.typography.labelLarge,
                     color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
                 )
+            }
+        }
+
+        // Right-edge touch track + minimal thumb handle
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(34.dp)
+                .onSizeChanged { trackHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                .pointerInput(rowMonthLabels, headerSlotOffset) {
+                    detectVerticalDragGestures(
+                        onDragStart = { offset ->
+                            isDragging = true
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            scrubAt(offset.y)
+                        },
+                        onVerticalDrag = { change, _ ->
+                            change.consume()
+                            scrubAt(change.position.y)
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            dragMonthLabel = null
+                            lastHapticMonth = null
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            dragMonthLabel = null
+                            lastHapticMonth = null
+                        },
+                    )
+                },
+            contentAlignment = Alignment.TopEnd,
+        ) {
+            Box(
+                modifier = Modifier
+                    .graphicsLayer {
+                        translationY = thumbOffsetY
+                        this.alpha = alpha
+                    }
+                    .width(thumbWidth)
+                    .height(thumbHeightDp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (isDragging) c.accent else c.subtle.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isDragging) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        repeat(3) {
+                            Box(
+                                modifier = Modifier
+                                    .width(6.dp)
+                                    .height(1.5.dp)
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(Color.White.copy(alpha = 0.85f)),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
