@@ -36,7 +36,7 @@ enum class GridDensity(val key: String, val columns: Int) {
     LARGE("large", 2);
 
     companion object {
-        fun fromKey(key: String?): GridDensity = entries.firstOrNull { it.key == key } ?: COMFORTABLE
+        fun fromKey(key: String?): GridDensity = entries.firstOrNull { it.key == key } ?: CONDENSED
     }
 }
 
@@ -161,7 +161,7 @@ class SettingsStore(private val context: Context) {
     }
 
     val albumGridColumnsFlow: Flow<Int> = context.piksDataStore.data.map { prefs ->
-        (prefs[KEY_ALBUM_GRID_COLUMNS] ?: 2).coerceIn(1, 4)
+        (prefs[KEY_ALBUM_GRID_COLUMNS] ?: 3).coerceIn(1, 4)
     }
 
     val roundedGridCornersFlow: Flow<Boolean> = context.piksDataStore.data.map { prefs ->

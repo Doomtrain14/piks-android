@@ -268,10 +268,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.Eagerly, AlbumSortMode.RECENT)
 
     val gridDensity = container.settingsStore.gridDensityFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, GridDensity.COMFORTABLE)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, GridDensity.CONDENSED)
 
     val albumGridColumns = container.settingsStore.albumGridColumnsFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, 2)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 3)
 
     val roundedGridCorners = container.settingsStore.roundedGridCornersFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)

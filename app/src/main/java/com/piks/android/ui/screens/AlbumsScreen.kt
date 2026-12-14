@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -41,6 +42,8 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material.icons.outlined.Window
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -103,7 +106,7 @@ fun AlbumsScreen(
     onRefresh: () -> Unit = {},
     sortMode: AlbumSortMode = AlbumSortMode.RECENT,
     onSortModeChange: (AlbumSortMode) -> Unit = {},
-    albumGridColumns: Int = 2,
+    albumGridColumns: Int = 3,
     onAlbumGridColumnsChange: (Int) -> Unit = {},
     vaultStatus: VaultStatus,
     shareKeyVersion: Long = 0L,
@@ -123,7 +126,6 @@ fun AlbumsScreen(
     var deletingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     var leavingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
-    var colMenuExpanded by remember { mutableStateOf(false) }
     val vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED
 
     val sortedAlbums = remember(albums, sortMode) {
@@ -247,57 +249,43 @@ fun AlbumsScreen(
                         }
                     }
                     if (albums.size + sharedAlbums.size > 0) {
-                        Box {
-                            Row(
-                                modifier = Modifier
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(c.surfaceSubtle)
-                                    .border(1.dp, c.border, RoundedCornerShape(8.dp))
-                                    .clickable { colMenuExpanded = true }
-                                    .padding(horizontal = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.GridView,
-                                    contentDescription = "Album grid columns",
-                                    tint = c.muted,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = "$effectiveAlbumCols",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = c.ink,
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = colMenuExpanded,
-                                onDismissRequest = { colMenuExpanded = false },
-                            ) {
-                                listOf(1, 2, 3, 4).forEach { baseCols ->
-                                    val shownCols = effectiveGridColumns(baseCols)
-                                    val isSelected = baseCols == albumGridColumns.coerceIn(1, 4)
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "$shownCols ${if (shownCols == 1) "column" else "columns"}",
-                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (isSelected) c.accent else c.ink,
-                                            )
-                                        },
-                                        trailingIcon = if (isSelected) {
-                                            { Icon(Icons.Outlined.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp)) }
-                                        } else {
-                                            null
-                                        },
-                                        onClick = {
-                                            colMenuExpanded = false
-                                            onAlbumGridColumnsChange(baseCols)
-                                        },
-                                    )
+                        val currentBase = albumGridColumns.coerceIn(1, 4)
+                        val colIcon = when (currentBase) {
+                            4 -> Icons.Outlined.Apps
+                            3 -> Icons.Outlined.GridView
+                            2 -> Icons.Outlined.Window
+                            else -> Icons.Outlined.ViewAgenda
+                        }
+                        Row(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.surfaceSubtle)
+                                .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    val next = when (currentBase) {
+                                        4 -> 3
+                                        3 -> 2
+                                        2 -> 1
+                                        else -> 4
+                                    }
+                                    onAlbumGridColumnsChange(next)
                                 }
-                            }
+                                .padding(horizontal = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = colIcon,
+                                contentDescription = "Cycle album grid columns ($effectiveAlbumCols)",
+                                tint = c.muted,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "$effectiveAlbumCols",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.ink,
+                            )
                         }
                     }
                     Row(
