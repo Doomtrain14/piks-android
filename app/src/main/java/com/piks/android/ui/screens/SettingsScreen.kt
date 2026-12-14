@@ -155,6 +155,7 @@ fun SettingsScreen(
     mapTheme: ThemeMode = ThemeMode.SYSTEM,
     accentColorHex: String,
     gridDensity: GridDensity = GridDensity.COMFORTABLE,
+    albumGridColumns: Int = 2,
     roundedGridCorners: Boolean,
     gridAspect: GridAspect,
     gridSpacing: GridSpacing,
@@ -176,6 +177,7 @@ fun SettingsScreen(
     onSetAccentColorHex: (String) -> Unit,
     onResetAccentColor: () -> Unit,
     onSetGridDensity: (GridDensity) -> Unit = {},
+    onSetAlbumGridColumns: (Int) -> Unit = {},
     onSetRoundedGridCorners: (Boolean) -> Unit,
     onSetGridAspect: (GridAspect) -> Unit,
     onSetGridSpacing: (GridSpacing) -> Unit,
@@ -834,6 +836,23 @@ fun SettingsScreen(
                         ).map { it to effectiveGridColumns(it.columns).toString() },
                         selected = gridDensity,
                         onSelect = onSetGridDensity,
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Album columns",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.ink,
+                    )
+                    PiksSegmentedBar(
+                        options = listOf(1, 2, 3, 4).map { it to effectiveGridColumns(it).toString() },
+                        selected = albumGridColumns.coerceIn(1, 4),
+                        onSelect = onSetAlbumGridColumns,
                         equalWidth = true,
                         modifier = Modifier.fillMaxWidth(),
                     )

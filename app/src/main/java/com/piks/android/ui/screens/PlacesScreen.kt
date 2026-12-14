@@ -92,6 +92,7 @@ import com.piks.android.media.PiksImageRequest
 import com.piks.android.media.PlaceCluster
 import com.piks.android.media.PlaceClusterer
 import com.piks.android.media.PlaceNameResolver
+import com.piks.android.media.ResolvedPlaceInfo
 import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.PiksIconPlaces
 import com.piks.android.ui.components.PiksPrimaryButton
@@ -681,17 +682,21 @@ fun PlacesScreen(
         val placeDetail = remember(cluster) {
             if (PlaceClusterer.isColocated(cluster)) "poi" else "area"
         }
-        var resolvedPlaceLabel by remember(cluster.id) {
+        val (anchorLat, anchorLng) = remember(cluster) {
+            PlaceClusterer.representativeCoordinate(cluster)
+        }
+        var resolvedPlaceInfo by remember(cluster.id) {
+            val cached = placeNameResolver.getCachedDetails(anchorLat, anchorLng, placeDetail)
+            val fallback = cluster.items.firstNotNullOfOrNull { it.item.placeName }
             mutableStateOf(
-                placeNameResolver.getCached(cluster.latitude, cluster.longitude, placeDetail)
-                    ?: cluster.items.firstNotNullOfOrNull { it.item.placeName },
+                cached ?: fallback?.let { ResolvedPlaceInfo(label = it, establishment = null, addressLine = it) },
             )
         }
         LaunchedEffect(cluster.id, placeDetail) {
-            if (placeNameResolver.getCached(cluster.latitude, cluster.longitude, placeDetail) == null) {
-                val fresh = placeNameResolver.resolve(cluster.latitude, cluster.longitude, placeDetail)
-                if (!fresh.isNullOrBlank()) {
-                    resolvedPlaceLabel = fresh
+            if (placeNameResolver.getCachedDetails(anchorLat, anchorLng, placeDetail) == null) {
+                val fresh = placeNameResolver.resolveDetails(anchorLat, anchorLng, placeDetail)
+                if (fresh != null) {
+                    resolvedPlaceInfo = fresh
                 }
             }
         }
@@ -710,24 +715,38 @@ fun PlacesScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        val titleText = resolvedPlaceInfo?.establishment
+                            ?: resolvedPlaceInfo?.addressLine
+                            ?: resolvedPlaceInfo?.label
+                            ?: "${cluster.count} ${if (cluster.count == 1) "Memory" else "Memories"} Here"
                         Text(
-                            text = resolvedPlaceLabel
-                                ?: "${cluster.count} ${if (cluster.count == 1) "Memory" else "Memories"} Here",
+                            text = titleText,
                             style = MaterialTheme.typography.titleLarge,
                             color = c.ink,
                         )
+                        val genericLocation = if (resolvedPlaceInfo?.establishment != null) {
+                            resolvedPlaceInfo?.addressLine
+                        } else {
+                            null
+                        }
+                        if (!genericLocation.isNullOrBlank()) {
+                            Text(
+                                text = genericLocation,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.muted,
+                            )
+                        }
                         Text(
-                            text = if (resolvedPlaceLabel != null) {
-                                "${cluster.count} ${if (cluster.count == 1) "item" else "items"} · " +
-                                    String.format(Locale.US, "%.3f°, %.3f°", cluster.latitude, cluster.longitude)
-                            } else {
-                                String.format(Locale.US, "%.4f°, %.4f°", cluster.latitude, cluster.longitude)
-                            },
+                            text = "${cluster.count} ${if (cluster.count == 1) "item" else "items"} · " +
+                                String.format(Locale.US, "%.4f°, %.4f°", cluster.latitude, cluster.longitude),
                             style = MaterialTheme.typography.bodySmall,
-                            color = c.muted,
+                            color = c.subtle,
                         )
                     }
                     val currentZ = mapLibreMap?.cameraPosition?.zoom ?: mapZoom

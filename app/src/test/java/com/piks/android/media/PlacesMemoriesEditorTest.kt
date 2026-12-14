@@ -66,11 +66,19 @@ class PlacesMemoriesEditorTest {
         val fitAllTarget = PlaceClusterer.computeCameraTarget(listOf(spotA, spotB, farAway), initial = false)!!
         assertTrue(fitAllTarget.zoom < PlaceClusterer.INITIAL_MIN_ZOOM)
 
-        // Colocation distinguishes POI-safe tight clusters from wide multi-area clusters
-        val tightCluster = PlaceCluster("tight", 14.553, 121.0217, listOf(spotA, spotB))
+        // Colocation distinguishes neighborhood/complex POI-safe clusters (~1.6 km) from wide multi-city clusters
+        val nearbySpot = GeotaggedMedia(stubItem("n"), 14.5580, 121.0260) // ~750 m away
+        val tightCluster = PlaceCluster("tight", 14.554, 121.023, listOf(spotA, spotB, nearbySpot))
         val wideCluster = PlaceCluster("wide", 14.85, 120.80, listOf(spotA, regional))
         assertTrue(PlaceClusterer.isColocated(tightCluster))
         assertFalse(PlaceClusterer.isColocated(wideCluster))
+
+        // Representative coordinate picks the densest spot (spotA/spotB) instead of the outlier or empty midpoint
+        val (repLat, repLng) = PlaceClusterer.representativeCoordinate(
+            PlaceCluster("rep", 14.554, 121.023, listOf(nearbySpot, spotA, spotB)),
+        )
+        assertEquals(spotA.latitude, repLat, 0.001)
+        assertEquals(spotA.longitude, repLng, 0.001)
     }
 
     @Test

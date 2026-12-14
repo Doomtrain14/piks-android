@@ -126,6 +126,7 @@ class PiksApiClient(
         themePreference: String? = null,
         accentColor: String? = null,
         gridDensity: String? = null,
+        albumGridColumns: Int? = null,
         gridAspect: String? = null,
         gridSpacing: String? = null,
         roundedGridCorners: Boolean? = null,
@@ -139,6 +140,7 @@ class PiksApiClient(
             themePreference?.let { put("themePreference", it) }
             accentColor?.let { put("accentColor", it) }
             gridDensity?.let { put("gridDensity", it) }
+            albumGridColumns?.let { put("albumGridColumns", it) }
             gridAspect?.let { put("gridAspect", it) }
             gridSpacing?.let { put("gridSpacing", it) }
             roundedGridCorners?.let { put("roundedGridCorners", it) }

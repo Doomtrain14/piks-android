@@ -50,8 +50,8 @@ object PlaceClusterer {
     }
 
     /**
-     * Returns true when all items in the cluster share roughly the same spot (~200m),
-     * making establishment/POI reverse geocoding accurate rather than an arbitrary midpoint.
+     * Returns true when cluster items fall within a single neighborhood/complex (~1.6 km),
+     * so nearby establishment prediction works at normal map zoom without zooming way in.
      */
     fun isColocated(cluster: PlaceCluster): Boolean {
         if (cluster.items.size <= 1) return true
@@ -65,7 +65,32 @@ object PlaceClusterer {
             if (p.longitude < minLng) minLng = p.longitude
             if (p.longitude > maxLng) maxLng = p.longitude
         }
-        return (maxLat - minLat) <= 0.0018 && (maxLng - minLng) <= 0.0018
+        return (maxLat - minLat) <= 0.015 && (maxLng - minLng) <= 0.015
+    }
+
+    /**
+     * Picks the densest photo spot inside a cluster (instead of an empty geographic midpoint)
+     * so establishment reverse-geocoding hits the actual venue where the photos were taken.
+     */
+    fun representativeCoordinate(cluster: PlaceCluster): Pair<Double, Double> {
+        if (cluster.items.size <= 1) return cluster.latitude to cluster.longitude
+        var best = cluster.items.first()
+        var bestCount = -1
+        for (candidate in cluster.items) {
+            var nearby = 0
+            for (other in cluster.items) {
+                if (abs(other.latitude - candidate.latitude) <= 0.0015 &&
+                    abs(other.longitude - candidate.longitude) <= 0.0015
+                ) {
+                    nearby += 1
+                }
+            }
+            if (nearby > bestCount) {
+                bestCount = nearby
+                best = candidate
+            }
+        }
+        return best.latitude to best.longitude
     }
 
     private fun mercatorLatRad(lat: Double): Double {

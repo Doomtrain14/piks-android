@@ -16,6 +16,7 @@ data class UserProfile(
     val themePreference: String = "system",
     val accentColor: String = "#448AFF",
     val gridDensity: String = "comfortable",
+    val albumGridColumns: Int = 2,
     val gridAspect: String = "square",
     val gridSpacing: String = "normal",
     val roundedGridCorners: Boolean = true,
@@ -361,6 +362,7 @@ data class PlacesResponse(
 data class PlaceNameResponse(
     val label: String? = null,
     val establishment: String? = null,
+    val addressLine: String? = null,
     val city: String? = null,
     val region: String? = null,
     val country: String? = null,

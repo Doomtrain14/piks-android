@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.People
@@ -89,6 +90,7 @@ import com.piks.android.ui.components.PiksControlHeight
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksTextField
 import com.piks.android.ui.components.PiksAdaptiveGridCells
+import com.piks.android.ui.components.effectiveGridColumns
 import com.piks.android.ui.components.piksBubbleReveal
 import com.piks.android.ui.theme.PiksThemeColors
 
@@ -101,6 +103,8 @@ fun AlbumsScreen(
     onRefresh: () -> Unit = {},
     sortMode: AlbumSortMode = AlbumSortMode.RECENT,
     onSortModeChange: (AlbumSortMode) -> Unit = {},
+    albumGridColumns: Int = 2,
+    onAlbumGridColumnsChange: (Int) -> Unit = {},
     vaultStatus: VaultStatus,
     shareKeyVersion: Long = 0L,
     imageLoader: ImageLoader,
@@ -119,6 +123,7 @@ fun AlbumsScreen(
     var deletingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     var leavingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
+    var colMenuExpanded by remember { mutableStateOf(false) }
     val vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED
 
     val sortedAlbums = remember(albums, sortMode) {
@@ -142,7 +147,9 @@ fun AlbumsScreen(
     }
 
     val albumGridState = rememberLazyGridState()
-    val albumRevealKey = remember(sortMode) { "albums_${sortMode.name}" }
+    val effectiveAlbumCols = effectiveGridColumns(albumGridColumns.coerceIn(1, 4))
+    val gridGap = if (albumGridColumns >= 3) 8.dp else 12.dp
+    val albumRevealKey = remember(sortMode, albumGridColumns) { "albums_${sortMode.name}_$albumGridColumns" }
 
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -151,10 +158,10 @@ fun AlbumsScreen(
     ) {
         LazyVerticalGrid(
             state = albumGridState,
-            columns = PiksAdaptiveGridCells(baseColumns = 2),
+            columns = PiksAdaptiveGridCells(baseColumns = albumGridColumns.coerceIn(1, 4)),
             contentPadding = PaddingValues(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(gridGap),
+            verticalArrangement = Arrangement.spacedBy(gridGap),
             modifier = Modifier.fillMaxSize(),
         ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -233,6 +240,60 @@ fun AlbumsScreen(
                                         onClick = {
                                             sortMenuExpanded = false
                                             onSortModeChange(mode)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (albums.size + sharedAlbums.size > 0) {
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.surfaceSubtle)
+                                    .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                                    .clickable { colMenuExpanded = true }
+                                    .padding(horizontal = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.GridView,
+                                    contentDescription = "Album grid columns",
+                                    tint = c.muted,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "$effectiveAlbumCols",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.ink,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = colMenuExpanded,
+                                onDismissRequest = { colMenuExpanded = false },
+                            ) {
+                                listOf(1, 2, 3, 4).forEach { baseCols ->
+                                    val shownCols = effectiveGridColumns(baseCols)
+                                    val isSelected = baseCols == albumGridColumns.coerceIn(1, 4)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "$shownCols ${if (shownCols == 1) "column" else "columns"}",
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (isSelected) c.accent else c.ink,
+                                            )
+                                        },
+                                        trailingIcon = if (isSelected) {
+                                            { Icon(Icons.Outlined.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp)) }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = {
+                                            colMenuExpanded = false
+                                            onAlbumGridColumnsChange(baseCols)
                                         },
                                     )
                                 }

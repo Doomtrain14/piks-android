@@ -219,6 +219,7 @@ private fun PiksRootApp(
     val albumSortMode by viewModel.albumSortMode.collectAsState()
     val accentColorHex by viewModel.accentColorHex.collectAsState()
     val gridDensity by viewModel.gridDensity.collectAsState()
+    val albumGridColumns by viewModel.albumGridColumns.collectAsState()
     val roundedGridCorners by viewModel.roundedGridCorners.collectAsState()
     val instantMessagesEnabled by viewModel.instantMessagesEnabled.collectAsState()
     val gridAspect by viewModel.gridAspect.collectAsState()
@@ -794,6 +795,8 @@ private fun PiksRootApp(
                             onRefresh = viewModel::refreshAlbums,
                             sortMode = albumSortMode,
                             onSortModeChange = viewModel::setAlbumSortMode,
+                            albumGridColumns = albumGridColumns,
+                            onAlbumGridColumnsChange = viewModel::setAlbumGridColumns,
                             vaultStatus = vaultStatus,
                             shareKeyVersion = shareKeyVersion,
                             imageLoader = viewModel.container.imageLoader,
@@ -848,6 +851,7 @@ private fun PiksRootApp(
                             mapTheme = mapTheme,
                             accentColorHex = accentColorHex,
                             gridDensity = gridDensity,
+                            albumGridColumns = albumGridColumns,
                             roundedGridCorners = roundedGridCorners,
                             gridAspect = gridAspect,
                             gridSpacing = gridSpacing,
@@ -869,6 +873,7 @@ private fun PiksRootApp(
                             onSetAccentColorHex = viewModel::setAccentColorHex,
                             onResetAccentColor = viewModel::resetAccentColor,
                             onSetGridDensity = viewModel::setGridDensity,
+                            onSetAlbumGridColumns = viewModel::setAlbumGridColumns,
                             onSetRoundedGridCorners = viewModel::setRoundedGridCorners,
                             onSetGridAspect = viewModel::setGridAspect,
                             onSetGridSpacing = viewModel::setGridSpacing,

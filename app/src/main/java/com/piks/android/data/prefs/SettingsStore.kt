@@ -160,6 +160,10 @@ class SettingsStore(private val context: Context) {
         GridDensity.fromKey(prefs[KEY_GRID_DENSITY])
     }
 
+    val albumGridColumnsFlow: Flow<Int> = context.piksDataStore.data.map { prefs ->
+        (prefs[KEY_ALBUM_GRID_COLUMNS] ?: 2).coerceIn(1, 4)
+    }
+
     val roundedGridCornersFlow: Flow<Boolean> = context.piksDataStore.data.map { prefs ->
         prefs[KEY_ROUNDED_GRID_CORNERS] ?: true
     }
@@ -284,6 +288,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setGridDensity(density: GridDensity) {
         context.piksDataStore.edit { it[KEY_GRID_DENSITY] = density.key }
+    }
+
+    suspend fun setAlbumGridColumns(columns: Int) {
+        context.piksDataStore.edit { it[KEY_ALBUM_GRID_COLUMNS] = columns.coerceIn(1, 4) }
     }
 
     suspend fun setRoundedGridCorners(rounded: Boolean) {
@@ -429,6 +437,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_MAP_THEME = stringPreferencesKey("map_theme")
         private val KEY_GRID_DENSITY = stringPreferencesKey("grid_density")
+        private val KEY_ALBUM_GRID_COLUMNS = intPreferencesKey("album_grid_columns")
         private val KEY_ROUNDED_GRID_CORNERS = booleanPreferencesKey("rounded_grid_corners")
         private val KEY_INSTANT_MESSAGES = booleanPreferencesKey("instant_message_notifications")
         private val KEY_GRID_ASPECT = stringPreferencesKey("grid_aspect")

@@ -270,6 +270,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     val gridDensity = container.settingsStore.gridDensityFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, GridDensity.COMFORTABLE)
 
+    val albumGridColumns = container.settingsStore.albumGridColumnsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 2)
+
     val roundedGridCorners = container.settingsStore.roundedGridCornersFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
@@ -885,6 +888,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             container.settingsStore.setAccentColorHex(hex)
         }
         container.settingsStore.setGridDensity(GridDensity.fromKey(user.gridDensity))
+        container.settingsStore.setAlbumGridColumns(user.albumGridColumns.coerceIn(1, 4))
         container.settingsStore.setGridAspect(GridAspect.fromKey(user.gridAspect))
         container.settingsStore.setGridSpacing(GridSpacing.fromKey(user.gridSpacing))
         container.settingsStore.setRoundedGridCorners(user.roundedGridCorners)
@@ -1005,6 +1009,20 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             if (_state.value.user != null) {
                 try {
                     val updated = container.api.updateProfile(gridDensity = density.key)
+                    _state.update { it.copy(user = updated) }
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun setAlbumGridColumns(columns: Int) {
+        val clamped = columns.coerceIn(1, 4)
+        viewModelScope.launch {
+            container.settingsStore.setAlbumGridColumns(clamped)
+            if (_state.value.user != null) {
+                try {
+                    val updated = container.api.updateProfile(albumGridColumns = clamped)
                     _state.update { it.copy(user = updated) }
                 } catch (_: Exception) {
                 }
