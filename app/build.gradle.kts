@@ -165,8 +165,8 @@ dependencies {
     // Biometric authentication for App Lock
     implementation("androidx.biometric:biometric:1.1.0")
 
-    // Privacy-first OpenStreetMap tiles & interactive Places map (zero Google Play Services)
-    implementation("org.osmdroid:osmdroid-android:6.1.20")
+    // Vector Places map powered by MapLibre Native + OpenFreeMap (zero API key, zero Google Play Services)
+    implementation("org.maplibre.gl:android-sdk:13.8.0")
 
     // Unit testing
     testImplementation("junit:junit:4.13.2")

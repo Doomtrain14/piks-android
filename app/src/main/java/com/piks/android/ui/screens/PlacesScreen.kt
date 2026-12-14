@@ -1,25 +1,17 @@
 package com.piks.android.ui.screens
 
-import org.osmdroid.views.Projection
-import android.view.animation.OvershootInterpolator
-import android.graphics.Point
-import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.Drawable
 import android.os.Build
 import android.view.MotionEvent
+import android.view.animation.OvershootInterpolator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,13 +32,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.FitScreen
-import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MyLocation
@@ -65,9 +55,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,291 +97,44 @@ import com.piks.android.ui.components.PiksIconPlaces
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.theme.PiksThemeColors
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.osmdroid.config.Configuration
-import org.osmdroid.events.MapListener
-import org.osmdroid.events.ScrollEvent
-import org.osmdroid.events.ZoomEvent
-import org.osmdroid.tileprovider.MapTileProviderBasic
-import org.osmdroid.tileprovider.modules.SqlTileWriter
-import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
-import org.osmdroid.tileprovider.tilesource.TileSourceFactory
-import org.osmdroid.util.BoundingBox
-import org.osmdroid.util.GeoPoint
-import org.osmdroid.util.MapTileIndex
-import org.osmdroid.views.CustomZoomButtonsController
-import org.osmdroid.views.MapView
-import org.osmdroid.views.overlay.Marker
-import org.osmdroid.views.overlay.TilesOverlay
-import java.io.ByteArrayInputStream
-import java.io.File
-import java.io.InputStream
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.Point
 import java.util.Locale
-import java.util.concurrent.TimeUnit
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.floor
-import kotlin.math.ln
-import kotlin.math.tan
 
+private const val PLACES_MIN_ZOOM = 1.5
 private const val PLACES_MAX_ZOOM = 19.0
+private const val OPENFREEMAP_LIGHT_STYLE = "https://tiles.openfreemap.org/styles/liberty"
+private const val OPENFREEMAP_DARK_STYLE = "https://tiles.openfreemap.org/styles/dark"
+private const val PIN_SOURCE_ID = "piks-cluster-pins-source"
+private const val PIN_LAYER_ID = "piks-cluster-pins-layer"
+private const val PROP_CLUSTER_ID = "clusterId"
+private const val PROP_IMAGE_ID = "imageId"
+private const val PROP_SCALE = "scale"
+private const val PROP_OPACITY = "opacity"
 
-/**
- * Map pin that grows out of its location point with a springy pop when it first appears.
- */
-private class PopInMarker(mapView: MapView) : Marker(mapView) {
-    private var popScale = 1f
-    private val pixel = Point()
-
-    fun popIn(mapView: MapView, delayMs: Long) {
-        popScale = 0f
-        setAlpha(0f)
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 460L
-            startDelay = delayMs
-            interpolator = OvershootInterpolator(1.8f)
-            addUpdateListener { anim ->
-                popScale = anim.animatedValue as Float
-                setAlpha((anim.animatedFraction * 2.5f).coerceAtMost(1f))
-                mapView.invalidate()
-            }
-            start()
-        }
-    }
-
-    override fun draw(canvas: Canvas, pj: Projection) {
-        if (popScale >= 0.999f && popScale <= 1.001f) {
-            super.draw(canvas, pj)
-            return
-        }
-        pj.toPixels(position, pixel)
-        canvas.save()
-        canvas.scale(popScale, popScale, pixel.x.toFloat(), pixel.y.toFloat())
-        super.draw(canvas, pj)
-        canvas.restore()
-    }
-}
-
-private fun buildEsriTileSource(
-    name: String,
-    servicePath: String,
-    opaqueBackdropArgb: Int? = null,
-): OnlineTileSourceBase {
-    return object : OnlineTileSourceBase(
-        name,
-        0,
-        16,
-        256,
-        "",
-        arrayOf("https://services.arcgisonline.com/arcgis/rest/services/Canvas/$servicePath/MapServer/tile/"),
-    ) {
-        override fun getTileURLString(pMapTileIndex: Long): String {
-            return baseUrl +
-                MapTileIndex.getZoom(pMapTileIndex) + "/" +
-                MapTileIndex.getY(pMapTileIndex) + "/" +
-                MapTileIndex.getX(pMapTileIndex)
-        }
-
-        private fun normalizeBitmap(raw: Bitmap?): Drawable? {
-            raw ?: return null
-            if (opaqueBackdropArgb == null || !raw.hasAlpha()) {
-                return BitmapDrawable(raw)
-            }
-            // Composite Esri RGBA PNG base tiles (e.g. coastal z=13 with RGBA(0,0,0,0) ocean pixels)
-            // onto a solid backdrop so transparent pixels never render black via BitmapPool reuse.
-            val out = Bitmap.createBitmap(raw.width, raw.height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(out)
-            canvas.drawColor(opaqueBackdropArgb)
-            canvas.drawBitmap(raw, 0f, 0f, null)
-            raw.recycle()
-            return BitmapDrawable(out)
-        }
-
-        override fun getDrawable(aFilePath: String): Drawable? {
-            return try {
-                val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-                normalizeBitmap(BitmapFactory.decodeFile(aFilePath, opts))
-            } catch (_: Throwable) {
-                null
-            }
-        }
-
-        override fun getDrawable(aFileInputStream: InputStream): Drawable? {
-            return try {
-                val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-                normalizeBitmap(BitmapFactory.decodeStream(aFileInputStream, null, opts))
-            } catch (_: Throwable) {
-                null
-            }
-        }
-    }
-}
-
-private val ESRI_LIGHT_GRAY_BASE = buildEsriTileSource(
-    name = "EsriLightGrayBase",
-    servicePath = "World_Light_Gray_Base",
-    opaqueBackdropArgb = android.graphics.Color.rgb(212, 218, 224),
+private data class PinPopTiming(
+    val startMs: Long,
+    val durationMs: Long = 420L,
 )
-private val ESRI_LIGHT_GRAY_REF = buildEsriTileSource(
-    name = "EsriLightGrayRef",
-    servicePath = "World_Light_Gray_Reference",
-    opaqueBackdropArgb = null,
-)
-private val ESRI_DARK_GRAY_BASE = buildEsriTileSource(
-    name = "EsriDarkGrayBase",
-    servicePath = "World_Dark_Gray_Base",
-    opaqueBackdropArgb = android.graphics.Color.rgb(34, 38, 44),
-)
-private val ESRI_DARK_GRAY_REF = buildEsriTileSource(
-    name = "EsriDarkGrayRef",
-    servicePath = "World_Dark_Gray_Reference",
-    opaqueBackdropArgb = null,
-)
-
-private val tilePrefetchClient: OkHttpClient by lazy {
-    OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .build()
-}
-
-private fun latLngToTileXY(latDeg: Double, lngDeg: Double, zoom: Int): Pair<Int, Int> {
-    val n = (1 shl zoom).toDouble()
-    val clampedLat = latDeg.coerceIn(-85.0511, 85.0511)
-    val latRad = clampedLat * PI / 180.0
-    val x = floor((lngDeg + 180.0) / 360.0 * n).toInt().coerceIn(0, (1 shl zoom) - 1)
-    val y = floor((1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n)
-        .toInt()
-        .coerceIn(0, (1 shl zoom) - 1)
-    return x to y
-}
-
-/**
- * Computes a deduplicated, bounded list of `(z, x, y)` tile indices covering the user's
- * geotagged photo regions across overview and detail zoom levels so Places loads instantly.
- */
-private fun computePhotoAreaTileIndices(
-    points: List<GeotaggedMedia>,
-    maxZoom: Int,
-    maxTiles: Int = 110,
-): List<Long> {
-    if (points.isEmpty()) return emptyList()
-    val result = LinkedHashSet<Long>()
-    val zoomSpecs = listOf(
-        4 to 0,
-        7 to 0,
-        10 to 1,
-        12 to 1,
-        14 to 1,
-    ).filter { it.first <= maxZoom }
-
-    for ((z, radius) in zoomSpecs) {
-        val maxCoord = (1 shl z) - 1
-        val seenCenters = HashSet<Long>()
-        for (pt in points) {
-            val (cx, cy) = latLngToTileXY(pt.latitude, pt.longitude, z)
-            val centerKey = (cx.toLong() shl 24) or cy.toLong()
-            if (!seenCenters.add(centerKey)) continue
-            for (dx in -radius..radius) {
-                for (dy in -radius..radius) {
-                    val tx = (cx + dx).coerceIn(0, maxCoord)
-                    val ty = (cy + dy).coerceIn(0, maxCoord)
-                    result.add(MapTileIndex.getTileIndex(z, tx, ty))
-                    if (result.size >= maxTiles) return result.toList()
-                }
-            }
-        }
-    }
-    return result.toList()
-}
-
-private suspend fun prefetchPhotoAreaTiles(
-    points: List<GeotaggedMedia>,
-    sources: List<OnlineTileSourceBase>,
-    maxZoom: Int,
-) = withContext(Dispatchers.IO) {
-    val indices = computePhotoAreaTileIndices(points, maxZoom = maxZoom, maxTiles = 96)
-    if (indices.isEmpty() || sources.isEmpty()) return@withContext
-    val writer = try {
-        SqlTileWriter()
-    } catch (_: Throwable) {
-        return@withContext
-    }
-    val sem = Semaphore(4)
-    val expiry = System.currentTimeMillis() + 30L * 24L * 60L * 60L * 1000L
-    try {
-        coroutineScope {
-            val jobs = sources.flatMap { source ->
-                indices.map { idx ->
-                    async {
-                        if (writer.exists(source, idx)) return@async
-                        sem.withPermit {
-                            if (writer.exists(source, idx)) return@withPermit
-                            val url = source.getTileURLString(idx)
-                            val req = Request.Builder()
-                                .url(url)
-                                .header("User-Agent", "PiksAndroid/1.0 (Self-Hosted Photo Library)")
-                                .get()
-                                .build()
-                            try {
-                                tilePrefetchClient.newCall(req).execute().use { resp ->
-                                    if (resp.isSuccessful) {
-                                        val bytes = resp.body?.bytes()
-                                        if (bytes != null && bytes.isNotEmpty()) {
-                                            writer.saveFile(source, idx, ByteArrayInputStream(bytes), expiry)
-                                        }
-                                    }
-                                }
-                            } catch (_: Throwable) {
-                            }
-                        }
-                    }
-                }
-            }
-            jobs.awaitAll()
-        }
-    } finally {
-        try {
-            writer.onDetach()
-        } catch (_: Throwable) {
-        }
-    }
-}
-
-/**
- * Color matrix that converts standard free OpenStreetMap tiles into a crisp dark charcoal
- * basemap (inverts luminance while preserving natural map hues, zero API key required).
- */
-private fun buildOsmDarkModeColorFilter(): ColorMatrixColorFilter {
-    // Invert RGB + apply 180-degree hue rotation matrix so oceans stay cool navy & roads stay crisp
-    val invert = ColorMatrix(
-        floatArrayOf(
-            -0.90f, 0f, 0f, 0f, 240f,
-            0f, -0.90f, 0f, 0f, 240f,
-            0f, 0f, -0.90f, 0f, 240f,
-            0f, 0f, 0f, 1f, 0f,
-        ),
-    )
-    val hue180 = ColorMatrix(
-        floatArrayOf(
-            -0.574f, 1.430f, 0.144f, 0f, 0f,
-            0.426f, 0.430f, 0.144f, 0f, 0f,
-            0.426f, 1.430f, -0.856f, 0f, 0f,
-            0f, 0f, 0f, 1f, 0f,
-        ),
-    )
-    invert.postConcat(hue180)
-    return ColorMatrixColorFilter(invert)
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -411,21 +157,9 @@ fun PlacesScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED
 
-    // Configure high-throughput persistent osmdroid tile cache inside app cacheDir (zero external tracking)
+    // Initialize MapLibre Native once before creating MapView (zero API key required for OpenFreeMap)
     remember(context) {
-        val cfg = Configuration.getInstance()
-        cfg.userAgentValue = "PiksAndroid/1.0 (Self-Hosted Photo Library)"
-        val baseDir = File(context.cacheDir, "osmdroid").apply { mkdirs() }
-        cfg.osmdroidBasePath = baseDir
-        cfg.osmdroidTileCache = File(baseDir, "tiles").apply { mkdirs() }
-        cfg.tileDownloadThreads = 8
-        cfg.tileFileSystemThreads = 4
-        cfg.tileDownloadMaxQueueSize = 80
-        cfg.tileFileSystemMaxQueueSize = 80
-        cfg.cacheMapTileCount = 64
-        cfg.tileFileSystemCacheMaxBytes = 128L * 1024L * 1024L
-        cfg.tileFileSystemCacheTrimBytes = 96L * 1024L * 1024L
-        cfg.isMapViewHardwareAccelerated = true
+        MapLibre.getInstance(context.applicationContext)
         true
     }
 
@@ -450,56 +184,33 @@ fun PlacesScreen(
         if (vaultUnlocked) 0 else items.count { it.isEncrypted }
     }
 
-    var mapZoom by remember { mutableDoubleStateOf(4.0) }
+    var mapZoom by remember { mutableDoubleStateOf(3.5) }
     var selectedCluster by remember { mutableStateOf<PlaceCluster?>(null) }
     var hasAutoFitted by remember { mutableStateOf(false) }
-    // Synced Dark/Light map preference (follows app theme when SYSTEM, or stays LIGHT/DARK across devices)
+
+    // OpenFreeMap vector theme: liberty for light mode, dark for dark mode
     val mapDark = when (mapTheme) {
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
         ThemeMode.SYSTEM -> c.isDark
     }
-    var simpleMap by remember { mutableStateOf(true) }
+    val styleUrl = if (mapDark) OPENFREEMAP_DARK_STYLE else OPENFREEMAP_LIGHT_STYLE
+
     val clusters = remember(geotaggedPoints, mapZoom) {
         PlaceClusterer.cluster(geotaggedPoints, mapZoom)
     }
+    val latestClusters by rememberUpdatedState(clusters)
 
-    // Create a fresh isolated MapTileProviderBasic per basemap style change so dark tiles can NEVER
-    // pollute light-mode MapTileCache / MapTileApproximater at any zoom level, even across toggles.
-    val darkTileFilter = remember { buildOsmDarkModeColorFilter() }
-    val lightRefOverlay = remember(context) {
-        TilesOverlay(MapTileProviderBasic(context, ESRI_LIGHT_GRAY_REF), context).apply {
-            loadingBackgroundColor = android.graphics.Color.TRANSPARENT
-            loadingLineColor = android.graphics.Color.TRANSPARENT
-        }
-    }
-    val darkRefOverlay = remember(context) {
-        TilesOverlay(MapTileProviderBasic(context, ESRI_DARK_GRAY_REF), context).apply {
-            loadingBackgroundColor = android.graphics.Color.TRANSPARENT
-            loadingLineColor = android.graphics.Color.TRANSPARENT
-        }
-    }
-    var appliedStyleKey by remember { mutableStateOf("") }
+    var mapLibreMap by remember { mutableStateOf<MapLibreMap?>(null) }
+    var activeStyle by remember { mutableStateOf<Style?>(null) }
+    var styleEpoch by remember { mutableIntStateOf(0) }
+    var loadedStyleUrl by remember { mutableStateOf("") }
 
     @SuppressLint("ClickableViewAccessibility")
     val mapView = remember {
-        MapView(context, MapTileProviderBasic(context, if (mapDark) ESRI_DARK_GRAY_BASE else ESRI_LIGHT_GRAY_BASE)).apply {
-            setMultiTouchControls(true)
-            isFlingEnabled = true
-            // Keep native 1:1 tile sharpness so Esri text labels stay crisp without 3x DPI stretch blur
-            isTilesScaledToDpi = false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                isForceDarkAllowed = false
-            }
-            isHorizontalMapRepetitionEnabled = true
-            isVerticalMapRepetitionEnabled = false
-            setScrollableAreaLimitLatitude(85.0, -85.0, 0)
-            zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
-            minZoomLevel = 2.0
-            maxZoomLevel = PLACES_MAX_ZOOM
-            controller.setZoom(3.5)
-            controller.setCenter(GeoPoint(20.0, 0.0))
-            // Keep all pan/drag gestures owned by the map so parent drawers/pagers never steal swipes
+        MapView(context).apply {
+            onCreate(null)
+            // Keep pan/pinch gestures owned by the map so parent drawers/pagers never steal swipes
             setOnTouchListener { v, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
@@ -511,237 +222,241 @@ fun PlacesScreen(
                 }
                 false
             }
-        }
-    }
-
-    // Proactively cache map tiles around all user photo regions into osmdroid's persistent SqlTileWriter
-    LaunchedEffect(geotaggedPoints, mapDark, simpleMap) {
-        if (geotaggedPoints.isEmpty()) return@LaunchedEffect
-        val sources: List<OnlineTileSourceBase> = if (simpleMap) {
-            if (mapDark) listOf(ESRI_DARK_GRAY_BASE, ESRI_DARK_GRAY_REF) else listOf(ESRI_LIGHT_GRAY_BASE, ESRI_LIGHT_GRAY_REF)
-        } else {
-            listOf(TileSourceFactory.MAPNIK)
-        }
-        prefetchPhotoAreaTiles(
-            points = geotaggedPoints,
-            sources = sources,
-            maxZoom = if (simpleMap) 16 else 18,
-        )
-    }
-
-    // Manage basemap provider & Esri reference overlay ONLY when style/theme changes
-    val mapLoadingBgArgb = remember(mapDark) {
-        if (mapDark) android.graphics.Color.rgb(34, 38, 44) else android.graphics.Color.rgb(238, 240, 244)
-    }
-    LaunchedEffect(mapDark, simpleMap) {
-        val styleKey = "${simpleMap}_$mapDark"
-        mapView.setBackgroundColor(mapLoadingBgArgb)
-        mapView.overlays.remove(lightRefOverlay)
-        mapView.overlays.remove(darkRefOverlay)
-        if (simpleMap) {
-            // Esri Canvas tiles stop at z16; deeper zoom upscales the cached z16 tiles (as MapKit does on iOS)
-            mapView.maxZoomLevel = PLACES_MAX_ZOOM
-            if (appliedStyleKey != styleKey) {
-                val targetSource = if (mapDark) ESRI_DARK_GRAY_BASE else ESRI_LIGHT_GRAY_BASE
-                if (appliedStyleKey.isNotEmpty() || mapView.tileProvider.tileSource.name() != targetSource.name()) {
-                    mapView.setTileProvider(MapTileProviderBasic(context, targetSource))
+            getMapAsync { map ->
+                map.setMinZoomPreference(PLACES_MIN_ZOOM)
+                map.setMaxZoomPreference(PLACES_MAX_ZOOM)
+                map.uiSettings.apply {
+                    isAttributionEnabled = false
+                    isLogoEnabled = false
+                    isCompassEnabled = true
+                    isRotateGesturesEnabled = false
+                    isTiltGesturesEnabled = false
                 }
-                appliedStyleKey = styleKey
+                map.cameraPosition = CameraPosition.Builder()
+                    .target(LatLng(20.0, 0.0))
+                    .zoom(3.5)
+                    .build()
+                map.addOnCameraIdleListener {
+                    val z = map.cameraPosition.zoom
+                    if (abs(z - mapZoom) >= 0.6) {
+                        mapZoom = z
+                    }
+                }
+                map.addOnMapClickListener { latLng ->
+                    val screenPt = map.projection.toScreenLocation(latLng)
+                    val slop = 14f * context.resources.displayMetrics.density
+                    val hitBox = RectF(
+                        screenPt.x - slop,
+                        screenPt.y - slop,
+                        screenPt.x + slop,
+                        screenPt.y + slop,
+                    )
+                    val features = map.queryRenderedFeatures(hitBox, PIN_LAYER_ID)
+                    val tappedId = features.firstOrNull()?.getStringProperty(PROP_CLUSTER_ID)
+                    if (tappedId != null) {
+                        val hit = latestClusters.firstOrNull { it.id == tappedId }
+                        if (hit != null) {
+                            selectedCluster = hit
+                            return@addOnMapClickListener true
+                        }
+                    }
+                    false
+                }
+                mapLibreMap = map
             }
-            mapView.overlayManager.tilesOverlay.loadingBackgroundColor = mapLoadingBgArgb
-            mapView.overlayManager.tilesOverlay.loadingLineColor = android.graphics.Color.TRANSPARENT
-            mapView.overlayManager.tilesOverlay.setColorFilter(null)
-            mapView.overlays.add(0, if (mapDark) darkRefOverlay else lightRefOverlay)
-        } else {
-            mapView.maxZoomLevel = PLACES_MAX_ZOOM
-            if (appliedStyleKey != styleKey) {
-                mapView.setTileProvider(MapTileProviderBasic(context, TileSourceFactory.MAPNIK))
-                appliedStyleKey = styleKey
-            }
-            mapView.overlayManager.tilesOverlay.loadingBackgroundColor = mapLoadingBgArgb
-            mapView.overlayManager.tilesOverlay.loadingLineColor = android.graphics.Color.TRANSPARENT
-            mapView.overlayManager.tilesOverlay.setColorFilter(if (mapDark) darkTileFilter else null)
         }
-        mapView.invalidate()
+    }
+
+    // Load or switch OpenFreeMap vector style (liberty / dark) and attach the cluster pin layer
+    LaunchedEffect(mapLibreMap, styleUrl) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        if (loadedStyleUrl == styleUrl && activeStyle?.isFullyLoaded == true) return@LaunchedEffect
+        loadedStyleUrl = styleUrl
+        map.setStyle(Style.Builder().fromUri(styleUrl)) { style ->
+            if (style.getSource(PIN_SOURCE_ID) == null) {
+                style.addSource(GeoJsonSource(PIN_SOURCE_ID, FeatureCollection.fromFeatures(emptyList())))
+            }
+            if (style.getLayer(PIN_LAYER_ID) == null) {
+                style.addLayer(
+                    SymbolLayer(PIN_LAYER_ID, PIN_SOURCE_ID).withProperties(
+                        PropertyFactory.iconImage(Expression.get(PROP_IMAGE_ID)),
+                        PropertyFactory.iconSize(Expression.get(PROP_SCALE)),
+                        PropertyFactory.iconOpacity(Expression.get(PROP_OPACITY)),
+                        PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                        PropertyFactory.iconAllowOverlap(true),
+                        PropertyFactory.iconIgnorePlacement(true),
+                    ),
+                )
+            }
+            activeStyle = style
+            styleEpoch += 1
+        }
     }
 
     fun fitAllPins(animate: Boolean) {
+        val map = mapLibreMap ?: return
         if (geotaggedPoints.isEmpty()) return
         if (geotaggedPoints.size == 1) {
             val pt = geotaggedPoints.first()
-            if (animate) {
-                mapView.controller.animateTo(GeoPoint(pt.latitude, pt.longitude), 13.0, 500L)
-            } else {
-                mapView.controller.setZoom(13.0)
-                mapView.controller.setCenter(GeoPoint(pt.latitude, pt.longitude))
-            }
+            val update = CameraUpdateFactory.newLatLngZoom(LatLng(pt.latitude, pt.longitude), 13.0)
+            if (animate) map.animateCamera(update, 500) else map.moveCamera(update)
             mapZoom = 13.0
             return
         }
-        var minLat = Double.MAX_VALUE
-        var maxLat = -Double.MAX_VALUE
-        var minLng = Double.MAX_VALUE
-        var maxLng = -Double.MAX_VALUE
+        val builder = LatLngBounds.Builder()
         for (p in geotaggedPoints) {
-            if (p.latitude < minLat) minLat = p.latitude
-            if (p.latitude > maxLat) maxLat = p.latitude
-            if (p.longitude < minLng) minLng = p.longitude
-            if (p.longitude > maxLng) maxLng = p.longitude
+            builder.include(LatLng(p.latitude, p.longitude))
         }
-        val latPad = ((maxLat - minLat) * 0.18).coerceAtLeast(0.02)
-        val lngPad = ((maxLng - minLng) * 0.18).coerceAtLeast(0.02)
-        val box = BoundingBox(
-            (maxLat + latPad).coerceAtMost(85.0),
-            (maxLng + lngPad).coerceAtMost(180.0),
-            (minLat - latPad).coerceAtLeast(-85.0),
-            (minLng - lngPad).coerceAtLeast(-180.0),
-        )
+        val bounds = try {
+            builder.build()
+        } catch (_: Exception) {
+            return
+        }
+        val padPx = (72 * context.resources.displayMetrics.density).toInt()
+        val update = CameraUpdateFactory.newLatLngBounds(bounds, padPx, padPx + 40, padPx, padPx + 20)
         mapView.post {
             try {
-                mapView.zoomToBoundingBox(box, animate, 80)
-                mapZoom = mapView.zoomLevelDouble
+                if (animate) map.animateCamera(update, 500) else map.moveCamera(update)
+                mapZoom = map.cameraPosition.zoom
             } catch (_: Exception) {
             }
         }
     }
 
-    // Auto-fit once geotagged photos arrive
-    LaunchedEffect(geotaggedPoints.size) {
-        if (geotaggedPoints.isNotEmpty() && !hasAutoFitted) {
+    // Auto-fit once geotagged photos arrive and the map is ready
+    LaunchedEffect(geotaggedPoints.size, mapLibreMap) {
+        if (geotaggedPoints.isNotEmpty() && mapLibreMap != null && !hasAutoFitted) {
             hasAutoFitted = true
             fitAllPins(animate = false)
         }
     }
 
-    // Lifecycle binding + zoom listener
+    // Forward Android lifecycle events to MapLibre MapView
     DisposableEffect(lifecycleOwner, mapView) {
-        // Re-cluster once the zoom settles (like iOS regionDidChange) instead of on every pinch frame,
-        // so pins regroup once per gesture rather than churning through intermediate layouts.
-        val zoomSettled = Runnable {
-            val z = mapView.zoomLevelDouble
-            if (abs(z - mapZoom) >= 0.6) {
-                mapZoom = z
-            }
-        }
-        val listener = object : MapListener {
-            override fun onScroll(event: ScrollEvent?): Boolean = false
-            override fun onZoom(event: ZoomEvent?): Boolean {
-                mapView.removeCallbacks(zoomSettled)
-                mapView.postDelayed(zoomSettled, 260L)
-                return false
-            }
-        }
-        mapView.addMapListener(listener)
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
+                Lifecycle.Event.ON_START -> mapView.onStart()
                 Lifecycle.Event.ON_RESUME -> mapView.onResume()
                 Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_STOP -> mapView.onStop()
                 else -> {}
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        mapView.onResume()
+        val cur = lifecycleOwner.lifecycle.currentState
+        if (cur.isAtLeast(Lifecycle.State.STARTED)) mapView.onStart()
+        if (cur.isAtLeast(Lifecycle.State.RESUMED)) mapView.onResume()
         onDispose {
-            mapView.removeCallbacks(zoomSettled)
             lifecycleOwner.lifecycle.removeObserver(observer)
-            mapView.removeMapListener(listener)
             mapView.onPause()
-            lightRefOverlay.onDetach(mapView)
-            darkRefOverlay.onDetach(mapView)
-            mapView.onDetach()
+            mapView.onStop()
+            mapView.onDestroy()
         }
     }
 
-    // Diff cluster markers incrementally with cached photo-thumbnail + count pin drawables
+    // Cached photo-thumbnail + count pin bitmaps uploaded into the active MapLibre style
     val accentArgb = c.accent.toArgb()
-    val pinDrawableCache = remember { HashMap<String, BitmapDrawable>() }
+    val pinBitmapCache = remember { HashMap<String, Bitmap>() }
     val thumbBitmapCache = remember { HashMap<String, Bitmap>() }
-    val activeMarkers = remember { LinkedHashMap<String, Marker>() }
+    val uploadedImageIds = remember(styleEpoch) { HashSet<String>() }
     // Photos whose pin already popped in; regrouping on zoom reuses these covers without re-animating
     val poppedPinKeys = remember { HashSet<String>() }
     var lastMarkerAccentArgb by remember { mutableStateOf(accentArgb) }
 
-    LaunchedEffect(clusters, accentArgb, vaultUnlocked) {
-        val accentChanged = lastMarkerAccentArgb != accentArgb
-        if (accentChanged) {
+    LaunchedEffect(clusters, accentArgb, vaultUnlocked, styleEpoch) {
+        val style = activeStyle ?: return@LaunchedEffect
+        if (!style.isFullyLoaded) return@LaunchedEffect
+        val source = style.getSourceAs<GeoJsonSource>(PIN_SOURCE_ID) ?: return@LaunchedEffect
+
+        if (lastMarkerAccentArgb != accentArgb) {
             lastMarkerAccentArgb = accentArgb
-            pinDrawableCache.clear()
+            pinBitmapCache.clear()
         }
 
-        fun cachedPinDrawable(coverMediaId: String?, count: Int): BitmapDrawable {
+        fun ensurePinImage(coverMediaId: String?, count: Int): String {
             val thumb = coverMediaId?.let { thumbBitmapCache[it] }
             val label = if (count > 99) "99+" else count.toString()
-            val key = "$accentArgb:${coverMediaId ?: "none"}:${thumb != null}:$label"
-            return pinDrawableCache.getOrPut(key) {
+            val imageId = "pin_${accentArgb}_${coverMediaId ?: "none"}_${thumb != null}_$label"
+            val bmp = pinBitmapCache.getOrPut(imageId) {
                 if (thumb != null && !thumb.isRecycled) {
-                    createPhotoClusterPinDrawable(context, thumb, count, accentArgb)
+                    createPhotoClusterPinBitmap(context, thumb, count, accentArgb)
                 } else {
-                    createClusterPinDrawable(context, count, accentArgb)
+                    createClusterPinBitmap(context, count, accentArgb)
                 }
             }
-        }
-
-        val desiredById = clusters.associateBy { it.id }
-        var changed = false
-
-        // Remove only vanished cluster markers
-        val removedIds = activeMarkers.keys.filter { it !in desiredById }
-        for (id in removedIds) {
-            activeMarkers.remove(id)?.let { marker ->
-                mapView.overlays.remove(marker)
-                changed = true
+            if (uploadedImageIds.add(imageId) || style.getImage(imageId) == null) {
+                style.addImage(imageId, bmp)
             }
+            return imageId
         }
 
-        // Update existing or add newly formed cluster markers (immediately using cached thumb or fallback)
-        val pendingThumbLoads = mutableListOf<Pair<PlaceCluster, Marker>>()
+        val imageIdByCluster = LinkedHashMap<String, String>(clusters.size)
+        val pendingThumbLoads = mutableListOf<PlaceCluster>()
+        val animatingPins = HashMap<String, PinPopTiming>()
+        val nowMs = System.currentTimeMillis()
         var newMarkerCount = 0
+
         for (cluster in clusters) {
             val coverItem = cluster.items.firstOrNull()?.item
             val coverId = if (coverItem != null && (!coverItem.isEncrypted || vaultUnlocked)) coverItem.id else null
-            val existing = activeMarkers[cluster.id]
-            val marker: Marker
-            if (existing != null) {
-                marker = existing
-                if (accentChanged || (coverId != null && thumbBitmapCache[coverId] != null)) {
-                    marker.icon = cachedPinDrawable(coverId, cluster.count)
-                    changed = true
-                }
-                marker.setOnMarkerClickListener { _, _ ->
-                    selectedCluster = cluster
-                    true
-                }
-            } else {
-                marker = PopInMarker(mapView).apply {
-                    position = GeoPoint(cluster.latitude, cluster.longitude)
-                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                    icon = cachedPinDrawable(coverId, cluster.count)
-                    setOnMarkerClickListener { _, _ ->
-                        selectedCluster = cluster
-                        true
-                    }
-                }
-                activeMarkers[cluster.id] = marker
-                mapView.overlays.add(marker)
-                val popKey = cluster.items.firstOrNull()?.item?.id ?: cluster.id
-                if (poppedPinKeys.add(popKey)) {
-                    marker.popIn(mapView, delayMs = (newMarkerCount++ * 28L).coerceAtMost(320L))
-                }
-                changed = true
+            imageIdByCluster[cluster.id] = ensurePinImage(coverId, cluster.count)
+            val popKey = coverItem?.id ?: cluster.id
+            if (poppedPinKeys.add(popKey)) {
+                val delayMs = (newMarkerCount++ * 28L).coerceAtMost(320L)
+                animatingPins[cluster.id] = PinPopTiming(startMs = nowMs + delayMs)
             }
             if (coverItem != null && coverId != null && thumbBitmapCache[coverId] == null) {
-                pendingThumbLoads += cluster to marker
+                pendingThumbLoads += cluster
             }
         }
 
-        if (changed) {
-            mapView.invalidate()
+        val overshoot = OvershootInterpolator(1.6f)
+
+        fun pushGeoJson(frameTimeMs: Long): Boolean {
+            var anyStillAnimating = false
+            val features = ArrayList<Feature>(clusters.size)
+            for (cluster in clusters) {
+                val imgId = imageIdByCluster[cluster.id] ?: continue
+                val timing = animatingPins[cluster.id]
+                val scale: Double
+                val opacity: Double
+                if (timing == null) {
+                    scale = 1.0
+                    opacity = 1.0
+                } else {
+                    val elapsed = frameTimeMs - timing.startMs
+                    if (elapsed <= 0L) {
+                        scale = 0.01
+                        opacity = 0.0
+                        anyStillAnimating = true
+                    } else if (elapsed < timing.durationMs) {
+                        val t = (elapsed.toFloat() / timing.durationMs.toFloat()).coerceIn(0f, 1f)
+                        scale = overshoot.getInterpolation(t).toDouble().coerceAtLeast(0.01)
+                        opacity = (t * 2.5f).coerceAtMost(1f).toDouble()
+                        anyStillAnimating = true
+                    } else {
+                        scale = 1.0
+                        opacity = 1.0
+                    }
+                }
+                val feature = Feature.fromGeometry(Point.fromLngLat(cluster.longitude, cluster.latitude)).apply {
+                    addStringProperty(PROP_CLUSTER_ID, cluster.id)
+                    addStringProperty(PROP_IMAGE_ID, imgId)
+                    addNumberProperty(PROP_SCALE, scale)
+                    addNumberProperty(PROP_OPACITY, opacity)
+                }
+                features += feature
+            }
+            if (style.isFullyLoaded) {
+                source.setGeoJson(FeatureCollection.fromFeatures(features))
+            }
+            return anyStillAnimating
         }
 
-        // Load missing cluster cover thumbnails in parallel and upgrade markers in-place
+        // Load missing cluster cover thumbnails in parallel and upgrade pins in-place
         if (pendingThumbLoads.isNotEmpty()) {
             val sem = Semaphore(4)
-            pendingThumbLoads.forEach { (cluster, marker) ->
+            pendingThumbLoads.forEach { cluster ->
                 val coverItem = cluster.items.firstOrNull()?.item ?: return@forEach
                 launch {
                     val bmp = sem.withPermit {
@@ -771,14 +486,20 @@ fun PlacesScreen(
                             }
                         }
                     }
-                    if (bmp != null && !bmp.isRecycled) {
+                    if (bmp != null && !bmp.isRecycled && style.isFullyLoaded) {
                         thumbBitmapCache[coverItem.id] = bmp
-                        if (activeMarkers[cluster.id] === marker) {
-                            marker.icon = cachedPinDrawable(coverItem.id, cluster.count)
-                            mapView.invalidate()
-                        }
+                        imageIdByCluster[cluster.id] = ensurePinImage(coverItem.id, cluster.count)
+                        pushGeoJson(System.currentTimeMillis())
                     }
                 }
+            }
+        }
+
+        // Initial push + 60fps pop-in animation loop for newly appeared pins
+        var running = pushGeoJson(nowMs)
+        while (running) {
+            withFrameMillis {
+                running = pushGeoJson(System.currentTimeMillis())
             }
         }
     }
@@ -829,7 +550,7 @@ fun PlacesScreen(
             }
         }
 
-        // Right-side map style (Dark/Light + Simple/Detailed) & zoom controls
+        // Right-side map theme (Light/Dark) & zoom controls (single OpenFreeMap vector map)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -837,12 +558,11 @@ fun PlacesScreen(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
+            Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
                     .background(c.surface.copy(alpha = 0.92f))
                     .border(1.dp, c.border, RoundedCornerShape(12.dp)),
-                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 IconButton(
                     onClick = {
@@ -857,18 +577,6 @@ fun PlacesScreen(
                         modifier = Modifier.size(19.dp),
                     )
                 }
-                Box(modifier = Modifier.size(width = 24.dp, height = 1.dp).background(c.border))
-                IconButton(
-                    onClick = { simpleMap = !simpleMap },
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Layers,
-                        contentDescription = if (simpleMap) "Switch to detailed OpenStreetMap" else "Switch to clean minimalist map",
-                        tint = if (simpleMap) c.accent else c.ink,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
             }
 
             Column(
@@ -880,8 +588,9 @@ fun PlacesScreen(
             ) {
                 IconButton(
                     onClick = {
-                        mapView.controller.zoomIn()
-                        mapZoom = mapView.zoomLevelDouble
+                        val map = mapLibreMap ?: return@IconButton
+                        val nextZ = (map.cameraPosition.zoom + 1.0).coerceAtMost(PLACES_MAX_ZOOM)
+                        map.animateCamera(CameraUpdateFactory.zoomTo(nextZ), 260)
                     },
                     modifier = Modifier.size(40.dp),
                 ) {
@@ -890,8 +599,9 @@ fun PlacesScreen(
                 Box(modifier = Modifier.size(width = 24.dp, height = 1.dp).background(c.border))
                 IconButton(
                     onClick = {
-                        mapView.controller.zoomOut()
-                        mapZoom = mapView.zoomLevelDouble
+                        val map = mapLibreMap ?: return@IconButton
+                        val nextZ = (map.cameraPosition.zoom - 1.0).coerceAtLeast(PLACES_MIN_ZOOM)
+                        map.animateCamera(CameraUpdateFactory.zoomTo(nextZ), 260)
                     },
                     modifier = Modifier.size(40.dp),
                 ) {
@@ -914,9 +624,9 @@ fun PlacesScreen(
             }
         }
 
-        // Subtle basemap attribution pill
+        // Subtle OpenFreeMap / OpenStreetMap attribution pill
         Text(
-            text = if (simpleMap) "© Esri · Clean" else "© OpenStreetMap · Detailed",
+            text = "© OpenFreeMap · © OpenStreetMap",
             style = MaterialTheme.typography.labelSmall,
             color = c.subtle,
             modifier = Modifier
@@ -1020,20 +730,22 @@ fun PlacesScreen(
                             color = c.muted,
                         )
                     }
-                    if (cluster.count > 1 && mapView.zoomLevelDouble < PLACES_MAX_ZOOM - 1.0) {
+                    val currentZ = mapLibreMap?.cameraPosition?.zoom ?: mapZoom
+                    if (cluster.count > 1 && currentZ < PLACES_MAX_ZOOM - 1.0) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(c.accentSoft)
                                 .clickable {
                                     selectedCluster = null
-                                    val nextZ = (mapView.zoomLevelDouble + 2.5).coerceAtMost(PLACES_MAX_ZOOM)
-                                    mapView.controller.animateTo(
-                                        GeoPoint(cluster.latitude, cluster.longitude),
-                                        nextZ,
-                                        450L,
+                                    val nextZ = (currentZ + 2.5).coerceAtMost(PLACES_MAX_ZOOM)
+                                    mapLibreMap?.animateCamera(
+                                        CameraUpdateFactory.newLatLngZoom(
+                                            LatLng(cluster.latitude, cluster.longitude),
+                                            nextZ,
+                                        ),
+                                        450,
                                     )
-                                    mapZoom = nextZ
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1116,14 +828,14 @@ fun PlacesScreen(
  * Renders a rounded-square photo thumbnail map pin with crisp white border, bottom pointer tail,
  * soft shadow, and a top-right accent count badge (e.g. 2, 14, 99+) for multi-photo clusters.
  */
-private fun createPhotoClusterPinDrawable(
+private fun createPhotoClusterPinBitmap(
     context: Context,
     thumb: Bitmap,
     count: Int,
     accentArgb: Int,
-): BitmapDrawable {
+): Bitmap {
     val safeThumb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && thumb.config == Bitmap.Config.HARDWARE) {
-        thumb.copy(Bitmap.Config.ARGB_8888, false) ?: return createClusterPinDrawable(context, count, accentArgb)
+        thumb.copy(Bitmap.Config.ARGB_8888, false) ?: return createClusterPinBitmap(context, count, accentArgb)
     } else {
         thumb
     }
@@ -1136,7 +848,9 @@ private fun createPhotoClusterPinDrawable(
     val totalW = (cardSize + padSide * 2f).toInt()
     val totalH = (padTop + cardSize + tailH + padBottom).toInt()
 
-    val bmp = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+    val bmp = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888).apply {
+        density = context.resources.displayMetrics.densityDpi
+    }
     val canvas = Canvas(bmp)
     val cardLeft = padSide
     val cardTop = padTop
@@ -1230,14 +944,14 @@ private fun createPhotoClusterPinDrawable(
         canvas.drawText(label, badgeRect.centerX(), baseline, textPaint)
     }
 
-    return BitmapDrawable(context.resources, bmp)
+    return bmp
 }
 
-private fun createClusterPinDrawable(
+private fun createClusterPinBitmap(
     context: Context,
     count: Int,
     accentArgb: Int,
-): BitmapDrawable {
+): Bitmap {
     val density = context.resources.displayMetrics.density
     val sizeDp = when {
         count >= 50 -> 44f
@@ -1246,7 +960,9 @@ private fun createClusterPinDrawable(
         else -> 28f
     }
     val px = (sizeDp * density).toInt().coerceAtLeast(36)
-    val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+    val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888).apply {
+        this.density = context.resources.displayMetrics.densityDpi
+    }
     val canvas = Canvas(bmp)
     val cx = px / 2f
     val cy = px / 2f
@@ -1293,5 +1009,5 @@ private fun createClusterPinDrawable(
         }
         canvas.drawCircle(cx, cy, 4f * density, dotPaint)
     }
-    return BitmapDrawable(context.resources, bmp)
+    return bmp
 }
