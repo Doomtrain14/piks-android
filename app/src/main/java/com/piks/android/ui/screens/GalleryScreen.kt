@@ -85,6 +85,7 @@ import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.ViewComfy
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.Window
@@ -461,6 +462,8 @@ fun GalleryScreen(
                 gridDensity.columns >= 5 && gridSpacing == GridSpacing.WIDE -> 12.dp
                 else -> gridSpacing.dpValue.dp
             }
+            val tileWidthDp = ((paneWidth.value - tileGap.value * (gridColumns + 1)) / gridColumns.coerceAtLeast(1))
+                .coerceAtLeast(1f)
             LazyVerticalGrid(
                 state = gridState,
                 columns = GridCells.Fixed(gridColumns),
@@ -1295,7 +1298,7 @@ fun GalleryScreen(
                                 showAlbumBadge = showAlbumBadge,
                                 roundedCorners = roundedGridCorners,
                                 tileAspect = tileAspect,
-                                gridColumns = gridDensity.columns,
+                                tileWidthDp = tileWidthDp,
                                 targetTilePx = targetTilePx,
                                 trashDaysLeft = trashDaysLeft,
                                 placeholderPainter = sharedPlaceholder,
@@ -2244,7 +2247,7 @@ private fun SimpleTimelineScroller(
         if (gridState.isScrollInProgress || isDragging) {
             recentlyScrolled = true
         } else if (recentlyScrolled) {
-            kotlinx.coroutines.delay(1_200L)
+            kotlinx.coroutines.delay(2_000L)
             recentlyScrolled = false
         }
     }
@@ -2281,7 +2284,7 @@ private fun SimpleTimelineScroller(
         label = "scrollerAlpha",
     )
     val thumbWidth by animateDpAsState(
-        targetValue = if (isDragging) 12.dp else 5.dp,
+        targetValue = if (isDragging) 24.dp else 20.dp,
         animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
         label = "scrollerWidth",
     )
@@ -2307,7 +2310,7 @@ private fun SimpleTimelineScroller(
 
     Box(
         modifier = modifier
-            .padding(top = 56.dp, bottom = 24.dp, end = 3.dp),
+            .padding(top = 56.dp, bottom = 24.dp, end = 4.dp),
         contentAlignment = Alignment.TopEnd,
     ) {
         // Floating Month & Year pill beside the thumb — shown ONLY while dragging
@@ -2317,7 +2320,7 @@ private fun SimpleTimelineScroller(
             exit = fadeOut(tween(150)),
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(end = 26.dp)
+                .padding(end = 36.dp)
                 .graphicsLayer {
                     translationY = thumbOffsetY + (thumbHeightPx - 32.dp.toPx()) / 2f
                 },
@@ -2338,64 +2341,63 @@ private fun SimpleTimelineScroller(
             }
         }
 
-        // Right-edge touch track + minimal thumb handle
+        // Generous 48dp right-edge touch strip (only intercepts gestures while handle is visible)
         Box(
             modifier = Modifier
                 .fillMaxHeight()
-                .width(34.dp)
+                .width(48.dp)
                 .onSizeChanged { trackHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-                .pointerInput(rowMonthLabels, headerSlotOffset) {
-                    detectVerticalDragGestures(
-                        onDragStart = { offset ->
-                            isDragging = true
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            scrubAt(offset.y)
-                        },
-                        onVerticalDrag = { change, _ ->
-                            change.consume()
-                            scrubAt(change.position.y)
-                        },
-                        onDragEnd = {
-                            isDragging = false
-                            dragMonthLabel = null
-                            lastHapticMonth = null
-                        },
-                        onDragCancel = {
-                            isDragging = false
-                            dragMonthLabel = null
-                            lastHapticMonth = null
-                        },
-                    )
-                },
+                .then(
+                    if (visible) {
+                        Modifier.pointerInput(rowMonthLabels, headerSlotOffset) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                isDragging = true
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                scrubAt(down.position.y)
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+                                    change.consume()
+                                    scrubAt(change.position.y)
+                                }
+                                isDragging = false
+                                dragMonthLabel = null
+                                lastHapticMonth = null
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.TopEnd,
         ) {
-            Box(
+            // Easy-to-grab tactile pill handle with up/down chevrons
+            Surface(
                 modifier = Modifier
                     .graphicsLayer {
                         translationY = thumbOffsetY
                         this.alpha = alpha
                     }
                     .width(thumbWidth)
-                    .height(thumbHeightDp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (isDragging) c.accent else c.subtle.copy(alpha = 0.72f)),
-                contentAlignment = Alignment.Center,
+                    .height(thumbHeightDp),
+                shape = RoundedCornerShape(999.dp),
+                color = if (isDragging) c.accent else c.surfaceRaised.copy(alpha = 0.94f),
+                border = androidx.compose.foundation.BorderStroke(
+                    width = 1.dp,
+                    color = if (isDragging) c.accent else c.borderStrong,
+                ),
+                shadowElevation = if (isDragging) 6.dp else 3.dp,
             ) {
-                if (isDragging) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        repeat(3) {
-                            Box(
-                                modifier = Modifier
-                                    .width(6.dp)
-                                    .height(1.5.dp)
-                                    .clip(RoundedCornerShape(1.dp))
-                                    .background(Color.White.copy(alpha = 0.85f)),
-                            )
-                        }
-                    }
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.UnfoldMore,
+                        contentDescription = "Scroll timeline",
+                        tint = if (isDragging) Color.White else c.muted,
+                        modifier = Modifier.size(15.dp),
+                    )
                 }
             }
         }
@@ -2412,7 +2414,7 @@ private fun MediaGridTile(
     showAlbumBadge: Boolean,
     roundedCorners: Boolean,
     tileAspect: Float,
-    gridColumns: Int,
+    tileWidthDp: Float,
     targetTilePx: Int,
     trashDaysLeft: Int? = null,
     placeholderPainter: ColorPainter,
@@ -2423,10 +2425,18 @@ private fun MediaGridTile(
     val c = PiksThemeColors.current
     val context = LocalContext.current
     val isLocked = item.isEncrypted && !vaultUnlocked
-    val inAlbum = !isLocked && showAlbumBadge && !item.albumIds.isNullOrEmpty()
+    // Progressively drop non-essential badges on small tiles so thumbnails stay crisp and uncluttered
+    val showAlbum = !isLocked && tileWidthDp >= 78f && showAlbumBadge && !item.albumIds.isNullOrEmpty()
+    val showShield = !isLocked && tileWidthDp >= 64f && item.isEncrypted && vaultUnlocked
+    val showHeart = !isLocked && tileWidthDp >= 54f && item.isFavorite && !selectionMode
+    val showDurationText = tileWidthDp >= 54f
+    val showTrashPill = !isLocked && trashDaysLeft != null && tileWidthDp >= 54f
+    val compactDuration = tileWidthDp < 92f
+    val ultraCompact = tileWidthDp < 74f
+    val cornerDp = if (tileWidthDp < 58f) 6.dp else 10.dp
     val cornerShape = when {
-        selected -> RoundedCornerShape(10.dp)
-        roundedCorners -> RoundedCornerShape(10.dp)
+        selected -> RoundedCornerShape(cornerDp)
+        roundedCorners -> RoundedCornerShape(cornerDp)
         else -> null
     }
 
@@ -2451,7 +2461,7 @@ private fun MediaGridTile(
             .then(if (cornerShape != null) Modifier.clip(cornerShape) else Modifier)
             .then(
                 if (selected) {
-                    Modifier.border(2.5.dp, c.accent, RoundedCornerShape(10.dp))
+                    Modifier.border(2.5.dp, c.accent, RoundedCornerShape(cornerDp))
                 } else {
                     Modifier
                 },
@@ -2471,7 +2481,7 @@ private fun MediaGridTile(
                     imageVector = Icons.Outlined.Lock,
                     contentDescription = "Locked encrypted item",
                     tint = c.warning,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(if (tileWidthDp < 58f) 18.dp else 24.dp),
                 )
             }
         } else {
@@ -2495,94 +2505,110 @@ private fun MediaGridTile(
             )
         }
 
-        // Subtle bottom scrim for badges (hidden when locked)
+        // Subtle bottom scrim + video duration / play indicator (hidden when locked)
         if (!isLocked && item.isVideo) {
-            val compactDuration = gridColumns >= 4
-            val ultraCompact = gridColumns >= 5
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(if (compactDuration) 22.dp else 28.dp)
+                    .height(if (compactDuration) 20.dp else 28.dp)
                     .background(
                         Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))),
                     ),
             )
-            Row(
-                modifier = Modifier
-                    .align(if (compactDuration) Alignment.BottomCenter else Alignment.BottomEnd)
-                    .padding(
-                        start = if (ultraCompact) 2.dp else if (compactDuration) 3.dp else 5.dp,
-                        end = if (ultraCompact) 2.dp else if (compactDuration) 3.dp else 5.dp,
-                        bottom = if (ultraCompact) 3.dp else if (compactDuration) 4.dp else 5.dp,
+            if (showDurationText) {
+                Row(
+                    modifier = Modifier
+                        .align(if (compactDuration) Alignment.BottomCenter else Alignment.BottomEnd)
+                        .padding(
+                            start = if (ultraCompact) 2.dp else if (compactDuration) 3.dp else 5.dp,
+                            end = if (ultraCompact) 2.dp else if (compactDuration) 3.dp else 5.dp,
+                            bottom = if (ultraCompact) 3.dp else if (compactDuration) 4.dp else 5.dp,
+                        )
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.58f))
+                        .padding(
+                            horizontal = if (ultraCompact) 3.5.dp else if (compactDuration) 4.5.dp else 5.dp,
+                            vertical = if (compactDuration) 1.5.dp else 2.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (compactDuration) 1.5.dp else 2.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(if (ultraCompact) 9.dp else if (compactDuration) 10.dp else 12.dp),
                     )
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.Black.copy(alpha = 0.58f))
-                    .padding(
-                        horizontal = if (ultraCompact) 4.dp else if (compactDuration) 4.5.dp else 5.dp,
-                        vertical = if (compactDuration) 1.5.dp else 2.dp,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (compactDuration) 1.5.dp else 2.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.PlayArrow,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(if (ultraCompact) 9.dp else if (compactDuration) 10.dp else 12.dp),
-                )
-                Text(
-                    text = FormatUtils.formatDuration(item.durationSec),
-                    style = when {
-                        ultraCompact -> MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 10.sp)
-                        compactDuration -> MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp)
-                        else -> MaterialTheme.typography.labelSmall
-                    },
-                    color = Color.White,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+                    Text(
+                        text = FormatUtils.formatDuration(item.durationSec),
+                        style = when {
+                            ultraCompact -> MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 10.sp)
+                            compactDuration -> MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp)
+                            else -> MaterialTheme.typography.labelSmall
+                        },
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(3.dp)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.6f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = "Video",
+                        tint = Color.White,
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
             }
         }
 
-        // Subtle translucent white top-left overlays (encrypted shield + album membership, hidden when locked)
-        val showShield = !isLocked && item.isEncrypted && vaultUnlocked
-        if (showShield || inAlbum) {
+        // Subtle translucent white top-left overlays (progressively dropped on small tiles)
+        if (showShield || showAlbum) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(5.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(if (ultraCompact) 3.dp else 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (showShield) {
                     Box(
                         modifier = Modifier
-                            .size(18.dp)
+                            .size(if (ultraCompact) 15.dp else 18.dp)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(Color.Black.copy(alpha = 0.22f)),
+                            .background(Color.Black.copy(alpha = 0.24f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Shield,
                             contentDescription = "Zero-knowledge encrypted",
-                            tint = Color.White.copy(alpha = 0.72f),
-                            modifier = Modifier.size(12.dp),
+                            tint = Color.White.copy(alpha = 0.75f),
+                            modifier = Modifier.size(if (ultraCompact) 10.dp else 12.dp),
                         )
                     }
                 }
-                if (inAlbum) {
+                if (showAlbum) {
                     Box(
                         modifier = Modifier
                             .size(18.dp)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(Color.Black.copy(alpha = 0.22f)),
+                            .background(Color.Black.copy(alpha = 0.24f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.PhotoAlbum,
                             contentDescription = "In album",
-                            tint = Color.White.copy(alpha = 0.72f),
+                            tint = Color.White.copy(alpha = 0.75f),
                             modifier = Modifier.size(12.dp),
                         )
                     }
@@ -2590,21 +2616,24 @@ private fun MediaGridTile(
             }
         }
 
-        // Trash retention countdown pill (hidden when locked)
-        if (!isLocked && trashDaysLeft != null) {
+        // Trash retention countdown pill (hidden on tiny tiles or when locked)
+        if (showTrashPill && trashDaysLeft != null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 5.dp, bottom = 5.dp)
+                    .padding(start = 4.dp, bottom = 4.dp)
                     .clip(RoundedCornerShape(4.dp))
                     .background(
                         if (trashDaysLeft <= 3) c.danger.copy(alpha = 0.88f) else Color.Black.copy(alpha = 0.6f),
                     )
-                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
             ) {
                 Text(
-                    text = if (trashDaysLeft <= 0) "<1d left" else "${trashDaysLeft}d left",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 11.sp),
+                    text = if (trashDaysLeft <= 0) "<1d" else "${trashDaysLeft}d",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = if (ultraCompact) 8.sp else 9.5.sp,
+                        lineHeight = 11.sp,
+                    ),
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -2612,26 +2641,27 @@ private fun MediaGridTile(
             }
         }
 
-        // Favorite heart badge (hidden when locked)
-        if (!isLocked && item.isFavorite && !selectionMode) {
+        // Favorite heart badge (dropped on tiny tiles or when locked)
+        if (showHeart) {
             Icon(
                 imageVector = Icons.Filled.Favorite,
                 contentDescription = "Favorite",
                 tint = Color(0xFFFF4D6D),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(5.dp)
-                    .size(16.dp),
+                    .padding(if (ultraCompact) 3.dp else 5.dp)
+                    .size(if (ultraCompact) 13.dp else 16.dp),
             )
         }
 
-        // Selection indicator
+        // Selection indicator (scaled down cleanly on tiny tiles)
         if (selectionMode) {
+            val checkDp = if (tileWidthDp < 58f) 17.dp else 22.dp
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(22.dp)
+                    .padding(if (tileWidthDp < 58f) 3.dp else 6.dp)
+                    .size(checkDp)
                     .clip(CircleShape)
                     .background(if (selected) Color.White else Color.Black.copy(alpha = 0.35f))
                     .border(1.5.dp, if (selected) c.accent else Color.White, CircleShape),
