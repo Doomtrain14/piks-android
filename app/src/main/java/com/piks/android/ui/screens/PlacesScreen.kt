@@ -105,7 +105,6 @@ import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
-import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
@@ -123,7 +122,7 @@ import kotlin.math.abs
 private const val PLACES_MIN_ZOOM = 1.5
 private const val PLACES_MAX_ZOOM = 19.0
 private const val OPENFREEMAP_LIGHT_STYLE = "https://tiles.openfreemap.org/styles/liberty"
-private const val OPENFREEMAP_DARK_STYLE = "https://tiles.openfreemap.org/styles/dark"
+private const val OPENFREEMAP_DARK_STYLE = "https://tiles.openfreemap.org/styles/fiord"
 private const val PIN_SOURCE_ID = "piks-cluster-pins-source"
 private const val PIN_LAYER_ID = "piks-cluster-pins-layer"
 private const val PROP_CLUSTER_ID = "clusterId"
@@ -293,41 +292,36 @@ fun PlacesScreen(
         }
     }
 
-    fun fitAllPins(animate: Boolean) {
+    fun framePins(initial: Boolean, animate: Boolean) {
         val map = mapLibreMap ?: return
         if (geotaggedPoints.isEmpty()) return
-        if (geotaggedPoints.size == 1) {
-            val pt = geotaggedPoints.first()
-            val update = CameraUpdateFactory.newLatLngZoom(LatLng(pt.latitude, pt.longitude), 13.0)
-            if (animate) map.animateCamera(update, 500) else map.moveCamera(update)
-            mapZoom = 13.0
-            return
-        }
-        val builder = LatLngBounds.Builder()
-        for (p in geotaggedPoints) {
-            builder.include(LatLng(p.latitude, p.longitude))
-        }
-        val bounds = try {
-            builder.build()
-        } catch (_: Exception) {
-            return
-        }
-        val padPx = (72 * context.resources.displayMetrics.density).toInt()
-        val update = CameraUpdateFactory.newLatLngBounds(bounds, padPx, padPx + 40, padPx, padPx + 20)
         mapView.post {
+            val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+            val widthDp = if (mapView.width > 0) mapView.width / density.toDouble() else 390.0
+            val heightDp = if (mapView.height > 0) mapView.height / density.toDouble() else 640.0
+            val target = PlaceClusterer.computeCameraTarget(
+                points = geotaggedPoints,
+                viewWidthDp = widthDp,
+                viewHeightDp = heightDp,
+                initial = initial,
+            ) ?: return@post
+            val update = CameraUpdateFactory.newLatLngZoom(
+                LatLng(target.latitude, target.longitude),
+                target.zoom,
+            )
             try {
                 if (animate) map.animateCamera(update, 500) else map.moveCamera(update)
-                mapZoom = map.cameraPosition.zoom
+                mapZoom = target.zoom
             } catch (_: Exception) {
             }
         }
     }
 
-    // Auto-fit once geotagged photos arrive and the map is ready
+    // Auto-frame once geotagged photos arrive and the map is ready (bounded zoom)
     LaunchedEffect(geotaggedPoints.size, mapLibreMap) {
         if (geotaggedPoints.isNotEmpty() && mapLibreMap != null && !hasAutoFitted) {
             hasAutoFitted = true
-            fitAllPins(animate = false)
+            framePins(initial = true, animate = false)
         }
     }
 
@@ -610,7 +604,7 @@ fun PlacesScreen(
                 if (geotaggedPoints.isNotEmpty()) {
                     Box(modifier = Modifier.size(width = 24.dp, height = 1.dp).background(c.border))
                     IconButton(
-                        onClick = { fitAllPins(animate = true) },
+                        onClick = { framePins(initial = false, animate = true) },
                         modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
@@ -684,15 +678,21 @@ fun PlacesScreen(
     selectedCluster?.let { cluster ->
         val clusterMedia = remember(cluster) { cluster.items.map { it.item } }
         val placeholder = remember(c.surfaceSubtle) { ColorPainter(c.surfaceSubtle) }
+        val placeDetail = remember(cluster) {
+            if (PlaceClusterer.isColocated(cluster)) "poi" else "area"
+        }
         var resolvedPlaceLabel by remember(cluster.id) {
             mutableStateOf(
-                cluster.items.firstNotNullOfOrNull { it.item.placeName }
-                    ?: placeNameResolver.getCached(cluster.latitude, cluster.longitude),
+                placeNameResolver.getCached(cluster.latitude, cluster.longitude, placeDetail)
+                    ?: cluster.items.firstNotNullOfOrNull { it.item.placeName },
             )
         }
-        LaunchedEffect(cluster.id) {
-            if (resolvedPlaceLabel.isNullOrBlank()) {
-                resolvedPlaceLabel = placeNameResolver.resolve(cluster.latitude, cluster.longitude)
+        LaunchedEffect(cluster.id, placeDetail) {
+            if (placeNameResolver.getCached(cluster.latitude, cluster.longitude, placeDetail) == null) {
+                val fresh = placeNameResolver.resolve(cluster.latitude, cluster.longitude, placeDetail)
+                if (!fresh.isNullOrBlank()) {
+                    resolvedPlaceLabel = fresh
+                }
             }
         }
         ModalBottomSheet(

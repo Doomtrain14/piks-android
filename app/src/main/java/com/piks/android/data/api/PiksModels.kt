@@ -360,6 +360,7 @@ data class PlacesResponse(
 @Serializable
 data class PlaceNameResponse(
     val label: String? = null,
+    val establishment: String? = null,
     val city: String? = null,
     val region: String? = null,
     val country: String? = null,

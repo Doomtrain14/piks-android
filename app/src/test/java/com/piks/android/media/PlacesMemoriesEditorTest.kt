@@ -42,6 +42,38 @@ class PlacesMemoriesEditorTest {
     }
 
     @Test
+    fun placeClustererComputesBoundedInitialCameraTargetAndColocation() {
+        val spotA = GeotaggedMedia(stubItem("a"), 14.5528, 121.0214)
+        val spotB = GeotaggedMedia(stubItem("b"), 14.5535, 121.0220)
+        val regional = GeotaggedMedia(stubItem("c"), 15.1450, 120.5887) // ~80 km away
+        val farAway = GeotaggedMedia(stubItem("d"), 35.6762, 139.6503)  // Tokyo
+
+        // Few nearby spots stay at fixed INITIAL_MAX_ZOOM instead of over-zooming
+        val fewTarget = PlaceClusterer.computeCameraTarget(listOf(spotA, spotB), initial = true)!!
+        assertEquals(PlaceClusterer.INITIAL_MAX_ZOOM, fewTarget.zoom, 1e-4)
+
+        // Regional multi-area photos fit all within [INITIAL_MIN_ZOOM, INITIAL_MAX_ZOOM]
+        val regionalTarget = PlaceClusterer.computeCameraTarget(listOf(spotA, regional), initial = true)!!
+        assertTrue(regionalTarget.zoom >= PlaceClusterer.INITIAL_MIN_ZOOM)
+        assertTrue(regionalTarget.zoom < PlaceClusterer.INITIAL_MAX_ZOOM)
+
+        // Intercontinental spread focuses on the densest region (Manila) instead of zooming out to world view
+        val globalTarget = PlaceClusterer.computeCameraTarget(listOf(spotA, spotB, farAway), initial = true)!!
+        assertTrue(globalTarget.zoom >= PlaceClusterer.INITIAL_MIN_ZOOM)
+        assertEquals(14.553, globalTarget.latitude, 0.05)
+
+        // Explicit Fit All allows zooming out to reveal every continent
+        val fitAllTarget = PlaceClusterer.computeCameraTarget(listOf(spotA, spotB, farAway), initial = false)!!
+        assertTrue(fitAllTarget.zoom < PlaceClusterer.INITIAL_MIN_ZOOM)
+
+        // Colocation distinguishes POI-safe tight clusters from wide multi-area clusters
+        val tightCluster = PlaceCluster("tight", 14.553, 121.0217, listOf(spotA, spotB))
+        val wideCluster = PlaceCluster("wide", 14.85, 120.80, listOf(spotA, regional))
+        assertTrue(PlaceClusterer.isColocated(tightCluster))
+        assertFalse(PlaceClusterer.isColocated(wideCluster))
+    }
+
+    @Test
     fun memoriesHelperGroupsPriorYearsOnSameMonthAndDayDescending() {
         val today = LocalDate.of(2026, 12, 7)
         val items = listOf(

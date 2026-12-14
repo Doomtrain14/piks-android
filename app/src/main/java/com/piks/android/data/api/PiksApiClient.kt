@@ -297,12 +297,13 @@ class PiksApiClient(
     suspend fun getPlacesMedia(): List<MediaItem> =
         requestJson("GET", "/api/media/places", serializer = PlacesResponse.serializer()).items
 
-    suspend fun getPlaceName(lat: Double, lng: Double): PlaceNameResponse {
+    suspend fun getPlaceName(lat: Double, lng: Double, detail: String = "poi"): PlaceNameResponse {
         val base = "${baseUrl()}/api/media/place-name".toHttpUrlOrNull()
             ?: throw ApiException(0, "Invalid server URL")
         val url = base.newBuilder()
-            .addQueryParameter("lat", String.format(java.util.Locale.US, "%.4f", lat))
-            .addQueryParameter("lng", String.format(java.util.Locale.US, "%.4f", lng))
+            .addQueryParameter("lat", String.format(java.util.Locale.US, "%.5f", lat))
+            .addQueryParameter("lng", String.format(java.util.Locale.US, "%.5f", lng))
+            .addQueryParameter("detail", detail)
             .build()
         val req = Request.Builder().url(url).get().build()
         return withContext(Dispatchers.IO) { executeAndParse(req, PlaceNameResponse.serializer()) }

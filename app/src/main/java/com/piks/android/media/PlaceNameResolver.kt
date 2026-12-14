@@ -12,15 +12,15 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Resolves GPS coordinates into human-readable place names (e.g. "Makati, Metro Manila, Philippines")
- * using rounded ~1.1km coordinate buckets cached in RAM + SharedPreferences.
- * Tries on-device Android Geocoder first, then falls back to Piks server's cached Nominatim endpoint.
+ * Resolves GPS coordinates into human-readable place names (including establishment/POI names when
+ * available, e.g. "Torch, Makati, Philippines") cached in RAM + SharedPreferences.
+ * Uses Piks server's cached Nominatim endpoint first, then falls back to Android Geocoder.
  */
 class PlaceNameResolver(
     private val context: Context,
     private val api: PiksApiClient,
 ) {
-    private val prefs = context.getSharedPreferences("piks_place_names_v1", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("piks_place_names_v2", Context.MODE_PRIVATE)
     private val cache = ConcurrentHashMap<String, String>()
     private val _version = MutableStateFlow(0L)
     val version: StateFlow<Long> = _version.asStateFlow()
@@ -33,23 +33,27 @@ class PlaceNameResolver(
         }
     }
 
-    fun coordKey(lat: Double, lng: Double): String =
-        String.format(Locale.US, "%.2f,%.2f", lat, lng)
+    fun coordKey(lat: Double, lng: Double, detail: String = "poi"): String =
+        if (detail == "area") {
+            String.format(Locale.US, "area:%.2f,%.2f", lat, lng)
+        } else {
+            String.format(Locale.US, "poi:%.4f,%.4f", lat, lng)
+        }
 
-    fun getCached(lat: Double?, lng: Double?): String? {
+    fun getCached(lat: Double?, lng: Double?, detail: String = "poi"): String? {
         if (!PlaceClusterer.isValidCoordinate(lat, lng)) return null
-        return cache[coordKey(lat!!, lng!!)]
+        return cache[coordKey(lat!!, lng!!, detail)]
     }
 
-    suspend fun resolve(lat: Double, lng: Double): String? {
+    suspend fun resolve(lat: Double, lng: Double, detail: String = "poi"): String? {
         if (!PlaceClusterer.isValidCoordinate(lat, lng)) return null
-        val key = coordKey(lat, lng)
+        val key = coordKey(lat, lng, detail)
         cache[key]?.let { return it }
 
         val resolved = withContext(Dispatchers.IO) {
             // 1. Try Piks server's cached Nominatim endpoint first (consistent across devices & works on de-Googled phones)
             val fromServer = try {
-                api.getPlaceName(lat, lng).label?.takeIf { it.isNotBlank() }
+                api.getPlaceName(lat, lng, detail).label?.takeIf { it.isNotBlank() }
             } catch (_: Exception) {
                 null
             }
@@ -62,11 +66,33 @@ class PlaceNameResolver(
                     val list = Geocoder(context, Locale.getDefault()).getFromLocation(lat, lng, 1)
                     val addr = list?.firstOrNull()
                     if (addr != null) {
+                        val city = addr.locality?.takeIf { it.isNotBlank() }
+                            ?: addr.subAdminArea?.takeIf { it.isNotBlank() }
+                        val region = addr.adminArea?.takeIf { it.isNotBlank() }
+                        val country = addr.countryName?.takeIf { it.isNotBlank() }
+                        val venue = if (detail == "poi") {
+                            addr.featureName?.trim()?.takeIf { fn ->
+                                fn.length >= 2 &&
+                                    !fn.matches(Regex("^\\d+[a-zA-Z]?$")) &&
+                                    !fn.equals(addr.subThoroughfare, ignoreCase = true) &&
+                                    !fn.equals(addr.thoroughfare, ignoreCase = true) &&
+                                    !fn.equals(city, ignoreCase = true) &&
+                                    !fn.equals(region, ignoreCase = true) &&
+                                    !fn.equals(country, ignoreCase = true)
+                            }
+                        } else {
+                            null
+                        }
                         val parts = buildList {
-                            addr.locality?.takeIf { it.isNotBlank() }?.let(::add)
-                                ?: addr.subAdminArea?.takeIf { it.isNotBlank() }?.let(::add)
-                            addr.adminArea?.takeIf { it.isNotBlank() && it !in this }?.let(::add)
-                            addr.countryName?.takeIf { it.isNotBlank() && it !in this }?.let(::add)
+                            if (venue != null) {
+                                add(venue)
+                                (city ?: region)?.takeIf { p -> none { it.equals(p, ignoreCase = true) } }?.let(::add)
+                                country?.takeIf { p -> none { it.equals(p, ignoreCase = true) } }?.let(::add)
+                            } else {
+                                city?.let(::add)
+                                region?.takeIf { p -> none { it.equals(p, ignoreCase = true) } }?.let(::add)
+                                country?.takeIf { p -> none { it.equals(p, ignoreCase = true) } }?.let(::add)
+                            }
                         }
                         parts.joinToString(", ").takeIf { it.isNotBlank() }
                     } else {
