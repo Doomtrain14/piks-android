@@ -402,33 +402,43 @@ fun GalleryScreen(
     val latestNextCursor by rememberUpdatedState(nextCursor)
     val latestLoading by rememberUpdatedState(loading)
     val latestOnLoadMore by rememberUpdatedState(onLoadMore)
-    val prefetchedIds = remember(vaultUnlocked, targetTilePx) { HashSet<String>() }
-    LaunchedEffect(gridState, timelineRows, vaultUnlocked, targetTilePx) {
+    val prefetchedIds = remember(vaultUnlocked, targetTilePx, shareKeyVersion) { HashSet<String>() }
+    LaunchedEffect(gridState, timelineRows, vaultUnlocked, targetTilePx, shareKeyVersion) {
         snapshotFlow {
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            Pair(lastVisible, gridState.isScrollInProgress)
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            val firstVisible = visible.firstOrNull()?.index ?: -1
+            val lastVisible = visible.lastOrNull()?.index ?: -1
+            Triple(firstVisible, lastVisible, gridState.isScrollInProgress)
         }
             .distinctUntilChanged()
-            .collect { (lastVisible, scrolling) ->
+            .collect { (firstVisible, lastVisible, scrolling) ->
                 if (lastVisible < 0) return@collect
                 if (latestNextCursor != null && !latestLoading && timelineRows.isNotEmpty() && lastVisible >= timelineRows.size - 16) {
                     latestOnLoadMore()
                 }
                 if (!scrolling) {
-                    val startRow = (lastVisible - headerSlotOffset + 1).coerceAtLeast(0)
-                    val endRow = (startRow + 18).coerceAtMost(timelineRows.lastIndex)
-                    for (rIdx in startRow..endRow) {
-                        val tile = timelineRows.getOrNull(rIdx) as? TimelineRowItem.MediaTile ?: continue
-                        val item = tile.item
-                        if (item.isEncrypted && !vaultUnlocked) continue
-                        if (prefetchedIds.add(item.id)) {
-                            val req = ImageRequest.Builder(context)
-                                .data(PiksImageRequest(item = item, fullSize = false, vaultUnlocked = vaultUnlocked, shareKeyVersion = shareKeyVersion))
-                                .size(targetTilePx, targetTilePx)
-                                .precision(Precision.INEXACT)
-                                .memoryCachePolicy(CachePolicy.ENABLED)
-                                .build()
-                            imageLoader.enqueue(req)
+                    val aheadStart = (lastVisible - headerSlotOffset + 1).coerceAtLeast(0)
+                    val aheadEnd = (aheadStart + 36).coerceAtMost(timelineRows.lastIndex)
+                    val behindEnd = (firstVisible - headerSlotOffset - 1).coerceAtMost(timelineRows.lastIndex)
+                    val behindStart = (behindEnd - 12).coerceAtLeast(0)
+                    val ranges = buildList {
+                        if (aheadStart <= aheadEnd) add(aheadStart..aheadEnd)
+                        if (behindStart <= behindEnd) add(behindStart..behindEnd)
+                    }
+                    for (range in ranges) {
+                        for (rIdx in range) {
+                            val tile = timelineRows.getOrNull(rIdx) as? TimelineRowItem.MediaTile ?: continue
+                            val item = tile.item
+                            if (item.isEncrypted && !vaultUnlocked) continue
+                            if (prefetchedIds.add(item.id)) {
+                                val req = ImageRequest.Builder(context)
+                                    .data(PiksImageRequest(item = item, fullSize = false, vaultUnlocked = vaultUnlocked, shareKeyVersion = shareKeyVersion))
+                                    .size(targetTilePx, targetTilePx)
+                                    .precision(Precision.INEXACT)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .build()
+                                imageLoader.enqueue(req)
+                            }
                         }
                     }
                 }

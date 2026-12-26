@@ -294,6 +294,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     val maxCacheSizeMb = container.settingsStore.maxCacheSizeMbFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsStore.DEFAULT_MAX_CACHE_MB)
 
+    val maxThumbCacheSizeMb = container.settingsStore.maxThumbCacheSizeMbFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsStore.DEFAULT_MAX_THUMB_CACHE_MB)
+
     val accentColorHex = container.settingsStore.accentColorHexFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsStore.DEFAULT_ACCENT_COLOR_HEX)
 
@@ -1255,20 +1258,41 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 container.mediaCache.trimToLimit(sizeMb.toLong() * 1024L * 1024L)
                 _cacheStats.value = container.mediaCache.getStats()
             }
-            showToast(if (sizeMb == 0) "Media disk cache turned off" else "Cache limit updated")
+            showToast(if (sizeMb == 0) "Media disk cache turned off" else "Media cache limit updated")
+        }
+    }
+
+    fun setMaxThumbCacheSizeMb(sizeMb: Int) {
+        viewModelScope.launch {
+            container.settingsStore.setMaxThumbCacheSizeMb(sizeMb)
+            withContext(Dispatchers.IO) {
+                container.mediaCache.trimThumbToLimit(sizeMb.toLong() * 1024L * 1024L)
+                _cacheStats.value = container.mediaCache.getStats()
+            }
+            showToast(if (sizeMb == 0) "Thumbnail cache turned off" else "Thumbnail cache limit updated")
         }
     }
 
     fun clearMediaCache() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                container.mediaCache.clearAll()
+                container.mediaCache.clearMediaOnly()
                 container.hdBitmapCache.evictAll()
+                _cacheStats.value = container.mediaCache.getStats()
+            }
+            showToast("App media cache cleared")
+        }
+    }
+
+    fun clearThumbCache() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                container.mediaCache.clearThumbCache()
                 container.imageLoader.memoryCache?.clear()
                 container.imageLoader.diskCache?.clear()
                 _cacheStats.value = container.mediaCache.getStats()
             }
-            showToast("App media cache cleared")
+            showToast("Thumbnail cache cleared")
         }
     }
 

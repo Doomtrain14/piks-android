@@ -228,6 +228,7 @@ private fun PiksRootApp(
     val gridSpacing by viewModel.gridSpacing.collectAsState()
     val backupSettings by viewModel.backupSettings.collectAsState()
     val maxCacheSizeMb by viewModel.maxCacheSizeMb.collectAsState()
+    val maxThumbCacheSizeMb by viewModel.maxThumbCacheSizeMb.collectAsState()
     val cacheStats by viewModel.cacheStats.collectAsState()
     val appLockSettings by viewModel.appLockSettings.collectAsState()
     val isAppLocked by viewModel.isAppLocked.collectAsState()
@@ -863,6 +864,7 @@ private fun PiksRootApp(
                             backupSettings = backupSettings,
                             backedUpCount = backedUpCount,
                             maxCacheSizeMb = maxCacheSizeMb,
+                            maxThumbCacheSizeMb = maxThumbCacheSizeMb,
                             cacheStats = cacheStats,
                             localCleanupScan = state.localCleanupScan,
                             scanningLocalCleanup = state.scanningLocalCleanup,
@@ -880,7 +882,9 @@ private fun PiksRootApp(
                             onSetGridAspect = viewModel::setGridAspect,
                             onSetGridSpacing = viewModel::setGridSpacing,
                             onSetMaxCacheSizeMb = viewModel::setMaxCacheSizeMb,
+                            onSetMaxThumbCacheSizeMb = viewModel::setMaxThumbCacheSizeMb,
                             onClearCache = viewModel::clearMediaCache,
+                            onClearThumbCache = viewModel::clearThumbCache,
                             onRefreshCacheStats = viewModel::refreshCacheStats,
                             onScanLocalCleanup = viewModel::scanLocalCleanup,
                             onClearLocalCleanupSummary = viewModel::clearLocalCleanupSummary,

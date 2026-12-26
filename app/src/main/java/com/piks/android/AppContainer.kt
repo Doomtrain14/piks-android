@@ -54,9 +54,13 @@ class AppContainer(context: Context) {
     @Volatile
     private var cachedMaxCacheBytes: Long = SettingsStore.DEFAULT_MAX_CACHE_MB * 1024L * 1024L
 
+    @Volatile
+    private var cachedMaxThumbCacheBytes: Long = SettingsStore.DEFAULT_MAX_THUMB_CACHE_MB * 1024L * 1024L
+
     val mediaCache = PiksMediaCache(
         rootDir = File(appContext.cacheDir, "piks_media_cache"),
         maxBytesProvider = { cachedMaxCacheBytes },
+        maxThumbBytesProvider = { cachedMaxThumbCacheBytes },
     )
 
     /**
@@ -79,6 +83,13 @@ class AppContainer(context: Context) {
                 val limit = sizeMb.toLong() * 1024L * 1024L
                 cachedMaxCacheBytes = limit
                 mediaCache.trimToLimit(limit)
+            }
+        }
+        appScope.launch {
+            settingsStore.maxThumbCacheSizeMbFlow.collect { sizeMb ->
+                val limit = sizeMb.toLong() * 1024L * 1024L
+                cachedMaxThumbCacheBytes = limit
+                mediaCache.trimThumbToLimit(limit)
             }
         }
     }

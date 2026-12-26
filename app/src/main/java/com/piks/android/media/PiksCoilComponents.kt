@@ -226,6 +226,25 @@ class PiksImageFetcherFactory(
             )
         }
 
+        // Encrypted thumbnail ciphertext survives Vault lock — decrypt locally in <1 ms with zero network I/O
+        if (useThumb) {
+            val cachedCipher = mediaCache.getThumbCipher(item.id)
+            if (cachedCipher != null) {
+                val decrypted = withContext(decryptDispatcher) {
+                    val fileKey = vaultManager.unwrapItemFileKey(item)
+                        ?: throw IllegalStateException("Unable to unwrap file key")
+                    try {
+                        PiksCryptoEngine.decryptBufferPiks1(cachedCipher, fileKey)
+                    } finally {
+                        fileKey.fill(0)
+                    }
+                }
+                vaultManager.putCachedDecryptedThumb(item.id, decrypted)
+                mediaCache.putAsync(diskKey, decrypted, vault = true)
+                return@Fetcher toSourceResult(decrypted, "image/jpeg", DataSource.DISK)
+            }
+        }
+
         // Encrypted video uploaded without a stored thumbnail: extract a poster frame via HTTP 206
         // byte-range streaming and upload the encrypted thumbnail back to the server so future loads are instant.
         if (item.isVideo && !data.fullSize && !item.hasThumb) {
@@ -236,6 +255,9 @@ class PiksImageFetcherFactory(
         }
 
         val encBytes = api.fetchBytes(url)
+        if (useThumb) {
+            mediaCache.putThumbCipherAsync(item.id, encBytes)
+        }
         val decrypted = withContext(decryptDispatcher) {
             val fileKey = vaultManager.unwrapItemFileKey(item)
                 ?: throw IllegalStateException("Unable to unwrap file key")
@@ -315,6 +337,7 @@ class PiksImageFetcherFactory(
                 thumbUploadScope.launch {
                     try {
                         val encThumb = PiksCryptoEngine.encryptBufferPiks1(jpegBytes, uploadKey)
+                        mediaCache.putThumbCipherAsync(item.id, encThumb)
                         api.updateEncryptedThumb(item.id, encThumb)
                     } catch (_: Throwable) {
                     } finally {
@@ -404,8 +427,15 @@ class PiksAlbumCoverFetcherFactory(
         }
 
         val item = api.getMedia(data.coverMediaId)
-        val url = if (item.hasThumb) api.mediaThumbUrl(item.id) else api.mediaBlobUrl(item.id)
-        val encBytes = api.fetchBytes(url)
+        val cachedCipher = withContext(Dispatchers.IO) { mediaCache.getThumbCipher(item.id) }
+        val encBytes = cachedCipher ?: run {
+            val url = if (item.hasThumb) api.mediaThumbUrl(item.id) else api.mediaBlobUrl(item.id)
+            val fetched = api.fetchBytes(url)
+            if (item.hasThumb) {
+                mediaCache.putThumbCipherAsync(item.id, fetched)
+            }
+            fetched
+        }
         val decrypted = withContext(Dispatchers.Default) {
             val fileKey = vaultManager.unwrapItemFileKey(item)
                 ?: throw IllegalStateException("Unable to unwrap file key")
@@ -421,7 +451,7 @@ class PiksAlbumCoverFetcherFactory(
         SourceFetchResult(
             source = ImageSource(Buffer().write(decrypted), FileSystem.SYSTEM),
             mimeType = "image/jpeg",
-            dataSource = DataSource.NETWORK,
+            dataSource = if (cachedCipher != null) DataSource.DISK else DataSource.NETWORK,
         )
     }
 }

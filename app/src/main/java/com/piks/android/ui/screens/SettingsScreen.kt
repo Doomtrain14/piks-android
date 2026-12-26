@@ -68,6 +68,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -165,6 +166,7 @@ fun SettingsScreen(
     backupSettings: BackupSettings,
     backedUpCount: Int,
     maxCacheSizeMb: Int,
+    maxThumbCacheSizeMb: Int,
     cacheStats: MediaCacheStats,
     localCleanupScan: LocalCleanupScanResult,
     scanningLocalCleanup: Boolean,
@@ -182,7 +184,9 @@ fun SettingsScreen(
     onSetGridAspect: (GridAspect) -> Unit,
     onSetGridSpacing: (GridSpacing) -> Unit,
     onSetMaxCacheSizeMb: (Int) -> Unit,
+    onSetMaxThumbCacheSizeMb: (Int) -> Unit,
     onClearCache: () -> Unit,
+    onClearThumbCache: () -> Unit,
     onRefreshCacheStats: () -> Unit,
     onScanLocalCleanup: (clearSummary: Boolean) -> Unit,
     onClearLocalCleanupSummary: () -> Unit,
@@ -238,6 +242,7 @@ fun SettingsScreen(
     var showCustomAccentDialog by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
     var showCacheSheet by remember { mutableStateOf(false) }
+    var showThumbCacheSheet by remember { mutableStateOf(false) }
     var showVaultSheet by remember { mutableStateOf(false) }
     var showAppLockSheet by remember { mutableStateOf(false) }
     var showFreeUpSpaceSheet by remember { mutableStateOf(false) }
@@ -642,6 +647,25 @@ fun SettingsScreen(
                 onClick = {
                     onRefreshCacheStats()
                     showCacheSheet = true
+                },
+            )
+
+            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+            val maxThumbBytes = maxThumbCacheSizeMb.toLong() * 1024L * 1024L
+            SettingsNavRow(
+                title = "Thumbnail Cache",
+                subtitle = if (maxThumbCacheSizeMb == 0) {
+                    "Off"
+                } else {
+                    "${FormatUtils.formatBytes(cacheStats.thumbUsedBytes)} used · ${FormatUtils.formatBytes(maxThumbBytes)} max"
+                },
+                leading = {
+                    SettingsIconBadge(icon = Icons.Outlined.Image, tint = c.accent, containerColor = c.accentSoft)
+                },
+                onClick = {
+                    onRefreshCacheStats()
+                    showThumbCacheSheet = true
                 },
             )
 
@@ -1097,6 +1121,84 @@ fun SettingsScreen(
                     enabled = cacheStats.usedBytes > 0L,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onClearCache,
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
+    if (showThumbCacheSheet) {
+        val maxThumbBytes = maxThumbCacheSizeMb.toLong() * 1024L * 1024L
+        val thumbUsageFraction = if (maxThumbBytes > 0L) {
+            (cacheStats.thumbUsedBytes.toDouble() / maxThumbBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showThumbCacheSheet = false },
+            containerColor = c.surface,
+            contentColor = c.ink,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("Thumbnail Cache", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                Text(
+                    text = "Dedicated cache for gallery thumbnails so streaming videos or full-size photos never evict them. Encrypted thumbnails stay cached as ciphertext across Vault locks and decrypt instantly on unlock.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            "Used: ${FormatUtils.formatBytes(cacheStats.thumbUsedBytes)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.ink,
+                        )
+                        Text(
+                            if (maxThumbCacheSizeMb == 0) "Cache Off" else "Limit: ${FormatUtils.formatBytes(maxThumbBytes)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.subtle,
+                        )
+                    }
+                    if (maxThumbCacheSizeMb > 0) {
+                        LinearProgressIndicator(
+                            progress = { thumbUsageFraction },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                            color = c.accent,
+                            trackColor = c.border,
+                        )
+                    }
+                    if (cacheStats.thumbCipherBytes > 0L) {
+                        Text(
+                            text = "Includes ${FormatUtils.formatBytes(cacheStats.thumbCipherBytes)} encrypted thumbnail ciphertext (safe while Vault is locked).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.subtle,
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Maximum thumbnail cache size", style = MaterialTheme.typography.labelMedium, color = c.muted)
+                    PiksSegmentedBar(
+                        options = listOf(0 to "Off", 50 to "50M", 100 to "100M", 250 to "250M", 500 to "500M", 1024 to "1G"),
+                        selected = maxThumbCacheSizeMb,
+                        onSelect = onSetMaxThumbCacheSizeMb,
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                PiksSecondaryButton(
+                    text = "Clear Thumbnail Cache (${FormatUtils.formatBytes(cacheStats.thumbUsedBytes)})",
+                    enabled = cacheStats.thumbUsedBytes > 0L,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onClearThumbCache,
                 )
                 Spacer(Modifier.height(14.dp))
             }

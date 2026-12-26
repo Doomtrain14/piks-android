@@ -90,6 +90,60 @@ class MediaCacheAndAppLockTest {
     }
 
     @Test
+    fun thumbnailCacheIsIsolatedFromMediaPoolAndCiphertextSurvivesVaultLock() {
+        var mediaBudget = 1500L
+        var thumbBudget = 2500L
+        val cache = PiksMediaCache(
+            rootDir = tempFolder.newFolder("cache_thumbs"),
+            maxBytesProvider = { mediaBudget },
+            maxThumbBytesProvider = { thumbBudget },
+        )
+
+        val thumb1 = ByteArray(800) { 7 }
+        val thumbCipher = ByteArray(900) { 9 }
+        val thumbVaultPlain = ByteArray(700) { 5 }
+        cache.put(PiksMediaCache.thumbKey("t1"), thumb1, vault = false)
+        cache.putThumbCipher("enc1", thumbCipher)
+        cache.put(PiksMediaCache.thumbKey("enc1"), thumbVaultPlain, vault = true)
+
+        // Filling and evicting the full media pool must NEVER evict thumbnails
+        cache.put(PiksMediaCache.photoKey("p1"), ByteArray(1000) { 1 }, vault = false)
+        Thread.sleep(15)
+        cache.put(PiksMediaCache.photoKey("p2"), ByteArray(1000) { 2 }, vault = false)
+
+        assertArrayEquals(thumb1, cache.get(PiksMediaCache.thumbKey("t1"), vault = false))
+        assertArrayEquals(thumbCipher, cache.getThumbCipher("enc1"))
+        assertArrayEquals(thumbVaultPlain, cache.get(PiksMediaCache.thumbKey("enc1"), vault = true))
+
+        // Locking Vault clears decrypted vault thumbnails (`thumbs_vault/`), preserving opaque ciphertext (`thumbs_cipher/`)
+        cache.clearVaultCache()
+        assertNull(cache.get(PiksMediaCache.thumbKey("enc1"), vault = true))
+        assertArrayEquals(thumbCipher, cache.getThumbCipher("enc1"))
+        assertArrayEquals(thumb1, cache.get(PiksMediaCache.thumbKey("t1"), vault = false))
+
+        val stats = cache.getStats()
+        assertEquals(1700L, stats.thumbUsedBytes)
+        assertEquals(900L, stats.thumbCipherBytes)
+        assertEquals(2, stats.thumbFileCount)
+
+        // Lowering thumbnail budget trims only thumbnails, leaving full media untouched
+        thumbBudget = 1000L
+        cache.trimThumbToLimit(thumbBudget)
+        assertTrue(cache.getStats().thumbUsedBytes <= 1000L)
+        assertNotNull(cache.get(PiksMediaCache.photoKey("p2"), vault = false))
+
+        // clearThumbCache clears only thumbnails; clearAll clears everything including ciphertext
+        cache.clearThumbCache()
+        assertEquals(0L, cache.getStats().thumbUsedBytes)
+        assertNull(cache.getThumbCipher("enc1"))
+        assertNotNull(cache.get(PiksMediaCache.photoKey("p2"), vault = false))
+
+        cache.clearAll()
+        assertEquals(0L, cache.getStats().usedBytes)
+        assertEquals(0L, cache.getStats().thumbUsedBytes)
+    }
+
+    @Test
     fun pinHasherSaltedVerificationWorks() {
         val hash1 = PinHasher.hashPin("2468")
         val hash2 = PinHasher.hashPin("2468")

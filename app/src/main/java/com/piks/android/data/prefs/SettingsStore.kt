@@ -191,6 +191,10 @@ class SettingsStore(private val context: Context) {
         prefs[KEY_MAX_CACHE_MB] ?: DEFAULT_MAX_CACHE_MB
     }
 
+    val maxThumbCacheSizeMbFlow: Flow<Int> = context.piksDataStore.data.map { prefs ->
+        prefs[KEY_MAX_THUMB_CACHE_MB] ?: DEFAULT_MAX_THUMB_CACHE_MB
+    }
+
     val accentColorHexFlow: Flow<String> = context.piksDataStore.data.map { prefs ->
         prefs[KEY_ACCENT_COLOR_HEX] ?: DEFAULT_ACCENT_COLOR_HEX
     }
@@ -310,6 +314,12 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setMaxCacheSizeMb(sizeMb: Int) {
         context.piksDataStore.edit { it[KEY_MAX_CACHE_MB] = sizeMb.coerceIn(0, 10240) }
+    }
+
+    suspend fun getMaxThumbCacheSizeMb(): Int = maxThumbCacheSizeMbFlow.first()
+
+    suspend fun setMaxThumbCacheSizeMb(sizeMb: Int) {
+        context.piksDataStore.edit { it[KEY_MAX_THUMB_CACHE_MB] = sizeMb.coerceIn(0, 2048) }
     }
 
     suspend fun setAccentColorHex(hex: String) {
@@ -454,6 +464,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_BACKUP_ALBUM_ID = stringPreferencesKey("backup_album_id")
         private val KEY_LAST_SCAN_MS = longPreferencesKey("last_scan_epoch_ms")
         private val KEY_MAX_CACHE_MB = intPreferencesKey("max_cache_size_mb")
+        private val KEY_MAX_THUMB_CACHE_MB = intPreferencesKey("max_thumb_cache_size_mb")
         private val KEY_ACCENT_COLOR_HEX = stringPreferencesKey("accent_color_hex")
         private val KEY_APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
         private val KEY_APP_LOCK_BIOMETRIC = booleanPreferencesKey("app_lock_biometric")
@@ -464,6 +475,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_ALBUM_SORT = stringPreferencesKey("album_sort")
 
         const val DEFAULT_MAX_CACHE_MB = 512
+        const val DEFAULT_MAX_THUMB_CACHE_MB = 100
         const val DEFAULT_ACCENT_COLOR_HEX = "#448AFF"
 
         private val HEX_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
