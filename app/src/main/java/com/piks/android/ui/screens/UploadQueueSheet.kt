@@ -115,6 +115,8 @@ fun UploadQueueSheet(
     defaultAlbumId: String?,
     vaultStatus: VaultStatus,
     diagnosticBanner: BackupDiagnosticBanner? = null,
+    isStagingUploads: Boolean = false,
+    stagingUploadsLabel: String? = null,
     pendingSharedUris: List<Uri> = emptyList(),
     onConfirmSharedUpload: (
         uris: List<Uri>,
@@ -529,6 +531,7 @@ fun UploadQueueSheet(
                         PiksPrimaryButton(
                             text = "Upload ${pendingSharedUris.size}",
                             modifier = Modifier.weight(1f),
+                            loading = isStagingUploads,
                             onClick = {
                                 if (sessionEncrypt && vaultStatus == VaultStatus.NOT_SETUP) {
                                     onOpenVaultSetup()
@@ -551,8 +554,9 @@ fun UploadQueueSheet(
                 }
             } else {
                 PiksPrimaryButton(
-                    text = "Select Photos & Videos",
+                    text = if (isStagingUploads) (stagingUploadsLabel ?: "Preparing media…") else "Select Photos & Videos",
                     modifier = Modifier.fillMaxWidth(),
+                    loading = isStagingUploads,
                     onClick = {
                         if (sessionEncrypt && vaultStatus == VaultStatus.NOT_SETUP) {
                             onOpenVaultSetup()
@@ -570,6 +574,30 @@ fun UploadQueueSheet(
                         )
                     },
                 )
+            }
+
+            if (isStagingUploads) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.accentSoft)
+                        .border(1.dp, c.accent.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = stagingUploadsLabel ?: "Preparing media for upload…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.accentInk,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                        color = c.accent,
+                        trackColor = c.accent.copy(alpha = 0.2f),
+                    )
+                }
             }
 
             HorizontalDivider(color = c.border)

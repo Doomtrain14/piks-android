@@ -187,16 +187,18 @@ class MainActivity : FragmentActivity() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
                 }
-                val uris = if (!extraUris.isNullOrEmpty()) {
-                    extraUris
-                } else {
-                    val clip = intent.clipData
-                    if (clip != null && clip.itemCount > 0) {
-                        (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+                val uris = (
+                    if (!extraUris.isNullOrEmpty()) {
+                        extraUris
                     } else {
-                        emptyList()
+                        val clip = intent.clipData
+                        if (clip != null && clip.itemCount > 0) {
+                            (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+                        } else {
+                            emptyList()
+                        }
                     }
-                }
+                ).distinct()
                 if (uris.isNotEmpty()) {
                     pendingSharedUris = uris
                 }
@@ -1084,6 +1086,8 @@ private fun PiksRootApp(
             defaultAlbumId = state.selectedAlbumId,
             vaultStatus = vaultStatus,
             diagnosticBanner = backupDiagnosticBanner,
+            isStagingUploads = state.isStagingUploads,
+            stagingUploadsLabel = state.stagingUploadsLabel,
             pendingSharedUris = pendingSharedUris,
             onConfirmSharedUpload = { uris, encrypt, quality, saverTarget, albumId ->
                 viewModel.enqueueManualUploads(
@@ -1093,8 +1097,8 @@ private fun PiksRootApp(
                     storageSaverTarget = saverTarget,
                     albumId = albumId,
                     origin = UploadOrigin.SHARE,
+                    onAccepted = onConsumeSharedUris,
                 )
-                onConsumeSharedUris()
             },
             onCancelSharedUpload = onConsumeSharedUris,
             onPickMedia = { encrypt, quality, saverTarget, albumId ->

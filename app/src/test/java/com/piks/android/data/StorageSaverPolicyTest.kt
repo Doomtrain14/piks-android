@@ -11,6 +11,7 @@ import com.piks.android.data.upload.BackupConditionBlocker
 import com.piks.android.data.upload.BackupConditionEvaluator
 import com.piks.android.data.upload.BackupDiagnosticSeverity
 import com.piks.android.data.upload.BackgroundUploadScheduler
+import com.piks.android.data.upload.MediaMetadataExtractor
 import com.piks.android.data.upload.MediaPermissionLevel
 import com.piks.android.data.upload.StorageSaverPolicy
 import com.piks.android.data.upload.UploadQueueWorker
@@ -298,5 +299,29 @@ class StorageSaverPolicyTest {
         assertTrue(manualReq.workSpec.expedited)
         assertFalse(manualReq.workSpec.constraints.requiresCharging())
         assertFalse(manualReq.workSpec.constraints.requiresBatteryNotLow())
+    }
+
+    @Test
+    fun resolveMediaMimeTypeFallsBackFromGenericProviderMimeForSharedVideosAndPhotos() {
+        assertEquals(
+            "video/mp4",
+            MediaMetadataExtractor.resolveMediaMimeType("application/octet-stream", "VID_20261226.mp4"),
+        )
+        assertEquals(
+            "video/quicktime",
+            MediaMetadataExtractor.resolveMediaMimeType("*/*", "IMG_1234.MOV"),
+        )
+        assertEquals(
+            "image/heic",
+            MediaMetadataExtractor.resolveMediaMimeType(null, "IMG_5678.HEIC"),
+        )
+        assertEquals(
+            "video/mp4",
+            MediaMetadataExtractor.resolveMediaMimeType("video/mp4", "clip"),
+        )
+        assertEquals(
+            "application/pdf",
+            MediaMetadataExtractor.resolveMediaMimeType("application/pdf", "notes.pdf"),
+        )
     }
 }

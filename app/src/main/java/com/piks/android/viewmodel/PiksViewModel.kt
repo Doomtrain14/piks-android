@@ -207,6 +207,8 @@ data class MainUiState(
     val isOnline: Boolean = true,
     val serverUnreachable: Boolean = false,
     val showUploadSheet: Boolean = false,
+    val isStagingUploads: Boolean = false,
+    val stagingUploadsLabel: String? = null,
     val showVaultSetup: Boolean = false,
     val showVaultUnlock: Boolean = false,
     val showRotatePassphrase: Boolean = false,
@@ -3561,6 +3563,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         storageSaverTarget: StorageSaverTarget = backupSettings.value.storageSaverTarget,
         albumId: String?,
         origin: String = UploadOrigin.MANUAL,
+        onAccepted: (() -> Unit)? = null,
     ) {
         if (uris.isEmpty()) return
         if (encrypt && container.vaultManager.getBackgroundKeys() == null) {
@@ -3568,17 +3571,43 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             showToast("Unlock your Vault to upload encrypted files")
             return
         }
+        onAccepted?.invoke()
         viewModelScope.launch {
-            val added = container.uploadScheduler.enqueueManualUris(
-                uris = uris,
-                encrypt = encrypt,
-                uploadQuality = uploadQuality,
-                storageSaverTarget = storageSaverTarget,
-                albumId = albumId,
-                origin = origin,
-            )
-            if (added > 0) {
-                showToast("Queued $added ${if (added == 1) "item" else "items"} for background upload")
+            _state.update {
+                it.copy(
+                    isStagingUploads = true,
+                    stagingUploadsLabel = "Preparing ${uris.size} ${if (uris.size == 1) "item" else "items"}…",
+                )
+            }
+            try {
+                val added = container.uploadScheduler.enqueueManualUris(
+                    uris = uris,
+                    encrypt = encrypt,
+                    uploadQuality = uploadQuality,
+                    storageSaverTarget = storageSaverTarget,
+                    albumId = albumId,
+                    origin = origin,
+                    onProgress = { current, total ->
+                        _state.update {
+                            it.copy(
+                                isStagingUploads = true,
+                                stagingUploadsLabel = "Preparing item $current of $total…",
+                            )
+                        }
+                    },
+                )
+                if (added > 0 && added == uris.size) {
+                    showToast("Queued $added ${if (added == 1) "item" else "items"} for background upload")
+                } else if (added > 0) {
+                    val skipped = uris.size - added
+                    showToast("Queued $added ${if (added == 1) "item" else "items"} ($skipped unsupported or unreadable)")
+                } else {
+                    showToast("Could not read selected media for upload")
+                }
+            } finally {
+                _state.update {
+                    it.copy(isStagingUploads = false, stagingUploadsLabel = null)
+                }
             }
         }
     }

@@ -61,7 +61,7 @@ object MediaMetadataExtractor {
             }
         }
 
-        val mimeType = resolver.getType(uri) ?: guessMimeFromName(displayName)
+        val mimeType = resolveMediaMimeType(resolver.getType(uri), displayName)
         val mediaType = when {
             mimeType.startsWith("video/") -> "video"
             mimeType.startsWith("image/") -> "photo"
@@ -73,6 +73,24 @@ object MediaMetadataExtractor {
             mediaType = mediaType,
             fileSize = maxOf(0L, fileSize),
         )
+    }
+
+    /**
+     * Resolves an image/video MIME type, falling back to filename extension when a share provider
+     * returns null, wildcard mime types, or generic application/octet-stream.
+     */
+    fun resolveMediaMimeType(rawMime: String?, displayName: String): String {
+        val normalized = rawMime?.trim()?.lowercase().orEmpty()
+        if ((normalized.startsWith("image/") || normalized.startsWith("video/")) &&
+            !normalized.endsWith("/*")
+        ) {
+            return normalized
+        }
+        val guessed = guessMimeFromName(displayName)
+        if (guessed.startsWith("image/") || guessed.startsWith("video/")) {
+            return guessed
+        }
+        return normalized.ifBlank { guessed }
     }
 
     fun extract(

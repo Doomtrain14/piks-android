@@ -49,12 +49,15 @@ class BackgroundUploadScheduler(
         albumId: String?,
         origin: String = UploadOrigin.MANUAL,
         copyToCache: Boolean = true,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null,
     ): Int = withContext(Dispatchers.IO) {
-        val tasks = mutableListOf<UploadTaskEntity>()
+        var addedCount = 0
+        var workerEnqueued = false
         val cacheDir = File(context.cacheDir, "piks_upload_queue").apply { mkdirs() }
-        val now = System.currentTimeMillis()
+        val total = uris.size
 
-        for (uri in uris) {
+        for ((index, uri) in uris.withIndex()) {
+            onProgress?.invoke(index + 1, total)
             val meta = MediaMetadataExtractor.resolveUriMeta(context, uri) ?: continue
             var targetUriString = uri.toString()
             var actualSize = meta.fileSize
@@ -67,7 +70,9 @@ class BackgroundUploadScheduler(
                 val dest = File(cacheDir, "${UUID.randomUUID()}.$safeExt")
                 try {
                     context.contentResolver.openInputStream(uri)?.use { input ->
-                        dest.outputStream().use { output -> input.copyTo(output) }
+                        dest.outputStream().buffered(64 * 1024).use { output ->
+                            input.copyTo(output, bufferSize = 64 * 1024)
+                        }
                     }
                     if (dest.exists() && dest.length() > 0L) {
                         targetUriString = Uri.fromFile(dest).toString()
@@ -93,7 +98,8 @@ class BackgroundUploadScheduler(
                 StorageSaverTarget.IMAGES_ONLY -> meta.mediaType == "photo"
                 StorageSaverTarget.VIDEOS_ONLY -> meta.mediaType == "video"
             }
-            tasks += UploadTaskEntity(
+            val now = System.currentTimeMillis()
+            val task = UploadTaskEntity(
                 uriString = targetUriString,
                 displayName = meta.displayName,
                 mimeType = meta.mimeType,
@@ -111,13 +117,19 @@ class BackgroundUploadScheduler(
                 createdAtMs = now,
                 updatedAtMs = now,
             )
+            // Insert each task as soon as it is staged so multi-video shares appear in the queue immediately
+            db.uploadQueueDao().insertAll(listOf(task))
+            addedCount += 1
+            if (!workerEnqueued) {
+                workerEnqueued = true
+                enqueueUploadWorker(respectBackupConstraints = false)
+            }
         }
 
-        if (tasks.isNotEmpty()) {
-            db.uploadQueueDao().insertAll(tasks)
-            enqueueUploadWorker(respectBackupConstraints = false)
+        if (addedCount > 0) {
+            wakeUploadWorkerIfIdle(respectBackupConstraints = false, forceImmediate = true)
         }
-        tasks.size
+        addedCount
     }
 
     fun observeUploadWorkerDiagnostic(): Flow<UploadWorkerDiagnostic> =
