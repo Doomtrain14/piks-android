@@ -1,6 +1,7 @@
 package com.piks.android.data
 
 import com.piks.android.data.api.AdminUserSummary
+import com.piks.android.data.api.AlbumAddFeedbackFormatter
 import com.piks.android.data.db.UploadQueueOrdering
 import com.piks.android.data.db.UploadTaskEntity
 import com.piks.android.data.db.UploadTaskStatus
@@ -322,6 +323,70 @@ class StorageSaverPolicyTest {
         assertEquals(
             "application/pdf",
             MediaMetadataExtractor.resolveMediaMimeType("application/pdf", "notes.pdf"),
+        )
+    }
+
+    @Test
+    fun albumAddFeedbackFormatterSeparatesAddedMediaAndDuplicates() {
+        val items = listOf(
+            AlbumAddFeedbackFormatter.SelectedItem("1", "photo", alreadyInAlbumLocally = false),
+            AlbumAddFeedbackFormatter.SelectedItem("2", "photo", alreadyInAlbumLocally = true),
+            AlbumAddFeedbackFormatter.SelectedItem("3", "video", alreadyInAlbumLocally = false),
+        )
+
+        assertEquals(
+            "Added 1 photo and 1 video to \"Trip\" (1 already in album)",
+            AlbumAddFeedbackFormatter.format(
+                albumName = "Trip",
+                selectedItems = items,
+                totalRequested = 3,
+                serverAdded = 2,
+            ),
+        )
+
+        assertEquals(
+            "Added 2 photos and 1 video to \"Trip\"",
+            AlbumAddFeedbackFormatter.format(
+                albumName = "Trip",
+                selectedItems = items,
+                totalRequested = 3,
+                serverAdded = 3,
+            ),
+        )
+
+        assertEquals(
+            "3 already in \"Trip\"",
+            AlbumAddFeedbackFormatter.format(
+                albumName = "Trip",
+                selectedItems = items,
+                totalRequested = 3,
+                serverAdded = 0,
+            ),
+        )
+
+        assertEquals(
+            "Already in \"Trip\"",
+            AlbumAddFeedbackFormatter.format(
+                albumName = "Trip",
+                selectedItems = listOf(items[1]),
+                totalRequested = 1,
+                serverAdded = 0,
+            ),
+        )
+
+        val allPhotos = listOf(
+            AlbumAddFeedbackFormatter.SelectedItem("p1", "photo", alreadyInAlbumLocally = false),
+            AlbumAddFeedbackFormatter.SelectedItem("p2", "photo", alreadyInAlbumLocally = false),
+            AlbumAddFeedbackFormatter.SelectedItem("p3", "photo", alreadyInAlbumLocally = false),
+        )
+        assertEquals(
+            "Added 1 photo to \"Family\" (2 already in album)",
+            AlbumAddFeedbackFormatter.format(
+                albumName = "Family",
+                selectedItems = allPhotos,
+                totalRequested = 3,
+                serverAdded = 1,
+            ),
         )
     }
 }

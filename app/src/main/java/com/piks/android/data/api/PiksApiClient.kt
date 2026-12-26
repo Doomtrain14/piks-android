@@ -827,7 +827,7 @@ class PiksApiClient(
         albumId: String,
         mediaIds: List<String>,
         sharedKeys: List<Triple<String, String, String>> = emptyList(),
-    ): AlbumSummary {
+    ): AddAlbumItemsResponse {
         val body = buildJsonObject {
             put("mediaIds", buildJsonArray { mediaIds.forEach { add(JsonPrimitive(it)) } })
             if (sharedKeys.isNotEmpty()) {
@@ -847,7 +847,7 @@ class PiksApiClient(
                 )
             }
         }
-        return requestJson("POST", "/api/albums/${encodeSegment(albumId)}/items", body, AlbumResponse.serializer()).album
+        return requestJson("POST", "/api/albums/${encodeSegment(albumId)}/items", body, AddAlbumItemsResponse.serializer())
     }
 
     suspend fun removeAlbumItems(albumId: String, mediaIds: List<String>): AlbumSummary {

@@ -58,6 +58,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -89,6 +90,7 @@ import com.piks.android.data.upload.BackupDiagnosticBanner
 import com.piks.android.data.upload.BackupDiagnosticSeverity
 import com.piks.android.media.PiksImageRequest
 import com.piks.android.ui.components.FormatUtils
+import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSecondaryButton
 import com.piks.android.ui.components.PiksSegmentedBar
@@ -152,7 +154,9 @@ fun UploadQueueSheet(
     var sessionEncrypt by remember(defaultEncrypt) { mutableStateOf(defaultEncrypt) }
     var sessionQuality by remember(defaultQuality) { mutableStateOf(defaultQuality) }
     var sessionSaverTarget by remember(defaultSaverTarget) { mutableStateOf(defaultSaverTarget) }
+    var showCancelShareConfirm by remember { mutableStateOf(false) }
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val displayTasks = remember(tasks) { UploadQueueOrdering.sortForDisplay(tasks) }
     val activeDownloadCount = remember(downloadTasks) { downloadTasks.count { it.status.isActive } }
     val effectiveTab = if (pendingSharedUris.isNotEmpty()) TransfersTab.UPLOADS else activeTab
@@ -170,9 +174,13 @@ fun UploadQueueSheet(
     }
 
     ModalBottomSheet(
+        sheetState = sheetState,
         onDismissRequest = {
-            if (pendingSharedUris.isNotEmpty()) onCancelSharedUpload()
-            onDismiss()
+            if (pendingSharedUris.isNotEmpty()) {
+                showCancelShareConfirm = true
+            } else {
+                onDismiss()
+            }
         },
         containerColor = c.surface,
         contentColor = c.ink,
@@ -522,11 +530,9 @@ fun UploadQueueSheet(
                     ) {
                         PiksSecondaryButton(
                             text = "Cancel",
+                            danger = true,
                             modifier = Modifier.weight(1f),
-                            onClick = {
-                                onCancelSharedUpload()
-                                onDismiss()
-                            },
+                            onClick = { showCancelShareConfirm = true },
                         )
                         PiksPrimaryButton(
                             text = "Upload ${pendingSharedUris.size}",
@@ -696,6 +702,22 @@ fun UploadQueueSheet(
             Spacer(Modifier.height(10.dp))
             }
         }
+    }
+
+    if (showCancelShareConfirm && pendingSharedUris.isNotEmpty()) {
+        val count = pendingSharedUris.size
+        PiksConfirmDialog(
+            title = "Cancel shared upload?",
+            description = "Discard $count staged shared ${if (count == 1) "item" else "items"}? They will not be uploaded to Piks.",
+            confirmLabel = "Discard",
+            danger = true,
+            onConfirm = {
+                showCancelShareConfirm = false
+                onCancelSharedUpload()
+                onDismiss()
+            },
+            onDismiss = { showCancelShareConfirm = false },
+        )
     }
 }
 

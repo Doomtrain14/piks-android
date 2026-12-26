@@ -503,6 +503,90 @@ data class AlbumsResponse(
 data class AlbumResponse(val album: AlbumSummary)
 
 @Serializable
+data class AddAlbumItemsResponse(
+    val ok: Boolean = true,
+    val added: Int = 0,
+    val addedIds: List<String>? = null,
+    val album: AlbumSummary,
+)
+
+object AlbumAddFeedbackFormatter {
+    data class SelectedItem(
+        val id: String,
+        val mediaType: String, // "photo" | "video"
+        val alreadyInAlbumLocally: Boolean,
+    )
+
+    /**
+     * Formats a concise add-to-album toast naming only the photos/videos that were actually added
+     * and reporting how many duplicates were already in the album.
+     */
+    fun format(
+        albumName: String?,
+        selectedItems: List<SelectedItem>,
+        totalRequested: Int,
+        serverAdded: Int,
+        serverAddedIds: List<String>? = null,
+    ): String {
+        val total = maxOf(totalRequested, selectedItems.size)
+        val addedCount = serverAdded.coerceIn(0, total)
+        val duplicateCount = (total - addedCount).coerceAtLeast(0)
+        val trimmedName = albumName?.trim().orEmpty()
+        val targetLabel = if (trimmedName.isEmpty()) "album" else "\"$trimmedName\""
+
+        if (addedCount == 0) {
+            return if (duplicateCount <= 1) {
+                "Already in $targetLabel"
+            } else {
+                "$duplicateCount already in $targetLabel"
+            }
+        }
+
+        var addedPhotos = 0
+        var addedVideos = 0
+
+        if (serverAddedIds != null && serverAddedIds.size == addedCount) {
+            val idSet = serverAddedIds.toSet()
+            val matched = selectedItems.filter { it.id in idSet }
+            if (matched.size == addedCount) {
+                addedPhotos = matched.count { it.mediaType != "video" }
+                addedVideos = matched.count { it.mediaType == "video" }
+            }
+        } else if (addedCount == total && selectedItems.size == total) {
+            addedPhotos = selectedItems.count { it.mediaType != "video" }
+            addedVideos = selectedItems.count { it.mediaType == "video" }
+        } else {
+            val localNew = selectedItems.filter { !it.alreadyInAlbumLocally }
+            if (localNew.size == addedCount) {
+                addedPhotos = localNew.count { it.mediaType != "video" }
+                addedVideos = localNew.count { it.mediaType == "video" }
+            } else if (selectedItems.isNotEmpty() && selectedItems.all { it.mediaType != "video" }) {
+                addedPhotos = addedCount
+            } else if (selectedItems.isNotEmpty() && selectedItems.all { it.mediaType == "video" }) {
+                addedVideos = addedCount
+            }
+        }
+
+        val addedSummary = when {
+            addedPhotos > 0 && addedVideos > 0 -> {
+                val pLabel = if (addedPhotos == 1) "photo" else "photos"
+                val vLabel = if (addedVideos == 1) "video" else "videos"
+                "$addedPhotos $pLabel and $addedVideos $vLabel"
+            }
+            addedPhotos > 0 -> "$addedPhotos ${if (addedPhotos == 1) "photo" else "photos"}"
+            addedVideos > 0 -> "$addedVideos ${if (addedVideos == 1) "video" else "videos"}"
+            else -> "$addedCount ${if (addedCount == 1) "item" else "items"}"
+        }
+
+        return if (duplicateCount > 0) {
+            "Added $addedSummary to $targetLabel ($duplicateCount already in album)"
+        } else {
+            "Added $addedSummary to $targetLabel"
+        }
+    }
+}
+
+@Serializable
 data class OkResponse(val ok: Boolean = true)
 
 @Serializable

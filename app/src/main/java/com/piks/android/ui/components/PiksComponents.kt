@@ -304,6 +304,7 @@ fun PiksSecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    danger: Boolean = false,
 ) {
     val c = PiksThemeColors.current
     OutlinedButton(
@@ -311,10 +312,10 @@ fun PiksSecondaryButton(
         enabled = enabled,
         modifier = modifier.height(PiksControlHeight),
         shape = RoundedCornerShape(6.dp),
-        border = BorderStroke(1.dp, c.borderStrong),
+        border = BorderStroke(1.dp, if (danger) c.danger.copy(alpha = 0.35f) else c.borderStrong),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = c.surfaceSubtle.copy(alpha = 0.5f),
-            contentColor = c.ink,
+            containerColor = if (danger) c.dangerSoft else c.surfaceSubtle.copy(alpha = 0.5f),
+            contentColor = if (danger) c.danger else c.ink,
         ),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
     ) {

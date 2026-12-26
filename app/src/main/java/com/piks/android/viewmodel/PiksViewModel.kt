@@ -14,6 +14,7 @@ import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AdminOverview
 import com.piks.android.data.api.AdminUserSummary
 import com.piks.android.data.api.AlbumActivityNotification
+import com.piks.android.data.api.AlbumAddFeedbackFormatter
 import com.piks.android.data.api.AlbumCommentsResponse
 import com.piks.android.data.api.AlbumComment
 import com.piks.android.data.api.AlbumPublicLink
@@ -3357,9 +3358,20 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun addItemsToAlbum(albumId: String, mediaIds: List<String>) {
-        val addedSet = mediaIds.toSet()
+        val uniqueIds = mediaIds.distinct()
+        if (uniqueIds.isEmpty()) return
+        val addedSet = uniqueIds.toSet()
         val prevItems = _state.value.items
         val prevCustom = _state.value.customLightboxItems
+        val byId = (prevItems + prevCustom.orEmpty()).associateBy { it.id }
+        val selectedMeta = uniqueIds.mapNotNull { mid ->
+            val m = byId[mid] ?: return@mapNotNull null
+            AlbumAddFeedbackFormatter.SelectedItem(
+                id = m.id,
+                mediaType = m.mediaType,
+                alreadyInAlbumLocally = albumId in m.albumIds.orEmpty(),
+            )
+        }
 
         // Optimistic instant update so album picker closes & badges appear immediately
         _state.update { cur ->
@@ -3378,7 +3390,6 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 selectedIds = emptySet(),
             )
         }
-        showToast("Added to album")
 
         viewModelScope.launch {
             try {
@@ -3388,9 +3399,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     val ask = container.vaultManager.resolveAlbumShareKey(targetAlbum)
                     if (ask != null) {
                         try {
-                            val byId = (prevItems + prevCustom.orEmpty()).associateBy { it.id }
                             withContext(Dispatchers.Default) {
-                                for (mid in mediaIds) {
+                                for (mid in uniqueIds) {
                                     val m = byId[mid] ?: continue
                                     if (!m.isEncrypted) continue
                                     val fek = container.vaultManager.unwrapItemFileKey(m) ?: continue
@@ -3407,7 +3417,15 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         }
                     }
                 }
-                container.api.addAlbumItems(albumId, mediaIds, sharedKeys)
+                val resp = container.api.addAlbumItems(albumId, uniqueIds, sharedKeys)
+                val msg = AlbumAddFeedbackFormatter.format(
+                    albumName = resp.album.name.ifBlank { targetAlbum?.name.orEmpty() },
+                    selectedItems = selectedMeta,
+                    totalRequested = uniqueIds.size,
+                    serverAdded = resp.added,
+                    serverAddedIds = resp.addedIds,
+                )
+                showToast(msg)
                 loadAlbums()
             } catch (e: Exception) {
                 _state.update { it.copy(items = prevItems, customLightboxItems = prevCustom) }
