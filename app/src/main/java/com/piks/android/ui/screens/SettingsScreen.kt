@@ -766,9 +766,9 @@ fun SettingsScreen(
                     "Unlimited"
                 }
                 val tierLabel = when (user.subscriptionTier.lowercase()) {
-                    "plus" -> "Plus · 200 GB"
-                    "pro" -> "Pro · 1 TB"
-                    "max" -> "Max · 2 TB"
+                    "plus" -> "Plus · 100 GB"
+                    "pro" -> "Pro · 250 GB"
+                    "max" -> "Max · 500 GB"
                     else -> "Free · $freeQuotaLabel"
                 }
                 SettingsNavRow(
@@ -1240,9 +1240,9 @@ fun SettingsScreen(
         }
         val tiers = listOf(
             Triple("free", "Free · $freeQuotaLabel", "$0 / mo · Included with Piks Cloud sign-up"),
-            Triple("plus", "Plus · 200 GB", "$2.99 / mo · $29.99 / yr · Everyday photo libraries"),
-            Triple("pro", "Pro · 1 TB", "$6.99 / mo · $69.99 / yr · 4K video & growing archives"),
-            Triple("max", "Max · 2 TB", "$12.99 / mo · $129.99 / yr · Shared family archives"),
+            Triple("plus", "Plus · 100 GB", "$1.99 / mo · $19.99 / yr · Personal photo libraries"),
+            Triple("pro", "Pro · 250 GB", "$2.99 / mo · $29.99 / yr · Best value for photos & videos"),
+            Triple("max", "Max · 500 GB", "$5.99 / mo · $59.99 / yr · 4K videos & family archives"),
         )
         ModalBottomSheet(
             onDismissRequest = { showCloudPlansSheet = false },

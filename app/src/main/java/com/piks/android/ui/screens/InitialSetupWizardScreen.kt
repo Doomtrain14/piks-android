@@ -135,6 +135,7 @@ fun InitialSetupWizardScreen(
 
     var stepError by remember { mutableStateOf<String?>(null) }
     var showNoEncryptionConfirm by remember { mutableStateOf(false) }
+    var showSkipNoVaultConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(encryptByDefault) {
         if (!encryptAutoBackupTouched) {
@@ -244,7 +245,15 @@ fun InitialSetupWizardScreen(
                             )
                         }
                     }
-                    TextButton(onClick = onSkip) {
+                    TextButton(
+                        onClick = {
+                            if (vaultStatus == VaultStatus.NOT_SETUP) {
+                                showSkipNoVaultConfirm = true
+                            } else {
+                                onSkip()
+                            }
+                        },
+                    ) {
                         Text("Skip", color = c.muted, fontWeight = FontWeight.Medium)
                     }
                 }
@@ -533,6 +542,36 @@ fun InitialSetupWizardScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showNoEncryptionConfirm = false }) {
+                    Text("Cancel", color = c.muted)
+                }
+            },
+        )
+    }
+
+    if (showSkipNoVaultConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSkipNoVaultConfirm = false },
+            containerColor = c.surface,
+            titleContentColor = c.ink,
+            textContentColor = c.muted,
+            title = { Text("Skip setup without encryption?") },
+            text = {
+                Text(
+                    "Encryption is still not active because you haven't set a Vault passphrase yet. Uploads will not be end-to-end encrypted until you set up your Vault in Settings.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSkipNoVaultConfirm = false
+                        onSkip()
+                    },
+                ) {
+                    Text("Skip anyway", color = c.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSkipNoVaultConfirm = false }) {
                     Text("Cancel", color = c.muted)
                 }
             },
