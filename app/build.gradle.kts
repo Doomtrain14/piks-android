@@ -43,6 +43,8 @@ val hasReleaseKeystore = keystorePropsFile.exists() &&
 
 val computedVersionName = "$versionMajor.$versionMinor.$versionBuild"
 val computedVersionCode = maxOf(1, versionMajor * 100_000 + versionMinor * 1_000 + versionBuild)
+val piksCloudUrl = (project.findProperty("piksCloudUrl")?.toString()?.trim()?.ifEmpty { null }
+    ?: "https://piks.doomtrain.org").trimEnd('/')
 
 android {
     namespace = "com.piks.android"
@@ -54,6 +56,8 @@ android {
         targetSdk = 35
         versionCode = computedVersionCode
         versionName = computedVersionName
+
+        buildConfigField("String", "PIKS_CLOUD_URL", "\"$piksCloudUrl\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

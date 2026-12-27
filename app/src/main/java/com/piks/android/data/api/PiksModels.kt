@@ -27,6 +27,7 @@ data class UserProfile(
     val isDisabled: Boolean = false,
     val hideFromShareSearch: Boolean = false,
     val setupWizardCompleted: Boolean? = null,
+    val subscriptionTier: String = "free",
     val createdAt: String = "",
     val trashCount: Int = 0,
     val trashSizeBytes: Long = 0L,
@@ -471,9 +472,33 @@ data class SystemSettings(
 )
 
 @Serializable
+data class CloudSubscriptionPlan(
+    val tier: String,
+    val name: String,
+    val tagline: String = "",
+    val quotaBytes: Long = 0L,
+    val quotaLabel: String = "",
+    val monthlyPriceUsd: Double = 0.0,
+    val yearlyPriceUsd: Double = 0.0,
+    val highlights: List<String> = emptyList(),
+    val recommended: Boolean = false,
+)
+
+@Serializable
 data class SetupStatusResponse(
     val needsSetup: Boolean,
     val allowRegistration: Boolean,
+    val cloudMode: Boolean = false,
+    val oauthProviders: List<String> = emptyList(),
+    val appleServiceId: String? = null,
+    val freeQuotaBytes: Long = 1073741824L,
+    val plans: List<CloudSubscriptionPlan> = emptyList(),
+)
+
+@Serializable
+data class OAuthAuthResponse(
+    val user: UserProfile,
+    val isNewUser: Boolean = false,
 )
 
 @Serializable

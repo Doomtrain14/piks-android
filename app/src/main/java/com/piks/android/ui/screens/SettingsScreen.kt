@@ -243,6 +243,7 @@ fun SettingsScreen(
     var showFolderDialog by remember { mutableStateOf(false) }
     var showCacheSheet by remember { mutableStateOf(false) }
     var showThumbCacheSheet by remember { mutableStateOf(false) }
+    var showCloudPlansSheet by remember { mutableStateOf(false) }
     var showVaultSheet by remember { mutableStateOf(false) }
     var showAppLockSheet by remember { mutableStateOf(false) }
     var showFreeUpSpaceSheet by remember { mutableStateOf(false) }
@@ -756,9 +757,29 @@ fun SettingsScreen(
 
         // 6. ABOUT
         SettingsSectionGroup(title = "ABOUT") {
+            val isPiksCloud = SettingsStore.isCloudServerUrl(serverUrl)
+            val displayServer = SettingsStore.displayServerLabel(serverUrl)
+            if (isPiksCloud) {
+                val tierLabel = when (user.subscriptionTier.lowercase()) {
+                    "plus" -> "Plus · 200 GB"
+                    "pro" -> "Pro · 1 TB"
+                    "max" -> "Max · 2 TB"
+                    else -> "Free · 1 GB"
+                }
+                SettingsNavRow(
+                    title = "Piks Cloud Plan",
+                    subtitle = "$tierLabel · View storage tiers",
+                    leading = {
+                        SettingsIconBadge(icon = Icons.Outlined.CloudUpload, tint = c.accent, containerColor = c.accentSoft)
+                    },
+                    onClick = { showCloudPlansSheet = true },
+                )
+
+                HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+            }
             SettingsNavRow(
                 title = "Server",
-                subtitle = serverUrl,
+                subtitle = displayServer,
                 leading = {
                     SettingsIconBadge(icon = Icons.Outlined.Dns, tint = c.accent, containerColor = c.accentSoft)
                 },
@@ -1205,6 +1226,76 @@ fun SettingsScreen(
         }
     }
 
+    if (showCloudPlansSheet) {
+        val currentTier = user.subscriptionTier.lowercase()
+        val tiers = listOf(
+            Triple("free", "Free · 1 GB", "$0 / mo · Included with Piks Cloud sign-up"),
+            Triple("plus", "Plus · 200 GB", "$2.99 / mo · $29.99 / yr · Everyday photo libraries"),
+            Triple("pro", "Pro · 1 TB", "$6.99 / mo · $69.99 / yr · 4K video & growing archives"),
+            Triple("max", "Max · 2 TB", "$12.99 / mo · $129.99 / yr · Shared family archives"),
+        )
+        ModalBottomSheet(
+            onDismissRequest = { showCloudPlansSheet = false },
+            containerColor = c.surface,
+            contentColor = c.ink,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Piks Cloud Storage Plans", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                Text(
+                    text = "All plans include end-to-end zero-knowledge encryption, shared albums, and access on iOS, Android & Web.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                )
+                tiers.forEach { (id, title, desc) ->
+                    val isCurrent = currentTier == id
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isCurrent) c.accentSoft else c.surfaceSubtle)
+                            .border(
+                                width = if (isCurrent) 1.5.dp else 1.dp,
+                                color = if (isCurrent) c.accent else c.border,
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            .padding(12.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink)
+                                if (isCurrent) {
+                                    Text(
+                                        "CURRENT",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.accent,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            Text(desc, style = MaterialTheme.typography.bodySmall, color = c.muted)
+                        }
+                    }
+                }
+                Text(
+                    text = "In-app subscription upgrades coming soon via App Store & Google Play.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.subtle,
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
     if (showVaultSheet) {
         ModalBottomSheet(
             onDismissRequest = { showVaultSheet = false },
@@ -1450,7 +1541,7 @@ fun SettingsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = serverUrl,
+                        text = SettingsStore.displayServerLabel(serverUrl),
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.ink,
                         fontWeight = FontWeight.SemiBold,

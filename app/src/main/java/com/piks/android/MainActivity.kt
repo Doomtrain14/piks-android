@@ -534,10 +534,14 @@ private fun PiksRootApp(
         if (state.showInitialSetupWizard) {
             InitialSetupWizardScreen(
                 displayName = user.displayName.ifBlank { user.username },
-                initialEncryptByDefault = user.encryptByDefault,
                 vaultStatus = vaultStatus,
                 canUseBiometrics = remember { viewModel.canUseBiometrics() },
                 hasExistingPin = remember { viewModel.hasAppLockPin() },
+                deviceFolders = state.deviceFolders,
+                loadingFolders = state.loadingFolders,
+                initialMaxCacheSizeMb = maxCacheSizeMb,
+                initialMaxThumbCacheSizeMb = maxThumbCacheSizeMb,
+                onLoadDeviceFolders = viewModel::loadDeviceFolders,
                 onOpenVaultSetup = viewModel::openVaultSetup,
                 onOpenVaultUnlock = viewModel::openVaultUnlock,
                 onFinish = viewModel::completeInitialSetup,

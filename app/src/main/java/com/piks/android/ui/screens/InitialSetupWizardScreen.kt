@@ -32,16 +32,23 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -66,8 +73,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.piks.android.crypto.VaultStatus
+import com.piks.android.data.prefs.SettingsStore
 import com.piks.android.data.prefs.StorageSaverTarget
 import com.piks.android.data.prefs.UploadQuality
+import com.piks.android.data.upload.DeviceMediaFolder
 import com.piks.android.ui.components.PiksLogo
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.components.PiksSecondaryButton
@@ -81,10 +90,14 @@ import com.piks.android.viewmodel.InitialSetupConfig
 @Composable
 fun InitialSetupWizardScreen(
     displayName: String,
-    initialEncryptByDefault: Boolean,
     vaultStatus: VaultStatus,
     canUseBiometrics: Boolean,
     hasExistingPin: Boolean,
+    deviceFolders: List<DeviceMediaFolder>,
+    loadingFolders: Boolean,
+    initialMaxCacheSizeMb: Int = SettingsStore.DEFAULT_MAX_CACHE_MB,
+    initialMaxThumbCacheSizeMb: Int = SettingsStore.DEFAULT_MAX_THUMB_CACHE_MB,
+    onLoadDeviceFolders: () -> Unit,
     onOpenVaultSetup: () -> Unit,
     onOpenVaultUnlock: () -> Unit,
     onFinish: (InitialSetupConfig) -> Unit,
@@ -94,20 +107,24 @@ fun InitialSetupWizardScreen(
     val context = LocalContext.current
 
     var step by remember { mutableIntStateOf(0) }
-    val totalSteps = 4
+    val totalSteps = 5
 
-    // Step 1: Encryption
-    var encryptByDefault by remember(initialEncryptByDefault) { mutableStateOf(initialEncryptByDefault) }
-    // Step 2: Auto Backup
+    // Step 1: Encryption — ALWAYS defaults to ON (even on rerun of the wizard)
+    var encryptByDefault by remember { mutableStateOf(true) }
+    // Step 2: Auto Backup — NO folder is preselected (even on rerun); user must pick >= 1 folder when ON
     var autoBackupEnabled by remember { mutableStateOf(false) }
     var wifiOnly by remember { mutableStateOf(true) }
     var includeVideos by remember { mutableStateOf(true) }
-    var encryptAutoBackup by remember { mutableStateOf(initialEncryptByDefault) }
+    var encryptAutoBackup by remember { mutableStateOf(true) }
     var encryptAutoBackupTouched by remember { mutableStateOf(false) }
+    var selectedFolderIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     // Step 3: Storage Quality (default: Storage Saver / Images Only)
     var uploadQuality by remember { mutableStateOf(UploadQuality.STORAGE_SAVER) }
     var storageSaverTarget by remember { mutableStateOf(StorageSaverTarget.IMAGES_ONLY) }
-    // Step 4: App Lock & Biometrics + Vault unlock
+    // Step 4: Local Cache (defaults: 2 GB Media Cache, 500 MB Thumbnail Cache)
+    var maxCacheSizeMb by remember { mutableIntStateOf(initialMaxCacheSizeMb) }
+    var maxThumbCacheSizeMb by remember { mutableIntStateOf(initialMaxThumbCacheSizeMb) }
+    // Step 5: App Lock & Biometrics + Vault unlock
     var appLockEnabled by remember { mutableStateOf(false) }
     var pin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
@@ -157,9 +174,19 @@ fun InitialSetupWizardScreen(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         hasMediaPermission = checkMediaGranted()
+        if (hasMediaPermission) {
+            onLoadDeviceFolders()
+        }
+    }
+
+    LaunchedEffect(autoBackupEnabled, hasMediaPermission) {
+        if (autoBackupEnabled && hasMediaPermission) {
+            onLoadDeviceFolders()
+        }
     }
 
     val vaultRelevant = encryptByDefault || vaultStatus != VaultStatus.NOT_SETUP
+    val backupBlockedByMissingFolder = step == 1 && autoBackupEnabled && selectedFolderIds.isEmpty()
 
     Box(
         modifier = Modifier
@@ -282,13 +309,29 @@ fun InitialSetupWizardScreen(
                                 showEncryptToggle = vaultRelevant,
                                 encryptAutoBackup = encryptAutoBackup,
                                 hasMediaPermission = hasMediaPermission,
+                                deviceFolders = deviceFolders,
+                                loadingFolders = loadingFolders,
+                                selectedFolderIds = selectedFolderIds,
                                 onToggleAutoBackup = { enabled ->
                                     autoBackupEnabled = enabled
                                     stepError = null
-                                    if (enabled && !hasMediaPermission) {
-                                        permissionLauncher.launch(requiredPermissions)
+                                    if (enabled) {
+                                        if (!hasMediaPermission) {
+                                            permissionLauncher.launch(requiredPermissions)
+                                        } else {
+                                            onLoadDeviceFolders()
+                                        }
                                     }
                                 },
+                                onToggleFolder = { bucketId, selected ->
+                                    selectedFolderIds = if (selected) {
+                                        selectedFolderIds + bucketId
+                                    } else {
+                                        selectedFolderIds - bucketId
+                                    }
+                                    stepError = null
+                                },
+                                onRefreshFolders = onLoadDeviceFolders,
                                 onToggleWifiOnly = { wifiOnly = it },
                                 onToggleIncludeVideos = { includeVideos = it },
                                 onToggleEncryptAutoBackup = {
@@ -303,6 +346,13 @@ fun InitialSetupWizardScreen(
                                 storageSaverTarget = storageSaverTarget,
                                 onSelectQuality = { uploadQuality = it },
                                 onSelectSaverTarget = { storageSaverTarget = it },
+                            )
+
+                            3 -> LocalCacheStep(
+                                maxCacheSizeMb = maxCacheSizeMb,
+                                maxThumbCacheSizeMb = maxThumbCacheSizeMb,
+                                onSelectMaxCache = { maxCacheSizeMb = it },
+                                onSelectMaxThumbCache = { maxThumbCacheSizeMb = it },
                             )
 
                             else -> AppLockStep(
@@ -382,11 +432,16 @@ fun InitialSetupWizardScreen(
                 val isLastStep = step == totalSteps - 1
                 PiksPrimaryButton(
                     text = if (isLastStep) "Finish Setup" else "Next",
+                    enabled = !backupBlockedByMissingFolder,
                     modifier = Modifier.weight(if (step > 0) 1.4f else 1f),
                     onClick = {
                         stepError = null
                         if (step == 0 && encryptByDefault && vaultStatus == VaultStatus.NOT_SETUP) {
                             stepError = "Create your Encryption Vault first, or turn Encryption off to continue."
+                            return@PiksPrimaryButton
+                        }
+                        if (step == 1 && autoBackupEnabled && selectedFolderIds.isEmpty()) {
+                            stepError = "Select at least one folder to back up before continuing."
                             return@PiksPrimaryButton
                         }
                         if (!isLastStep) {
@@ -415,15 +470,24 @@ fun InitialSetupWizardScreen(
                             }
                         }
 
+                        val chosenFolders = if (autoBackupEnabled) {
+                            deviceFolders.filter { it.bucketId in selectedFolderIds }
+                        } else {
+                            emptyList()
+                        }
+
                         onFinish(
                             InitialSetupConfig(
                                 encryptByDefault = encryptByDefault,
                                 autoBackupEnabled = autoBackupEnabled,
+                                selectedBackupFolders = chosenFolders,
                                 wifiOnly = wifiOnly,
                                 includeVideos = includeVideos,
                                 encryptAutoBackup = autoBackupEnabled && vaultRelevant && encryptAutoBackup,
                                 uploadQuality = uploadQuality,
                                 storageSaverTarget = storageSaverTarget,
+                                maxCacheSizeMb = maxCacheSizeMb,
+                                maxThumbCacheSizeMb = maxThumbCacheSizeMb,
                                 appLockEnabled = appLockEnabled,
                                 appLockPin = pin.takeIf { it.length in 4..6 },
                                 biometricEnabled = appLockEnabled && canUseBiometrics && biometricEnabled,
@@ -585,7 +649,12 @@ private fun AutoBackupStep(
     showEncryptToggle: Boolean,
     encryptAutoBackup: Boolean,
     hasMediaPermission: Boolean,
+    deviceFolders: List<DeviceMediaFolder>,
+    loadingFolders: Boolean,
+    selectedFolderIds: Set<String>,
     onToggleAutoBackup: (Boolean) -> Unit,
+    onToggleFolder: (bucketId: String, selected: Boolean) -> Unit,
+    onRefreshFolders: () -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
     onToggleIncludeVideos: (Boolean) -> Unit,
     onToggleEncryptAutoBackup: (Boolean) -> Unit,
@@ -596,7 +665,7 @@ private fun AutoBackupStep(
     WizardStepHeader(
         icon = Icons.Outlined.CloudUpload,
         title = "Auto Backup",
-        subtitle = "Automatically save new shots from your device.",
+        subtitle = "Automatically save new shots from folders you choose.",
     )
 
     PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
@@ -628,13 +697,107 @@ private fun AutoBackupStep(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Media access needed to watch your Camera folder.",
+                                text = "Media access is required to choose backup folders.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.ink,
                             )
                         }
                         TextButton(onClick = onRequestPermissions) {
                             Text("Grant", color = c.accent, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                } else {
+                    HorizontalDivider(color = c.border)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Select folders to back up (required)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = c.ink,
+                                )
+                                Text(
+                                    text = if (selectedFolderIds.isEmpty()) {
+                                        "Choose at least one folder before pressing Next."
+                                    } else {
+                                        "${selectedFolderIds.size} folder${if (selectedFolderIds.size == 1) "" else "s"} selected"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selectedFolderIds.isEmpty()) c.warning else c.success,
+                                )
+                            }
+                            IconButton(onClick = onRefreshFolders, enabled = !loadingFolders) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = "Refresh folders", tint = c.muted)
+                            }
+                        }
+
+                        if (loadingFolders) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = c.accent)
+                                Text("Scanning device folders…", style = MaterialTheme.typography.bodySmall, color = c.muted)
+                            }
+                        } else if (deviceFolders.isEmpty()) {
+                            Text(
+                                text = "No photo or video folders found on this device yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.muted,
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.surfaceSubtle)
+                                    .border(1.dp, c.border, RoundedCornerShape(8.dp)),
+                            ) {
+                                deviceFolders.forEachIndexed { idx, folder ->
+                                    val checked = folder.bucketId in selectedFolderIds
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onToggleFolder(folder.bucketId, !checked) }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Folder,
+                                            contentDescription = null,
+                                            tint = if (checked) c.accent else c.muted,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = folder.displayName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = c.ink,
+                                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                            )
+                                            Text(
+                                                text = "${folder.itemCount} item${if (folder.itemCount == 1) "" else "s"}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = c.subtle,
+                                            )
+                                        }
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { onToggleFolder(folder.bucketId, it) },
+                                        )
+                                    }
+                                    if (idx < deviceFolders.lastIndex) {
+                                        HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 10.dp))
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -667,11 +830,59 @@ private fun AutoBackupStep(
                         onCheckedChange = onToggleEncryptAutoBackup,
                     )
                 }
+            }
+        }
+    }
+}
 
+@Composable
+private fun LocalCacheStep(
+    maxCacheSizeMb: Int,
+    maxThumbCacheSizeMb: Int,
+    onSelectMaxCache: (Int) -> Unit,
+    onSelectMaxThumbCache: (Int) -> Unit,
+) {
+    val c = PiksThemeColors.current
+
+    WizardStepHeader(
+        icon = Icons.Outlined.Storage,
+        title = "Local Cache",
+        subtitle = "Keep thumbnails and viewed media snappy on-device.",
+    )
+
+    PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("App Media Cache (default 2 GB)", style = MaterialTheme.typography.titleSmall, color = c.ink)
                 Text(
-                    text = "Watches your Camera folder by default. You can pick more folders anytime in Settings.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.subtle,
+                    text = "Caches full-resolution photos and video chunks so replays don't re-download or re-decrypt.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                )
+                PiksSegmentedBar(
+                    options = listOf(0 to "Off", 512 to "512M", 1024 to "1G", 2048 to "2G", 5120 to "5G"),
+                    selected = maxCacheSizeMb,
+                    onSelect = onSelectMaxCache,
+                    equalWidth = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            HorizontalDivider(color = c.border)
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Thumbnail Cache (default 500 MB)", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                Text(
+                    text = "Dedicated cache for gallery thumbnails so streaming videos never evict them. Encrypted thumbnails stay cached safely as ciphertext across Vault locks.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                )
+                PiksSegmentedBar(
+                    options = listOf(0 to "Off", 100 to "100M", 250 to "250M", 500 to "500M", 1024 to "1G"),
+                    selected = maxThumbCacheSizeMb,
+                    onSelect = onSelectMaxThumbCache,
+                    equalWidth = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }

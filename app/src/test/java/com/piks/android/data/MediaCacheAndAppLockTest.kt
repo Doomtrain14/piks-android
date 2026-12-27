@@ -144,6 +144,19 @@ class MediaCacheAndAppLockTest {
     }
 
     @Test
+    fun cloudServerUrlIsHiddenByDisplayLabelAndCacheDefaultsAre2GbAnd500Mb() {
+        assertEquals(2048, SettingsStore.DEFAULT_MAX_CACHE_MB)
+        assertEquals(500, SettingsStore.DEFAULT_MAX_THUMB_CACHE_MB)
+        assertTrue(SettingsStore.isCloudServerUrl(SettingsStore.defaultCloudUrl))
+        assertTrue(SettingsStore.isCloudServerUrl("${SettingsStore.defaultCloudUrl}/"))
+        assertTrue(SettingsStore.isCloudServerUrl(""))
+        assertEquals("Piks Cloud", SettingsStore.displayServerLabel(SettingsStore.defaultCloudUrl))
+        assertFalse(SettingsStore.displayServerLabel(SettingsStore.defaultCloudUrl).contains("doomtrain", ignoreCase = true))
+        assertFalse(SettingsStore.isCloudServerUrl("https://photos.example.com"))
+        assertEquals("https://photos.example.com", SettingsStore.displayServerLabel("https://photos.example.com/"))
+    }
+
+    @Test
     fun pinHasherSaltedVerificationWorks() {
         val hash1 = PinHasher.hashPin("2468")
         val hash2 = PinHasher.hashPin("2468")

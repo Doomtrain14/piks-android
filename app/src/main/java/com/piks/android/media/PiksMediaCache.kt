@@ -441,7 +441,7 @@ class PiksMediaCache(
     }
 
     companion object {
-        private const val DEFAULT_MAX_THUMB_BYTES = 100L * 1024L * 1024L
+        private const val DEFAULT_MAX_THUMB_BYTES = 500L * 1024L * 1024L
 
         fun photoKey(mediaId: String): String = "photo_$mediaId"
         fun thumbKey(mediaId: String): String = "thumb_$mediaId"

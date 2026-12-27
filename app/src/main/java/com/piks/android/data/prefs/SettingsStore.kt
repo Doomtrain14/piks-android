@@ -474,9 +474,22 @@ class SettingsStore(private val context: Context) {
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         private val KEY_ALBUM_SORT = stringPreferencesKey("album_sort")
 
-        const val DEFAULT_MAX_CACHE_MB = 512
-        const val DEFAULT_MAX_THUMB_CACHE_MB = 100
+        const val DEFAULT_MAX_CACHE_MB = 2048
+        const val DEFAULT_MAX_THUMB_CACHE_MB = 500
         const val DEFAULT_ACCENT_COLOR_HEX = "#448AFF"
+
+        val defaultCloudUrl: String
+            get() = normalizeServerUrl(com.piks.android.BuildConfig.PIKS_CLOUD_URL)
+
+        fun isCloudServerUrl(raw: String): Boolean {
+            val clean = normalizeServerUrl(raw)
+            return clean.isBlank() || clean.equals(defaultCloudUrl, ignoreCase = true)
+        }
+
+        fun displayServerLabel(raw: String): String {
+            val clean = normalizeServerUrl(raw)
+            return if (isCloudServerUrl(clean)) "Piks Cloud" else clean
+        }
 
         private val HEX_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
 

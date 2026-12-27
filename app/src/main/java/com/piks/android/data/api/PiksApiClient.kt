@@ -112,6 +112,15 @@ class PiksApiClient(
         return requestJson("POST", "/api/auth/login", body, UserResponse.serializer()).user
     }
 
+    suspend fun oauthApple(idToken: String, nonce: String?, displayName: String?): OAuthAuthResponse {
+        val body = buildJsonObject {
+            put("idToken", idToken)
+            if (!nonce.isNullOrBlank()) put("nonce", nonce)
+            if (!displayName.isNullOrBlank()) put("displayName", displayName)
+        }
+        return requestJson("POST", "/api/auth/oauth/apple", body, OAuthAuthResponse.serializer())
+    }
+
     suspend fun logout() {
         requestJson("POST", "/api/auth/logout", buildJsonObject {}, OkResponse.serializer())
     }

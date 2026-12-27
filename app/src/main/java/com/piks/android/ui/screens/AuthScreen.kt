@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Dns
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.piks.android.data.api.SetupStatusResponse
+import com.piks.android.data.prefs.SettingsStore
 import com.piks.android.ui.components.AnimatedPiksLogo
 import com.piks.android.ui.components.piksTopBarPadding
 import com.piks.android.ui.components.PiksPrimaryButton
@@ -74,7 +76,11 @@ fun AuthScreen(
     onToggleTheme: () -> Unit,
 ) {
     val c = PiksThemeColors.current
-    var serverUrl by remember(initialServerUrl) { mutableStateOf(initialServerUrl) }
+    val initialIsCloud = SettingsStore.isCloudServerUrl(initialServerUrl)
+    var hostingMode by remember(initialServerUrl) { mutableStateOf(if (initialIsCloud) "cloud" else "self_host") }
+    var customServerUrl by remember(initialServerUrl) {
+        mutableStateOf(if (initialIsCloud) "" else initialServerUrl)
+    }
     var mode by remember { mutableStateOf("login") }
     var username by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
@@ -82,12 +88,20 @@ fun AuthScreen(
     var confirmPassword by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
 
+    val activeServerUrl = if (hostingMode == "cloud") SettingsStore.defaultCloudUrl else customServerUrl.trim()
     val needsSetup = setupStatus?.needsSetup == true
-    val allowRegistration = setupStatus?.allowRegistration == true
+    val allowRegistration = setupStatus?.allowRegistration == true || hostingMode == "cloud"
     val effectiveMode = if (needsSetup) "register" else mode
 
     LaunchedEffect(needsSetup) {
         if (needsSetup) mode = "register"
+    }
+
+    // Automatically check Piks Cloud on open or when switching back to Piks Cloud (never displays cloud URL)
+    LaunchedEffect(hostingMode) {
+        if (hostingMode == "cloud" && (!serverConnected || !SettingsStore.isCloudServerUrl(initialServerUrl))) {
+            onConnectServer(SettingsStore.defaultCloudUrl)
+        }
     }
 
     Box(
@@ -165,66 +179,128 @@ fun AuthScreen(
                     padding = 20.dp,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        // Server URL connection row
+                        // Sanka-inspired Piks Cloud vs Self-Host selector (cloud URL is never shown)
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PiksTextField(
-                                value = serverUrl,
-                                onValueChange = { serverUrl = it },
-                                label = "Piks Server URL",
-                                placeholder = "https://photos.example.com or http://10.x.x.x:8080",
-                                enabled = !authSubmitting && !serverConnecting,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Uri,
-                                    autoCorrectEnabled = false,
-                                    capitalization = KeyboardCapitalization.None,
-                                ),
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                if (serverConnected) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.CheckCircle,
-                                            contentDescription = null,
-                                            tint = c.success,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                        Text(
-                                            text = "Server reachable",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = c.success,
-                                        )
+                            PiksSegmentedBar(
+                                options = listOf("cloud" to "Piks Cloud", "self_host" to "Self-Host"),
+                                selected = hostingMode,
+                                onSelect = { next ->
+                                    hostingMode = next
+                                    localError = null
+                                    if (next == "cloud") {
+                                        onConnectServer(SettingsStore.defaultCloudUrl)
                                     }
-                                } else {
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            if (hostingMode == "cloud") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(c.surfaceSubtle)
+                                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.Dns,
+                                            imageVector = if (serverConnected) Icons.Outlined.CheckCircle else Icons.Outlined.Cloud,
                                             contentDescription = null,
-                                            tint = c.subtle,
-                                            modifier = Modifier.size(15.dp),
+                                            tint = if (serverConnected) c.success else c.accent,
+                                            modifier = Modifier.size(16.dp),
                                         )
-                                        Text(
-                                            text = "Self-hosted endpoint",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = c.subtle,
+                                        Column {
+                                            Text(
+                                                text = when {
+                                                    serverConnecting -> "Connecting to Piks Cloud…"
+                                                    serverConnected -> "Piks Cloud Ready"
+                                                    else -> "Piks Cloud"
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = c.ink,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = "Includes 1 GB free encrypted storage",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = c.muted,
+                                            )
+                                        }
+                                    }
+                                    if (!serverConnected && !serverConnecting) {
+                                        PiksSecondaryButton(
+                                            text = "Retry",
+                                            onClick = { onConnectServer(SettingsStore.defaultCloudUrl) },
                                         )
                                     }
                                 }
-
-                                PiksSecondaryButton(
-                                    text = if (serverConnecting) "Checking…" else "Check Server",
-                                    enabled = serverUrl.isNotBlank() && !serverConnecting,
-                                    onClick = { onConnectServer(serverUrl) },
+                            } else {
+                                PiksTextField(
+                                    value = customServerUrl,
+                                    onValueChange = { customServerUrl = it },
+                                    label = "Self-Hosted Server URL",
+                                    placeholder = "https://photos.example.com or http://10.x.x.x:8080",
+                                    enabled = !authSubmitting && !serverConnecting,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Uri,
+                                        autoCorrectEnabled = false,
+                                        capitalization = KeyboardCapitalization.None,
+                                    ),
                                 )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    if (serverConnected && !SettingsStore.isCloudServerUrl(initialServerUrl)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.CheckCircle,
+                                                contentDescription = null,
+                                                tint = c.success,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                            Text(
+                                                text = "Server reachable",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = c.success,
+                                            )
+                                        }
+                                    } else {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Dns,
+                                                contentDescription = null,
+                                                tint = c.subtle,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                            Text(
+                                                text = "Self-hosted endpoint",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = c.subtle,
+                                            )
+                                        }
+                                    }
+
+                                    PiksSecondaryButton(
+                                        text = if (serverConnecting) "Checking…" else "Check Server",
+                                        enabled = customServerUrl.isNotBlank() && !serverConnecting,
+                                        onClick = { onConnectServer(customServerUrl) },
+                                    )
+                                }
                             }
                             if (!serverError.isNullOrBlank()) {
                                 ErrorBanner(serverError)
@@ -314,11 +390,11 @@ fun AuthScreen(
                             text = when {
                                 authSubmitting -> "Please wait…"
                                 needsSetup -> "Create administrator account"
-                                effectiveMode == "register" -> "Create account"
-                                else -> "Sign in to piks"
+                                effectiveMode == "register" -> if (hostingMode == "cloud") "Create Piks Cloud account" else "Create account"
+                                else -> if (hostingMode == "cloud") "Sign in to Piks Cloud" else "Sign in to piks"
                             },
                             loading = authSubmitting,
-                            enabled = serverUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank(),
+                            enabled = activeServerUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank(),
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 localError = null
@@ -331,9 +407,9 @@ fun AuthScreen(
                                         localError = "Passwords do not match"
                                         return@PiksPrimaryButton
                                     }
-                                    onRegister(serverUrl, username.trim(), displayName.trim(), password)
+                                    onRegister(activeServerUrl, username.trim(), displayName.trim(), password)
                                 } else {
-                                    onLogin(serverUrl, username.trim(), password)
+                                    onLogin(activeServerUrl, username.trim(), password)
                                 }
                             },
                         )
@@ -348,7 +424,10 @@ fun AuthScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TrustChip(Icons.Outlined.Shield, "Zero-Knowledge")
-                    TrustChip(Icons.Outlined.Storage, "Self-Hosted")
+                    TrustChip(
+                        if (hostingMode == "cloud") Icons.Outlined.Cloud else Icons.Outlined.Storage,
+                        if (hostingMode == "cloud") "Piks Cloud" else "Self-Hosted",
+                    )
                     TrustChip(Icons.Outlined.CloudUpload, "Auto-Backup")
                 }
             }

@@ -154,11 +154,14 @@ data class PasswordPromptRequest(
 data class InitialSetupConfig(
     val encryptByDefault: Boolean,
     val autoBackupEnabled: Boolean,
+    val selectedBackupFolders: List<DeviceMediaFolder>,
     val wifiOnly: Boolean,
     val includeVideos: Boolean,
     val encryptAutoBackup: Boolean,
     val uploadQuality: UploadQuality,
     val storageSaverTarget: StorageSaverTarget,
+    val maxCacheSizeMb: Int,
+    val maxThumbCacheSizeMb: Int,
     val appLockEnabled: Boolean,
     val appLockPin: String?,
     val biometricEnabled: Boolean,
@@ -633,11 +636,16 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     )
                 }
             } catch (e: Exception) {
+                val friendlyErr = if (SettingsStore.isCloudServerUrl(normalized)) {
+                    "Couldn't reach Piks Cloud right now. Check your connection and try again."
+                } else {
+                    e.message ?: "Could not connect to server"
+                }
                 _state.update {
                     it.copy(
                         serverConnected = false,
                         serverConnecting = false,
-                        serverError = e.message ?: "Could not connect to server",
+                        serverError = friendlyErr,
                     )
                 }
             }
@@ -787,7 +795,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 }
             }
 
-            // 2. Auto-backup & Storage Quality settings
+            // 2. Auto-backup, Storage Quality, and Local Cache settings
             container.settingsStore.updateBackupSettings { current ->
                 current.copy(
                     autoBackupEnabled = config.autoBackupEnabled,
@@ -798,29 +806,30 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                     storageSaverTarget = config.storageSaverTarget,
                 )
             }
+            container.settingsStore.setMaxCacheSizeMb(config.maxCacheSizeMb)
+            container.settingsStore.setMaxThumbCacheSizeMb(config.maxThumbCacheSizeMb)
+            withContext(Dispatchers.IO) {
+                container.mediaCache.trimToLimit(config.maxCacheSizeMb.toLong() * 1024L * 1024L)
+                container.mediaCache.trimThumbToLimit(config.maxThumbCacheSizeMb.toLong() * 1024L * 1024L)
+                _cacheStats.value = container.mediaCache.getStats()
+            }
 
             if (config.autoBackupEnabled) {
                 if (config.encryptAutoBackup && container.vaultManager.isUnlocked()) {
                     container.vaultManager.enableBackgroundKeyPersistence()
                 }
-                // Auto-select Camera folder (or first available folder) if none selected yet
+                // Apply the exact backup folders selected by the user (never auto-select Camera)
                 withContext(Dispatchers.IO) {
-                    val existingBuckets = container.database.backupFolderDao().getEnabledBucketIds()
-                    if (existingBuckets.isEmpty()) {
-                        val folders = container.mediaScanner.listDeviceFolders()
-                        val defaultFolder = folders.firstOrNull {
-                            it.displayName.equals("Camera", ignoreCase = true)
-                        } ?: folders.firstOrNull()
-                        if (defaultFolder != null) {
-                            container.database.backupFolderDao().upsert(
-                                BackupFolderEntity(
-                                    bucketId = defaultFolder.bucketId,
-                                    displayName = defaultFolder.displayName,
-                                    relativePath = defaultFolder.relativePath,
-                                    enabled = true,
-                                ),
-                            )
-                        }
+                    container.database.backupFolderDao().clearAll()
+                    for (folder in config.selectedBackupFolders) {
+                        container.database.backupFolderDao().upsert(
+                            BackupFolderEntity(
+                                bucketId = folder.bucketId,
+                                displayName = folder.displayName,
+                                relativePath = folder.relativePath,
+                                enabled = true,
+                            ),
+                        )
                     }
                 }
                 val updatedBk = container.settingsStore.getBackupSettings()
