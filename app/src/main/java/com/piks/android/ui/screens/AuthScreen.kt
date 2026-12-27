@@ -228,7 +228,7 @@ fun AuthScreen(
                                                 fontWeight = FontWeight.SemiBold,
                                             )
                                             Text(
-                                                text = "Includes 1 GB free encrypted storage",
+                                                text = setupStatus?.freeQuotaSubtitle() ?: "Includes free encrypted storage",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = c.muted,
                                             )

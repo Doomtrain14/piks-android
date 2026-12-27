@@ -154,6 +154,22 @@ class MediaCacheAndAppLockTest {
         assertFalse(SettingsStore.displayServerLabel(SettingsStore.defaultCloudUrl).contains("doomtrain", ignoreCase = true))
         assertFalse(SettingsStore.isCloudServerUrl("https://photos.example.com"))
         assertEquals("https://photos.example.com", SettingsStore.displayServerLabel("https://photos.example.com/"))
+
+        val status5Gb = com.piks.android.data.api.SetupStatusResponse(
+            needsSetup = false,
+            allowRegistration = true,
+            defaultUserQuotaBytes = 5L * 1024L * 1024L * 1024L,
+            freeQuotaBytes = 1024L * 1024L * 1024L,
+        )
+        assertEquals("Includes 5 GB free encrypted storage", status5Gb.freeQuotaSubtitle())
+
+        val statusUnlimited = com.piks.android.data.api.SetupStatusResponse(
+            needsSetup = false,
+            allowRegistration = true,
+            defaultUserQuotaBytes = 0L,
+            freeQuotaBytes = 0L,
+        )
+        assertEquals("Includes free encrypted storage", statusUnlimited.freeQuotaSubtitle())
     }
 
     @Test

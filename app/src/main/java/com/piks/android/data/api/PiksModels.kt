@@ -491,9 +491,43 @@ data class SetupStatusResponse(
     val cloudMode: Boolean = false,
     val oauthProviders: List<String> = emptyList(),
     val appleServiceId: String? = null,
-    val freeQuotaBytes: Long = 1073741824L,
+    val freeQuotaBytes: Long = 0L,
+    val defaultUserQuotaBytes: Long = 0L,
     val plans: List<CloudSubscriptionPlan> = emptyList(),
-)
+) {
+    fun effectiveFreeQuotaBytes(): Long =
+        if (defaultUserQuotaBytes > 0L) defaultUserQuotaBytes else freeQuotaBytes
+
+    fun freeQuotaSubtitle(): String {
+        val bytes = effectiveFreeQuotaBytes()
+        if (bytes <= 0L) return "Includes free encrypted storage"
+        return "Includes ${formatCompactQuota(bytes)} free encrypted storage"
+    }
+
+    companion object {
+        fun formatCompactQuota(bytes: Long): String {
+            if (bytes <= 0L) return "Unlimited"
+            val tb = 1024L * 1024L * 1024L * 1024L
+            val gb = 1024L * 1024L * 1024L
+            val mb = 1024L * 1024L
+            return when {
+                bytes >= tb -> formatOneDecimal(bytes.toDouble() / tb.toDouble(), "TB")
+                bytes >= gb -> formatOneDecimal(bytes.toDouble() / gb.toDouble(), "GB")
+                else -> "${maxOf(1L, bytes / mb)} MB"
+            }
+        }
+
+        private fun formatOneDecimal(value: Double, unit: String): String {
+            val rounded = kotlin.math.round(value * 10.0) / 10.0
+            val text = if (rounded == rounded.toLong().toDouble()) {
+                rounded.toLong().toString()
+            } else {
+                rounded.toString()
+            }
+            return "$text $unit"
+        }
+    }
+}
 
 @Serializable
 data class OAuthAuthResponse(

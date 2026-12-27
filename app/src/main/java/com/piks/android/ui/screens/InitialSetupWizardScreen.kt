@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -133,6 +134,7 @@ fun InitialSetupWizardScreen(
     var biometricVaultUnlock by remember(canUseBiometrics) { mutableStateOf(canUseBiometrics) }
 
     var stepError by remember { mutableStateOf<String?>(null) }
+    var showNoEncryptionConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(encryptByDefault) {
         if (!encryptAutoBackupTouched) {
@@ -186,6 +188,7 @@ fun InitialSetupWizardScreen(
     }
 
     val vaultRelevant = encryptByDefault || vaultStatus != VaultStatus.NOT_SETUP
+    val encryptionBlockedByMissingVault = step == 0 && encryptByDefault && vaultStatus == VaultStatus.NOT_SETUP
     val backupBlockedByMissingFolder = step == 1 && autoBackupEnabled && selectedFolderIds.isEmpty()
 
     Box(
@@ -432,12 +435,16 @@ fun InitialSetupWizardScreen(
                 val isLastStep = step == totalSteps - 1
                 PiksPrimaryButton(
                     text = if (isLastStep) "Finish Setup" else "Next",
-                    enabled = !backupBlockedByMissingFolder,
+                    enabled = !encryptionBlockedByMissingVault && !backupBlockedByMissingFolder,
                     modifier = Modifier.weight(if (step > 0) 1.4f else 1f),
                     onClick = {
                         stepError = null
                         if (step == 0 && encryptByDefault && vaultStatus == VaultStatus.NOT_SETUP) {
-                            stepError = "Create your Encryption Vault first, or turn Encryption off to continue."
+                            stepError = "Set up your Vault passphrase first before pressing Next."
+                            return@PiksPrimaryButton
+                        }
+                        if (step == 0 && !encryptByDefault) {
+                            showNoEncryptionConfirm = true
                             return@PiksPrimaryButton
                         }
                         if (step == 1 && autoBackupEnabled && selectedFolderIds.isEmpty()) {
@@ -499,6 +506,37 @@ fun InitialSetupWizardScreen(
                 )
             }
         }
+    }
+
+    if (showNoEncryptionConfirm) {
+        AlertDialog(
+            onDismissRequest = { showNoEncryptionConfirm = false },
+            containerColor = c.surface,
+            titleContentColor = c.ink,
+            textContentColor = c.muted,
+            title = { Text("Proceed without encryption?") },
+            text = {
+                Text(
+                    "Your new photos and videos will be uploaded without end-to-end encryption. You can enable zero-knowledge encryption anytime later in Settings.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showNoEncryptionConfirm = false
+                        stepError = null
+                        step += 1
+                    },
+                ) {
+                    Text("Proceed without encryption", color = c.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNoEncryptionConfirm = false }) {
+                    Text("Cancel", color = c.muted)
+                }
+            },
+        )
     }
 }
 
@@ -601,12 +639,13 @@ private fun EncryptionStep(
                     VaultStatus.NOT_SETUP -> {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                text = "Create a Vault passphrase to initialize your zero-knowledge encryption key.",
+                                text = "Create a Vault passphrase before pressing Next to initialize your zero-knowledge encryption key.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = c.muted,
+                                color = if (encryptByDefault) c.warning else c.muted,
+                                fontWeight = if (encryptByDefault) FontWeight.Medium else FontWeight.Normal,
                             )
                             PiksPrimaryButton(
-                                text = "Create Encryption Vault",
+                                text = "Set Vault Passphrase",
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = onOpenVaultSetup,
                             )
