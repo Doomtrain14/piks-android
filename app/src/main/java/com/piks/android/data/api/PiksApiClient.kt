@@ -455,6 +455,16 @@ class PiksApiClient(
     suspend fun getEmptyTrashStatus(): EmptyTrashJobStatus? =
         requestJson("GET", "/api/media/trash/empty/status", serializer = EmptyTrashStatusResponse.serializer()).job
 
+    suspend fun checkMediaExists(ids: List<String>): Set<String> {
+        if (ids.isEmpty()) return emptySet()
+        val body = buildJsonObject {
+            put("ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+        }
+        return requestJson("POST", "/api/media/check-exists", body, CheckMediaExistsResponse.serializer())
+            .existingIds
+            .toSet()
+    }
+
     // --- Raw binary fetches (used for decryption, downloads & ExoPlayer streaming) ---
 
     suspend fun fetchBytes(url: String): ByteArray = withContext(Dispatchers.IO) {

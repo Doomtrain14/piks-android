@@ -1455,87 +1455,30 @@ private fun PiksDrawerContent(
 
         HorizontalDivider(color = c.border)
 
-        // Bottom quick controls (Theme toggle, plus Unlock only if Vault needs manual recovery/passphrase) + storage + user profile
+        // Bottom quick controls (Unlock only if Vault needs manual passphrase) + storage + user profile with animated Sun/Moon toggle
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (vaultStatus == VaultStatus.LOCKED) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.warningSoft)
-                            .border(1.dp, c.warning.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                            .clickable(onClick = onVaultAction)
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        PiksIconVaultLocked(modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "Unlock",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.warning,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
-                }
-
-                val themeRot by animateFloatAsState(
-                    targetValue = if (c.isDark) 0f else 180f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
-                    label = "drawerThemeSpin",
-                )
-                val themeBg by animateColorAsState(
-                    targetValue = c.surfaceSubtle,
-                    animationSpec = tween(220),
-                    label = "drawerThemeBg",
-                )
+            if (vaultStatus == VaultStatus.LOCKED) {
                 Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
+                        .fillMaxWidth()
+                        .height(42.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(themeBg)
-                        .border(1.dp, c.border, RoundedCornerShape(10.dp))
-                        .clickable(onClick = onToggleTheme)
+                        .background(c.warningSoft)
+                        .border(1.dp, c.warning.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onVaultAction)
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    AnimatedContent(
-                        targetState = c.isDark,
-                        transitionSpec = {
-                            (fadeIn(tween(180)) + scaleIn(initialScale = 0.7f, animationSpec = spring(Spring.DampingRatioMediumBouncy))) togetherWith
-                                (fadeOut(tween(120)) + scaleOut(targetScale = 0.7f))
-                        },
-                        label = "drawerThemeIcon",
-                    ) { dark ->
-                        Icon(
-                            imageVector = if (dark) Icons.Outlined.DarkMode else Icons.Outlined.LightMode,
-                            contentDescription = "Toggle theme",
-                            tint = c.accent,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .graphicsLayer { rotationZ = themeRot },
-                        )
-                    }
+                    PiksIconVaultLocked(modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (c.isDark) "Dark" else "Light",
+                        text = "Unlock Vault",
                         style = MaterialTheme.typography.labelMedium,
-                        color = c.ink,
+                        color = c.warning,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                     )
@@ -1667,26 +1610,55 @@ private fun PiksDrawerContent(
                         )
                     }
                 }
+                val themeRot by animateFloatAsState(
+                    targetValue = if (c.isDark) 0f else 180f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                    label = "drawerFooterThemeSpin",
+                )
+                val themeTint by animateColorAsState(
+                    targetValue = if (c.isDark) c.accentInk else c.warning,
+                    animationSpec = tween(240),
+                    label = "drawerFooterThemeTint",
+                )
+                val themeBg by animateColorAsState(
+                    targetValue = c.surfaceSubtle.copy(alpha = 0.85f),
+                    animationSpec = tween(240),
+                    label = "drawerFooterThemeBg",
+                )
                 Box(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (settingsActive) c.accentSoft else Color.Transparent)
-                        .then(
-                            if (settingsActive) {
-                                Modifier.border(1.dp, c.accent.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .clickable { onSelect(NavSection.SETTINGS) },
+                        .background(themeBg)
+                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                        .clickable(onClick = onToggleTheme),
                     contentAlignment = Alignment.Center,
                 ) {
-                    PiksIconSettings(
-                        active = settingsActive,
-                        inactiveTint = c.subtle,
-                        modifier = Modifier.size(19.dp),
-                    )
+                    AnimatedContent(
+                        targetState = c.isDark,
+                        transitionSpec = {
+                            (fadeIn(tween(200)) + scaleIn(
+                                initialScale = 0.55f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                ),
+                            )) togetherWith (fadeOut(tween(140)) + scaleOut(targetScale = 0.55f))
+                        },
+                        label = "drawerFooterThemeIcon",
+                    ) { dark ->
+                        Icon(
+                            imageVector = if (dark) Icons.Outlined.DarkMode else Icons.Outlined.LightMode,
+                            contentDescription = if (dark) "Switch to light theme" else "Switch to dark theme",
+                            tint = themeTint,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .graphicsLayer { rotationZ = themeRot },
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onLogout,

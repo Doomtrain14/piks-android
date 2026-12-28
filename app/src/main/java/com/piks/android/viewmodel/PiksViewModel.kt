@@ -2591,6 +2591,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     private fun onItemRemoved(id: String, permanent: Boolean) {
         val prevItems = _state.value.items
         val prevTotal = _state.value.totalCount
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { container.database.backedUpMediaDao().deleteByServerMediaIds(listOf(id)) }
+        }
         animateAndApplyRemoval(setOf(id)) {
             _state.update { cur ->
                 val nextList = cur.items.filterNot { it.id == id }
@@ -2689,6 +2692,11 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         confirmLabel = if (action == "delete_permanent") "Delete forever" else "Move to Trash",
                         onVerify = { pw ->
                             container.api.bulkMediaAction(ids, action, pw)
+                            if (isDelete) {
+                                withContext(Dispatchers.IO) {
+                                    runCatching { container.database.backedUpMediaDao().deleteByServerMediaIds(ids) }
+                                }
+                            }
                             animateAndApplyRemoval(idSet) {
                                 _state.update(::applyOptimistic)
                             }
@@ -2739,6 +2747,11 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             try {
                 container.api.bulkMediaAction(ids, action, vaultUnlocked = unlocked)
+                if (isDelete) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { container.database.backedUpMediaDao().deleteByServerMediaIds(ids) }
+                    }
+                }
                 if (action == "trash" || action == "restore" || action == "delete_permanent") {
                     loadAlbums()
                     refreshUserProfile()
@@ -3983,9 +3996,41 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    private suspend fun reconcileBackedUpMediaWithServer() {
+        try {
+            val allEntries = withContext(Dispatchers.IO) {
+                container.database.backedUpMediaDao().getAllEntries()
+            }
+            val withServerId = allEntries.filter { !it.serverMediaId.isNullOrBlank() }
+            if (withServerId.isEmpty()) return
+
+            val staleMediaStoreIds = mutableListOf<Long>()
+            for (chunk in withServerId.chunked(500)) {
+                val idsToCheck = chunk.mapNotNull { it.serverMediaId }.distinct()
+                val activeSet = container.api.checkMediaExists(idsToCheck)
+                for (row in chunk) {
+                    val sid = row.serverMediaId ?: continue
+                    if (sid !in activeSet) {
+                        staleMediaStoreIds += row.mediaStoreId
+                    }
+                }
+            }
+            if (staleMediaStoreIds.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    for (batch in staleMediaStoreIds.chunked(500)) {
+                        container.database.backedUpMediaDao().deleteByMediaStoreIds(batch)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Offline or older server without /api/media/check-exists — leave local table untouched
+        }
+    }
+
     fun loadDeviceFolders() {
         viewModelScope.launch {
             _state.update { it.copy(loadingFolders = true) }
+            reconcileBackedUpMediaWithServer()
             val (folders, idsByFolder) = withContext(Dispatchers.IO) {
                 val localFavIds = container.database.localFavoriteDao().getAllIds().toSet()
                 container.mediaScanner.listDeviceFolders(extraFavoriteIds = localFavIds) to
@@ -4023,6 +4068,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             )
         }
         viewModelScope.launch {
+            reconcileBackedUpMediaWithServer()
             val entries = withContext(Dispatchers.IO) {
                 val localFavIds = container.database.localFavoriteDao().getAllIds().toSet()
                 container.mediaScanner.listMediaInFolder(
@@ -4129,6 +4175,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 }
             }
 
+            reconcileBackedUpMediaWithServer()
             val backedUpIds = container.database.backedUpMediaDao().getAllBackedUpIds().toSet()
             val queueDao = container.database.uploadQueueDao()
             val bk = backupSettings.value

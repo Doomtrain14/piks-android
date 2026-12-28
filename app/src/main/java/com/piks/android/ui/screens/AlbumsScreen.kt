@@ -377,7 +377,7 @@ fun AlbumsScreen(
             }
         }
 
-        // Smart Cloud Albums: Recently Uploaded & Favorites (exact same 4:3 card style as user albums)
+        // Smart Cloud Albums: Recently Uploaded & Favorites (exact same 4:3 card style + bubble-reveal animation)
         item(key = "smart_recently_uploaded") {
             SmartCloudAlbumCard(
                 title = "Recently Uploaded",
@@ -388,6 +388,12 @@ fun AlbumsScreen(
                 vaultUnlocked = vaultUnlocked,
                 shareKeyVersion = shareKeyVersion,
                 imageLoader = imageLoader,
+                modifier = Modifier.piksBubbleReveal(
+                    itemKey = "smart_recently_uploaded",
+                    revealKey = albumRevealKey,
+                    staggerIndex = 0,
+                    isScrolling = { albumGridState.isScrollInProgress },
+                ),
                 onClick = { onOpenSmartAlbum(SmartAlbumKind.RECENTLY_UPLOADED) },
             )
         }
@@ -401,6 +407,12 @@ fun AlbumsScreen(
                 vaultUnlocked = vaultUnlocked,
                 shareKeyVersion = shareKeyVersion,
                 imageLoader = imageLoader,
+                modifier = Modifier.piksBubbleReveal(
+                    itemKey = "smart_favorites",
+                    revealKey = albumRevealKey,
+                    staggerIndex = 1,
+                    isScrolling = { albumGridState.isScrollInProgress },
+                ),
                 onClick = { onOpenSmartAlbum(SmartAlbumKind.FAVORITES) },
             )
         }
@@ -821,7 +833,7 @@ fun AlbumsScreen(
                 }
             }
         } else {
-            itemsIndexed(deviceFolders, key = { _, f -> "dev_${f.bucketId}" }) { _, folder ->
+            itemsIndexed(deviceFolders, key = { _, f -> "dev_${f.bucketId}" }) { devIdx, folder ->
                 val isAutoSynced = folder.bucketId in enabledBucketIds
                 val ids = deviceFolderItemIds[folder.bucketId].orEmpty()
                 val syncedCount = remember(ids, backedUpIds) { ids.count { it in backedUpIds } }
@@ -831,6 +843,12 @@ fun AlbumsScreen(
 
                 Column(
                     modifier = Modifier
+                        .piksBubbleReveal(
+                            itemKey = "dev_${folder.bucketId}",
+                            revealKey = albumRevealKey,
+                            staggerIndex = if (devIdx < 10) devIdx else 0,
+                            isScrolling = { albumGridState.isScrollInProgress },
+                        )
                         .clip(RoundedCornerShape(8.dp))
                         .background(c.surface)
                         .border(1.dp, c.border, RoundedCornerShape(8.dp))
@@ -1299,11 +1317,12 @@ private fun SmartCloudAlbumCard(
     vaultUnlocked: Boolean,
     shareKeyVersion: Long,
     imageLoader: ImageLoader,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val c = PiksThemeColors.current
     Column(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(c.surface)
             .border(1.dp, c.border, RoundedCornerShape(8.dp))

@@ -216,6 +216,12 @@ interface BackedUpMediaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: BackedUpMediaEntity)
 
+    @Query("DELETE FROM backed_up_media WHERE serverMediaId IN (:serverMediaIds)")
+    suspend fun deleteByServerMediaIds(serverMediaIds: List<String>)
+
+    @Query("DELETE FROM backed_up_media WHERE mediaStoreId IN (:mediaStoreIds)")
+    suspend fun deleteByMediaStoreIds(mediaStoreIds: List<Long>)
+
     @Query("DELETE FROM backed_up_media")
     suspend fun clearAll()
 }

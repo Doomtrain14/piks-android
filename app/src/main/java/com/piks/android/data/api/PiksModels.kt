@@ -490,6 +490,11 @@ data class ChangePasswordResponse(
 )
 
 @Serializable
+data class CheckMediaExistsResponse(
+    val existingIds: List<String> = emptyList(),
+)
+
+@Serializable
 data class CloudSubscriptionPlan(
     val tier: String,
     val name: String,

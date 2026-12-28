@@ -142,11 +142,10 @@ class DeviceMediaScanner(private val context: Context) {
                     }
                 }
             }
-            // Source 2: Any physical folder named "Favorites" (e.g. Google Gallery Move/Copy to Favorites)
+            // Source 2: Any physical folder named "Favorites" / "Starred" (never restricted by minDateAddedSec)
             for (entry in queryNamedFavoritesFolderEntries(
                 contentUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 mediaType = "photo",
-                minDateAddedSec = minDateAddedSec,
             )) {
                 dedup.putIfAbsent(entry.mediaStoreId, entry)
             }
@@ -154,17 +153,16 @@ class DeviceMediaScanner(private val context: Context) {
                 for (entry in queryNamedFavoritesFolderEntries(
                     contentUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                     mediaType = "video",
-                    minDateAddedSec = minDateAddedSec,
                 )) {
                     dedup.putIfAbsent(entry.mediaStoreId, entry)
                 }
             }
-            // Source 3: Android 11+ MediaStore IS_FAVORITE = 1 (OEM galleries that populate system favorites)
+            // Source 3: Android 11+ MediaStore IS_FAVORITE != 0 across Images, Video & unified Files tables
+            // Never filtered by minDateAddedSec because starring an existing older photo does NOT change DATE_ADDED / DATE_MODIFIED!
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 for (entry in queryFavoriteEntries(
                     contentUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     mediaType = "photo",
-                    minDateAddedSec = minDateAddedSec,
                 )) {
                     dedup.putIfAbsent(entry.mediaStoreId, entry)
                 }
@@ -172,10 +170,12 @@ class DeviceMediaScanner(private val context: Context) {
                     for (entry in queryFavoriteEntries(
                         contentUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                         mediaType = "video",
-                        minDateAddedSec = minDateAddedSec,
                     )) {
                         dedup.putIfAbsent(entry.mediaStoreId, entry)
                     }
+                }
+                for (entry in queryUnifiedFilesFavoriteEntries(includeVideos = includeVideos)) {
+                    dedup.putIfAbsent(entry.mediaStoreId, entry)
                 }
             }
         }
@@ -269,25 +269,81 @@ class DeviceMediaScanner(private val context: Context) {
     private fun queryFavoriteEntries(
         contentUri: Uri,
         mediaType: String,
-        minDateAddedSec: Long? = null,
     ): List<DeviceMediaEntry> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
-        val baseSelection = "${MediaStore.MediaColumns.IS_FAVORITE} = 1 AND ${MediaStore.MediaColumns.SIZE} > 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
-        val argsList = mutableListOf<String>()
-        val selection = if (minDateAddedSec != null && minDateAddedSec > 0L) {
-            argsList.add(minDateAddedSec.toString())
-            argsList.add(minDateAddedSec.toString())
-            "$baseSelection AND (${MediaStore.MediaColumns.DATE_ADDED} >= ? OR ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?)"
-        } else {
-            baseSelection
-        }
+        val selection = "${MediaStore.MediaColumns.IS_FAVORITE} != 0 AND ${MediaStore.MediaColumns.SIZE} > 0 AND (${MediaStore.MediaColumns.IS_PENDING} = 0 OR ${MediaStore.MediaColumns.IS_PENDING} IS NULL) AND (${MediaStore.MediaColumns.IS_TRASHED} = 0 OR ${MediaStore.MediaColumns.IS_TRASHED} IS NULL)"
         return executeEntryQuery(
             contentUri = contentUri,
             mediaType = mediaType,
             selection = selection,
-            args = argsList.takeIf { it.isNotEmpty() }?.toTypedArray(),
+            args = null,
             overrideBucketId = FAVORITES_BUCKET_ID,
         )
+    }
+
+    private fun queryUnifiedFilesFavoriteEntries(includeVideos: Boolean): List<DeviceMediaEntry> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
+        val filesUri = MediaStore.Files.getContentUri("external")
+        val mediaTypeClause = if (includeVideos) {
+            "(${MediaStore.Files.FileColumns.MEDIA_TYPE} = ${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE} OR ${MediaStore.Files.FileColumns.MEDIA_TYPE} = ${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO})"
+        } else {
+            "${MediaStore.Files.FileColumns.MEDIA_TYPE} = ${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE}"
+        }
+        val selection = "$mediaTypeClause AND ${MediaStore.MediaColumns.IS_FAVORITE} != 0 AND ${MediaStore.MediaColumns.SIZE} > 0 AND (${MediaStore.MediaColumns.IS_PENDING} = 0 OR ${MediaStore.MediaColumns.IS_PENDING} IS NULL) AND (${MediaStore.MediaColumns.IS_TRASHED} = 0 OR ${MediaStore.MediaColumns.IS_TRASHED} IS NULL)"
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.Files.FileColumns.MEDIA_TYPE,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+        )
+        val out = mutableListOf<DeviceMediaEntry>()
+        try {
+            context.contentResolver.query(
+                filesUri,
+                projection,
+                selection,
+                null,
+                "${MediaStore.MediaColumns.DATE_ADDED} DESC",
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                val mtCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE)
+                val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val modCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                while (cursor.moveToNext()) {
+                    if (idCol < 0 || mtCol < 0) continue
+                    val id = cursor.getLong(idCol)
+                    val mt = cursor.getInt(mtCol)
+                    val isVideo = mt == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+                    val contentUri = if (isVideo) {
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    } else {
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    }
+                    val displayName = if (nameCol >= 0 && !cursor.isNull(nameCol)) cursor.getString(nameCol) else "media_$id"
+                    val mime = if (mimeCol >= 0 && !cursor.isNull(mimeCol)) cursor.getString(mimeCol) else MediaMetadataExtractor.guessMimeFromName(displayName)
+                    val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
+                    val modSec = if (modCol >= 0 && !cursor.isNull(modCol)) cursor.getLong(modCol) else 0L
+                    if (size <= 0L) continue
+                    out += DeviceMediaEntry(
+                        mediaStoreId = id,
+                        uri = ContentUris.withAppendedId(contentUri, id),
+                        displayName = displayName,
+                        mimeType = mime,
+                        mediaType = if (isVideo) "video" else "photo",
+                        fileSize = size,
+                        dateModifiedSec = modSec,
+                        bucketId = FAVORITES_BUCKET_ID,
+                    )
+                }
+            }
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
+        return out
     }
 
     private fun executeEntryQuery(
@@ -398,27 +454,18 @@ class DeviceMediaScanner(private val context: Context) {
     private fun queryNamedFavoritesFolderEntries(
         contentUri: Uri,
         mediaType: String,
-        minDateAddedSec: Long? = null,
     ): List<DeviceMediaEntry> {
         val pendingClause = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            " AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+            " AND (${MediaStore.MediaColumns.IS_PENDING} = 0 OR ${MediaStore.MediaColumns.IS_PENDING} IS NULL)"
         } else {
             ""
         }
-        val baseSelection = "LOWER(${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME}) = ? AND ${MediaStore.MediaColumns.SIZE} > 0$pendingClause"
-        val argsList = mutableListOf("favorites")
-        val selection = if (minDateAddedSec != null && minDateAddedSec > 0L) {
-            argsList.add(minDateAddedSec.toString())
-            argsList.add(minDateAddedSec.toString())
-            "$baseSelection AND (${MediaStore.MediaColumns.DATE_ADDED} >= ? OR ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?)"
-        } else {
-            baseSelection
-        }
+        val selection = "(LOWER(${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME}) LIKE ? OR LOWER(${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME}) LIKE ?) AND ${MediaStore.MediaColumns.SIZE} > 0$pendingClause"
         return executeEntryQuery(
             contentUri = contentUri,
             mediaType = mediaType,
             selection = selection,
-            args = argsList.toTypedArray(),
+            args = arrayOf("%favorite%", "%starred%"),
             overrideBucketId = FAVORITES_BUCKET_ID,
         )
     }
@@ -441,9 +488,9 @@ class DeviceMediaScanner(private val context: Context) {
 
     private fun collectNamedFavoritesFolderIds(contentUri: Uri, acc: MutableSet<Long>) {
         val projection = arrayOf(MediaStore.MediaColumns._ID)
-        val selection = "LOWER(${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME}) = ? AND ${MediaStore.MediaColumns.SIZE} > 0"
+        val selection = "(LOWER(${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME}) LIKE ? OR LOWER(${MediaStore.MediaColumns.BUCKET_DISPLAY_NAME}) LIKE ?) AND ${MediaStore.MediaColumns.SIZE} > 0"
         try {
-            context.contentResolver.query(contentUri, projection, selection, arrayOf("favorites"), null)?.use { cursor ->
+            context.contentResolver.query(contentUri, projection, selection, arrayOf("%favorite%", "%starred%"), null)?.use { cursor ->
                 val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
                 while (cursor.moveToNext()) {
                     if (idCol >= 0) acc.add(cursor.getLong(idCol))
@@ -478,7 +525,7 @@ class DeviceMediaScanner(private val context: Context) {
     private fun collectFavoriteIds(contentUri: Uri, acc: MutableSet<Long>) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val projection = arrayOf(MediaStore.MediaColumns._ID)
-        val selection = "${MediaStore.MediaColumns.IS_FAVORITE} = 1 AND ${MediaStore.MediaColumns.SIZE} > 0 AND ${MediaStore.MediaColumns.IS_PENDING} = 0"
+        val selection = "${MediaStore.MediaColumns.IS_FAVORITE} != 0 AND ${MediaStore.MediaColumns.SIZE} > 0 AND (${MediaStore.MediaColumns.IS_PENDING} = 0 OR ${MediaStore.MediaColumns.IS_PENDING} IS NULL) AND (${MediaStore.MediaColumns.IS_TRASHED} = 0 OR ${MediaStore.MediaColumns.IS_TRASHED} IS NULL)"
         try {
             context.contentResolver.query(contentUri, projection, selection, null, null)?.use { cursor ->
                 val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
