@@ -30,16 +30,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Shield
@@ -584,28 +590,95 @@ fun InitialSetupWizardScreen(
 }
 
 @Composable
+private fun WizardStepIllustration(
+    primaryIcon: ImageVector,
+    secondaryIcon: ImageVector,
+    accentIcon: ImageVector,
+    tint: Color,
+) {
+    val c = PiksThemeColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(108.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        tint.copy(alpha = if (c.isDark) 0.18f else 0.11f),
+                        c.surfaceRaised,
+                    ),
+                ),
+            )
+            .border(1.dp, tint.copy(alpha = 0.22f), RoundedCornerShape(14.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Subtle decorative orbiting badges for a warm, editorial feel without clutter
+        Box(
+            modifier = Modifier
+                .size(132.dp)
+                .clip(CircleShape)
+                .background(tint.copy(alpha = 0.08f)),
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(c.surface)
+                    .border(1.dp, c.border, RoundedCornerShape(11.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(secondaryIcon, contentDescription = null, tint = c.muted, modifier = Modifier.size(20.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(tint)
+                    .border(2.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(primaryIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(c.surface)
+                    .border(1.dp, c.border, RoundedCornerShape(11.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(accentIcon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+@Composable
 private fun WizardStepHeader(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    secondaryIcon: ImageVector = Icons.Outlined.Photo,
+    accentIcon: ImageVector = Icons.Outlined.CheckCircle,
+    illustrationTint: Color? = null,
 ) {
     val c = PiksThemeColors.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(c.accentSoft),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = c.accent, modifier = Modifier.size(22.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
+    val tint = illustrationTint ?: c.accent
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        WizardStepIllustration(
+            primaryIcon = icon,
+            secondaryIcon = secondaryIcon,
+            accentIcon = accentIcon,
+            tint = tint,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.headlineSmall, color = c.ink)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.muted)
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = c.muted)
         }
     }
 }
@@ -644,8 +717,11 @@ private fun EncryptionStep(
 
     WizardStepHeader(
         icon = Icons.Outlined.Shield,
-        title = "Encryption",
-        subtitle = "Zero-knowledge protection for your personal media.",
+        secondaryIcon = Icons.Outlined.Photo,
+        accentIcon = Icons.Outlined.Lock,
+        illustrationTint = c.success,
+        title = "Private by Default",
+        subtitle = "Your photos are scrambled on your phone before they ever leave — only you can view them.",
     )
 
     PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
@@ -657,15 +733,15 @@ private fun EncryptionStep(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("End-to-End Encryption", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                        Text("Automatic Privacy Lock", style = MaterialTheme.typography.titleSmall, color = c.ink)
                         Text(
-                            "Always enabled on this server. Photos and videos are encrypted on your device before uploading.",
+                            "Always on. Neither Piks nor your cloud storage provider can ever peek at your photos or videos.",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.muted,
                         )
                     }
                     Text(
-                        "Enforced",
+                        "Always On",
                         style = MaterialTheme.typography.labelMedium,
                         color = c.success,
                         fontWeight = FontWeight.SemiBold,
@@ -673,8 +749,8 @@ private fun EncryptionStep(
                 }
             } else {
                 WizardToggleRow(
-                    title = "Encrypt new uploads",
-                    description = "Encrypts photos and videos on your device before uploading so the server can never view them.",
+                    title = "Keep uploads private",
+                    description = "Locks every photo and video on your phone before uploading so only you can view them.",
                     checked = encryptByDefault,
                     onCheckedChange = onToggleEncrypt,
                 )
@@ -695,7 +771,7 @@ private fun EncryptionStep(
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "Encryption Vault is active and unlocked.",
+                                text = "You're all set — your private key is ready.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.success,
                                 fontWeight = FontWeight.Medium,
@@ -706,13 +782,13 @@ private fun EncryptionStep(
                     VaultStatus.NOT_SETUP -> {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                text = "Create a Vault passphrase before pressing Next to initialize your zero-knowledge encryption key.",
+                                text = "Create a secret passphrase below before tapping Next to protect your private library.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (encryptByDefault) c.warning else c.muted,
                                 fontWeight = if (encryptByDefault) FontWeight.Medium else FontWeight.Normal,
                             )
                             PiksPrimaryButton(
-                                text = "Set Vault Passphrase",
+                                text = "Create Private Passphrase",
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = onOpenVaultSetup,
                             )
@@ -722,7 +798,7 @@ private fun EncryptionStep(
                     VaultStatus.LOCKED -> {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                text = "Your account already has an Encryption Vault. Unlock it now to enable encrypted backups and biometric unlock.",
+                                text = "Unlock your existing private library once on this phone so backups and previews work automatically.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.muted,
                             )
@@ -770,15 +846,17 @@ private fun AutoBackupStep(
 
     WizardStepHeader(
         icon = Icons.Outlined.CloudUpload,
-        title = "Auto Backup",
-        subtitle = "Automatically save new shots from folders you choose.",
+        secondaryIcon = Icons.Outlined.PhoneAndroid,
+        accentIcon = Icons.Outlined.CloudDone,
+        title = "Automatic Backup",
+        subtitle = "Save new memories safely to Piks without lifting a finger. Just pick which phone folders to watch.",
     )
 
     PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             WizardToggleRow(
-                title = "Automatic Background Backup",
-                description = "Detects new photos and videos on your phone and backs them up in the background, even when Piks is closed.",
+                title = "Back up automatically",
+                description = "Saves new photos and videos in the background, even when the app is closed.",
                 checked = autoBackupEnabled,
                 onCheckedChange = onToggleAutoBackup,
             )
@@ -951,17 +1029,19 @@ private fun LocalCacheStep(
     val c = PiksThemeColors.current
 
     WizardStepHeader(
-        icon = Icons.Outlined.Storage,
-        title = "Local Cache",
-        subtitle = "Keep thumbnails and viewed media snappy on-device.",
+        icon = Icons.Outlined.Bolt,
+        secondaryIcon = Icons.Outlined.PhoneAndroid,
+        accentIcon = Icons.Outlined.Photo,
+        title = "Fast Browsing",
+        subtitle = "Piks keeps small temporary copies on your phone so scrolling feels instant, even on slow internet.",
     )
 
     PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("App Media Cache (default 2 GB)", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                Text("Photos & Videos Space (Recommended: 2 GB)", style = MaterialTheme.typography.titleSmall, color = c.ink)
                 Text(
-                    text = "Caches full-resolution photos and video chunks so replays don't re-download or re-decrypt.",
+                    text = "Keeps photos and videos you recently opened ready to view again without re-downloading.",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.muted,
                 )
@@ -977,9 +1057,9 @@ private fun LocalCacheStep(
             HorizontalDivider(color = c.border)
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Thumbnail Cache (default 500 MB)", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                Text("Preview Thumbnails (Recommended: 500 MB)", style = MaterialTheme.typography.titleSmall, color = c.ink)
                 Text(
-                    text = "Dedicated cache for gallery thumbnails so streaming videos never evict them. Encrypted thumbnails stay cached safely as ciphertext across Vault locks.",
+                    text = "Keeps tiny gallery previews stored safely on your phone so your timeline loads immediately.",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.muted,
                 )
@@ -1005,15 +1085,17 @@ private fun StorageQualityStep(
     val c = PiksThemeColors.current
 
     WizardStepHeader(
-        icon = Icons.Outlined.Compress,
-        title = "Storage Quality",
-        subtitle = "Balance visual fidelity against server disk space.",
+        icon = Icons.Outlined.AutoAwesome,
+        secondaryIcon = Icons.Outlined.Photo,
+        accentIcon = Icons.Outlined.Storage,
+        title = "Photo Quality & Space",
+        subtitle = "Keep exact camera files or gently slim them down so much more fits in your cloud storage.",
     )
 
     PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Upload quality", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                Text("Choose your quality", style = MaterialTheme.typography.titleSmall, color = c.ink)
                 PiksSegmentedBar(
                     options = listOf(
                         UploadQuality.STORAGE_SAVER to "Storage Saver",
@@ -1026,9 +1108,9 @@ private fun StorageQualityStep(
                 )
                 Text(
                     text = if (uploadQuality == UploadQuality.STORAGE_SAVER) {
-                        "Compresses media on your phone before upload (photos up to 16 MP, videos up to 1080p) to save server storage."
+                        "Great everyday quality (crisp up to 16 MP photos & 1080p video) while using far less storage space."
                     } else {
-                        "Uploads exact, untouched files at full original resolution and size."
+                        "Saves the exact, untouched file straight from your camera with zero size reduction."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = c.muted,
@@ -1038,10 +1120,10 @@ private fun StorageQualityStep(
             if (uploadQuality == UploadQuality.STORAGE_SAVER) {
                 HorizontalDivider(color = c.border)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Compress", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                    Text("Apply Storage Saver to", style = MaterialTheme.typography.titleSmall, color = c.ink)
                     PiksSegmentedBar(
                         options = listOf(
-                            StorageSaverTarget.IMAGES_ONLY to "Images only",
+                            StorageSaverTarget.IMAGES_ONLY to "Photos only",
                             StorageSaverTarget.VIDEOS_ONLY to "Videos only",
                             StorageSaverTarget.BOTH to "Both",
                         ),
@@ -1052,9 +1134,9 @@ private fun StorageQualityStep(
                     )
                     Text(
                         text = when (storageSaverTarget) {
-                            StorageSaverTarget.IMAGES_ONLY -> "Compresses photos to save space while keeping videos at original quality."
-                            StorageSaverTarget.VIDEOS_ONLY -> "Compresses videos to 1080p while keeping photos at original quality."
-                            StorageSaverTarget.BOTH -> "Compresses both photos and videos before upload."
+                            StorageSaverTarget.IMAGES_ONLY -> "Saves space on photos while keeping videos untouched."
+                            StorageSaverTarget.VIDEOS_ONLY -> "Saves space on videos while keeping photos untouched."
+                            StorageSaverTarget.BOTH -> "Saves space on both photos and videos."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = c.muted,
@@ -1088,15 +1170,17 @@ private fun AppLockStep(
 
     WizardStepHeader(
         icon = if (canUseBiometrics) Icons.Outlined.Fingerprint else Icons.Outlined.Lock,
-        title = "App & Vault Lock",
-        subtitle = "One PIN or biometric unlock protects both Piks and your encrypted Vault.",
+        secondaryIcon = Icons.Outlined.PhoneAndroid,
+        accentIcon = Icons.Outlined.Shield,
+        title = "Quick Unlock",
+        subtitle = "Add a simple PIN or fingerprint lock so nobody picking up your phone can open your private gallery.",
     )
 
     PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             WizardToggleRow(
-                title = "Enable App & Vault Lock",
-                description = "Requires a 4–6 digit PIN (or biometrics) whenever you reopen Piks, automatically unlocking your encrypted Vault.",
+                title = "Lock Piks with PIN or Biometrics",
+                description = "One quick unlock opens the app and all your private photos automatically.",
                 checked = appLockEnabled,
                 onCheckedChange = onToggleAppLock,
             )

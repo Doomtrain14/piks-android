@@ -66,6 +66,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
@@ -168,6 +169,7 @@ import com.piks.android.data.prefs.GridAspect
 import com.piks.android.data.prefs.GridDensity
 import com.piks.android.data.prefs.GridSpacing
 import com.piks.android.media.MemoriesHelper
+import com.piks.android.media.PiksAlbumCoverRequest
 import com.piks.android.media.PiksImageRequest
 import com.piks.android.ui.components.EmptyStateArtwork
 import com.piks.android.ui.components.EmptyStateKind
@@ -663,15 +665,17 @@ fun GalleryScreen(
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                // Row 1: Back + single-line title (gets almost the full width) + overflow menu
+                                // Row 1: Back + 56dp Album Cover + Title/Meta + Overflow menu
+                                val headerCoverShape = if (roundedGridCorners) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)
+                                val itemCountText = "${album.itemCount} ${if (album.itemCount == 1) "item" else "items"}"
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     IconButton(
                                         onClick = onBackFromAlbum,
-                                        modifier = Modifier.size(36.dp),
+                                        modifier = Modifier.size(34.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
@@ -679,23 +683,92 @@ fun GalleryScreen(
                                             tint = c.ink,
                                         )
                                     }
-                                    Text(
-                                        text = album.name,
-                                        style = if (album.name.length > 20) {
-                                            MaterialTheme.typography.titleLarge
+
+                                    // Clean square Album Cover thumbnail (owner can tap to change cover)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(headerCoverShape)
+                                            .background(c.surfaceSubtle)
+                                            .border(1.dp, c.border, headerCoverShape)
+                                            .then(
+                                                if (!album.isSharedWithMe && items.isNotEmpty()) {
+                                                    Modifier.clickable { showCoverPickerSheet = true }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        val coverId = album.coverMediaId
+                                        if (coverId == null) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Collections,
+                                                contentDescription = null,
+                                                tint = c.subtle,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        } else if (album.coverIsEncrypted && !vaultUnlocked) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Lock,
+                                                contentDescription = "Locked cover",
+                                                tint = c.warning,
+                                                modifier = Modifier.size(20.dp),
+                                            )
                                         } else {
-                                            MaterialTheme.typography.headlineSmall
-                                        },
-                                        fontWeight = FontWeight.Bold,
-                                        color = c.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                            AsyncImage(
+                                                model = PiksAlbumCoverRequest(coverId, album.coverIsEncrypted, vaultUnlocked, shareKeyVersion),
+                                                contentDescription = album.name,
+                                                imageLoader = imageLoader,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                    }
+
+                                    Column(
                                         modifier = Modifier.weight(1f),
-                                    )
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = album.name,
+                                            style = if (album.name.length > 20) {
+                                                MaterialTheme.typography.titleLarge
+                                            } else {
+                                                MaterialTheme.typography.headlineSmall
+                                            },
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (album.description.isNotBlank()) {
+                                            Text(
+                                                text = album.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = c.muted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        } else {
+                                            Text(
+                                                text = if (album.isSharedWithMe) {
+                                                    "Shared by $ownerName · $itemCountText"
+                                                } else {
+                                                    itemCountText
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = c.muted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+
                                     Box {
                                         IconButton(
                                             onClick = { albumMenuExpanded = true },
-                                            modifier = Modifier.size(36.dp),
+                                            modifier = Modifier.size(34.dp),
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Outlined.MoreVert,
@@ -757,78 +830,134 @@ fun GalleryScreen(
                                     }
                                 }
 
-                                // Row 2: owner photo / item count on the left, compact actions on the right
+                                // Row 2: Shared member profile photo stack & count on left, compact action chips on right
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 6.dp),
+                                        .padding(start = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    val itemCountText = "${album.itemCount} ${if (album.itemCount == 1) "item" else "items"}"
-                                    if (album.isSharedWithMe) {
-                                        val ownerAvatar = album.ownerId?.takeIf { it.isNotBlank() }?.let { uid ->
-                                            avatarUrlFor(uid, album.ownerAvatarUpdatedAt)
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(30.dp)
-                                                .clip(CircleShape)
-                                                .background(c.accentSoft)
-                                                .border(1.dp, c.borderStrong, CircleShape),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = FormatUtils.initials(ownerName),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = c.accentInk,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                            if (ownerAvatar != null && album.ownerHasAvatar != false) {
-                                                AsyncImage(
-                                                    model = ownerAvatar,
-                                                    contentDescription = ownerName,
-                                                    imageLoader = imageLoader,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                )
+                                    // Overlapping circular avatar stack of shared members (plus owner if shared with me)
+                                    val membersToShow = album.sharedMembers
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (album.isSharedWithMe) {
+                                            val ownerAvatar = album.ownerId?.takeIf { it.isNotBlank() }?.let { uid ->
+                                                avatarUrlFor(uid, album.ownerAvatarUpdatedAt)
                                             }
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Shared by $ownerName",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = c.ink,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(26.dp)
+                                                    .clip(CircleShape)
+                                                    .background(c.accentSoft)
+                                                    .border(1.5.dp, c.surface, CircleShape),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
                                                 Text(
-                                                    text = itemCountText,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = c.muted,
-                                                    maxLines = 1,
+                                                    text = FormatUtils.initials(ownerName),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = c.accentInk,
+                                                    fontWeight = FontWeight.Bold,
                                                 )
-                                                if (!album.allowDownload) {
-                                                    Text(
-                                                        text = " · Downloads off",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = c.warning,
-                                                        maxLines = 1,
+                                                if (ownerAvatar != null && album.ownerHasAvatar != false) {
+                                                    AsyncImage(
+                                                        model = ownerAvatar,
+                                                        contentDescription = ownerName,
+                                                        imageLoader = imageLoader,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize(),
                                                     )
                                                 }
                                             }
                                         }
-                                    } else {
-                                        Text(
-                                            text = if (album.isShared) "$itemCountText · Shared" else itemCountText,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = c.muted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
+
+                                        if (membersToShow.isNotEmpty()) {
+                                            val visibleMembers = membersToShow.take(4)
+                                            val overflowCount = (membersToShow.size - visibleMembers.size).coerceAtLeast(0)
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .then(
+                                                        if (!album.isSharedWithMe) {
+                                                            Modifier.clickable { onShareAlbum(album) }
+                                                        } else {
+                                                            Modifier
+                                                        },
+                                                    ),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy((-7).dp),
+                                            ) {
+                                                visibleMembers.forEach { member ->
+                                                    val mName = member.displayName.ifBlank { member.username }
+                                                    val mAvatar = if (member.hasAvatar) {
+                                                        avatarUrlFor(member.userId, member.avatarUpdatedAt)
+                                                    } else {
+                                                        null
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(26.dp)
+                                                            .clip(CircleShape)
+                                                            .background(c.accentSoft)
+                                                            .border(1.5.dp, c.surface, CircleShape),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Text(
+                                                            text = FormatUtils.initials(mName),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = c.accentInk,
+                                                            fontWeight = FontWeight.Bold,
+                                                        )
+                                                        if (mAvatar != null) {
+                                                            AsyncImage(
+                                                                model = mAvatar,
+                                                                contentDescription = mName,
+                                                                imageLoader = imageLoader,
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier.fillMaxSize(),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                if (overflowCount > 0) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(26.dp)
+                                                            .clip(CircleShape)
+                                                            .background(c.surfaceSubtle)
+                                                            .border(1.5.dp, c.surface, CircleShape),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Text(
+                                                            text = "+$overflowCount",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = c.ink,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (album.description.isNotBlank() || (!album.isSharedWithMe && membersToShow.isEmpty())) {
+                                            Text(
+                                                text = if (!album.allowDownload && album.isSharedWithMe) {
+                                                    "$itemCountText · Downloads off"
+                                                } else {
+                                                    itemCountText
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = c.muted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
+
                                     if (album.isShared || album.isSharedWithMe) {
                                         AlbumHeaderChip(
                                             icon = Icons.Outlined.ChatBubbleOutline,
@@ -857,16 +986,6 @@ fun GalleryScreen(
                                             onClick = { onShareAlbum(album) },
                                         )
                                     }
-                                }
-
-                                if (album.description.isNotBlank()) {
-                                    Text(
-                                        text = album.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = c.muted,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
                                 }
                             }
                             HorizontalDivider(color = c.border, thickness = 1.dp)

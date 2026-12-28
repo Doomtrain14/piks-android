@@ -850,6 +850,7 @@ private fun PiksRootApp(
                             sortMode = albumSortMode,
                             onSortModeChange = viewModel::setAlbumSortMode,
                             albumGridColumns = albumGridColumns,
+                            roundedGridCorners = roundedGridCorners,
                             onAlbumGridColumnsChange = viewModel::setAlbumGridColumns,
                             vaultStatus = vaultStatus,
                             shareKeyVersion = shareKeyVersion,

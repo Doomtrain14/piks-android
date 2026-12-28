@@ -180,6 +180,16 @@ data class WrappedAlbumShareKey(
 
 @Immutable
 @Serializable
+data class AlbumMemberAvatar(
+    val userId: String,
+    val username: String,
+    val displayName: String,
+    val hasAvatar: Boolean = false,
+    val avatarUpdatedAt: String? = null,
+)
+
+@Immutable
+@Serializable
 data class AlbumSummary(
     val id: String,
     val name: String,
@@ -206,6 +216,7 @@ data class AlbumSummary(
     val askVersion: Int = 0,
     val needsKeySync: Boolean = false,
     val recipientWrappedAsk: WrappedAlbumShareKey? = null,
+    val sharedMembers: List<AlbumMemberAvatar> = emptyList(),
 )
 
 @Immutable

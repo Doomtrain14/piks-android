@@ -192,13 +192,31 @@ fun OnDeviceFolderDetailView(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                                 contentDescription = "Back to Albums",
                                 tint = c.ink,
+                            )
+                        }
+                        val headerCoverShape = if (roundedGridCorners) RoundedCornerShape(8.dp) else RoundedCornerShape(0.dp)
+                        if (folder.latestThumbUri != null) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(folder.latestThumbUri)
+                                    .size(160)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .build(),
+                                contentDescription = folder.displayName,
+                                imageLoader = imageLoader,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(headerCoverShape)
+                                    .background(c.surfaceSubtle)
+                                    .border(1.dp, c.border, headerCoverShape),
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {

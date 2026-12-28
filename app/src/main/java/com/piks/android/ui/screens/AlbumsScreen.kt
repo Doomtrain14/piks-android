@@ -125,6 +125,7 @@ fun AlbumsScreen(
     sortMode: AlbumSortMode = AlbumSortMode.RECENT,
     onSortModeChange: (AlbumSortMode) -> Unit = {},
     albumGridColumns: Int = 3,
+    roundedGridCorners: Boolean = true,
     onAlbumGridColumnsChange: (Int) -> Unit = {},
     vaultStatus: VaultStatus,
     shareKeyVersion: Long = 0L,
@@ -212,6 +213,7 @@ fun AlbumsScreen(
     val albumGridState = rememberLazyGridState()
     val effectiveAlbumCols = effectiveGridColumns(albumGridColumns.coerceIn(1, 4))
     val gridGap = if (albumGridColumns >= 3) 8.dp else 12.dp
+    val cardShape = if (roundedGridCorners) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)
     val albumRevealKey = remember(sortMode, albumGridColumns) { "albums_${sortMode.name}_$albumGridColumns" }
 
     PullToRefreshBox(
@@ -388,6 +390,7 @@ fun AlbumsScreen(
                 vaultUnlocked = vaultUnlocked,
                 shareKeyVersion = shareKeyVersion,
                 imageLoader = imageLoader,
+                cardShape = cardShape,
                 modifier = Modifier.piksBubbleReveal(
                     itemKey = "smart_recently_uploaded",
                     revealKey = albumRevealKey,
@@ -407,6 +410,7 @@ fun AlbumsScreen(
                 vaultUnlocked = vaultUnlocked,
                 shareKeyVersion = shareKeyVersion,
                 imageLoader = imageLoader,
+                cardShape = cardShape,
                 modifier = Modifier.piksBubbleReveal(
                     itemKey = "smart_favorites",
                     revealKey = albumRevealKey,
@@ -468,9 +472,9 @@ fun AlbumsScreen(
                             staggerIndex = if (index < 10) index else 0,
                             isScrolling = { albumGridState.isScrollInProgress },
                         )
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(cardShape)
                         .background(c.surface)
-                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                        .border(1.dp, c.border, cardShape)
                         .clickable { onOpenAlbum(album.id) },
                 ) {
                     Box(
@@ -628,9 +632,9 @@ fun AlbumsScreen(
                                 staggerIndex = if (index < 8) index else 0,
                                 isScrolling = { albumGridState.isScrollInProgress },
                             )
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(cardShape)
                             .background(c.surface)
-                            .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                            .border(1.dp, c.border, cardShape)
                             .clickable { onOpenAlbum(album.id) },
                     ) {
                         Box(
@@ -776,14 +780,8 @@ fun AlbumsScreen(
                     .fillMaxWidth()
                     .padding(top = 14.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.PhoneAndroid,
-                    contentDescription = null,
-                    tint = c.accent,
-                    modifier = Modifier.size(18.dp),
-                )
                 Text(
                     text = "On Device Folders",
                     style = MaterialTheme.typography.titleMedium,
@@ -849,9 +847,9 @@ fun AlbumsScreen(
                             staggerIndex = if (devIdx < 10) devIdx else 0,
                             isScrolling = { albumGridState.isScrollInProgress },
                         )
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(cardShape)
                         .background(c.surface)
-                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                        .border(1.dp, c.border, cardShape)
                         .clickable { onOpenDeviceFolder(folder) },
                 ) {
                     Box(
@@ -1317,15 +1315,16 @@ private fun SmartCloudAlbumCard(
     vaultUnlocked: Boolean,
     shareKeyVersion: Long,
     imageLoader: ImageLoader,
+    cardShape: RoundedCornerShape = RoundedCornerShape(10.dp),
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val c = PiksThemeColors.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(cardShape)
             .background(c.surface)
-            .border(1.dp, c.border, RoundedCornerShape(8.dp))
+            .border(1.dp, c.border, cardShape)
             .clickable(onClick = onClick),
     ) {
         Box(
