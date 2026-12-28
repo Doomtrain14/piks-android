@@ -87,6 +87,7 @@ import com.piks.android.ui.screens.BackupSettingsScreen
 import com.piks.android.ui.screens.GalleryScreen
 import com.piks.android.ui.screens.InitialSetupWizardScreen
 import com.piks.android.ui.screens.LightboxScreen
+import com.piks.android.ui.screens.OnDeviceGalleryView
 import com.piks.android.ui.screens.PhotoEditorScreen
 import com.piks.android.ui.screens.PlacesScreen
 import com.piks.android.ui.screens.SettingsScreen
@@ -243,6 +244,8 @@ private fun PiksRootApp(
     val uploadQueue by viewModel.uploadQueue.collectAsState()
     val pendingUploadCount by viewModel.pendingUploadCount.collectAsState()
     val backedUpCount by viewModel.backedUpCount.collectAsState()
+    val backedUpMediaStoreIds by viewModel.backedUpMediaStoreIds.collectAsState()
+    val activeUploadMediaStoreIds by viewModel.activeUploadMediaStoreIds.collectAsState()
     val savedBackupFolders by viewModel.savedBackupFolders.collectAsState()
     val uploadWorkerDiagnostic by viewModel.uploadWorkerDiagnostic.collectAsState()
     val conditionRefreshTick by viewModel.conditionRefreshTick.collectAsState()
@@ -790,6 +793,28 @@ private fun PiksRootApp(
                             trashTotalCount = user.trashCount,
                             trashSizeBytes = user.trashSizeBytes,
                             trashRetentionDays = user.trashRetentionDays,
+                            photosTab = state.photosTab,
+                            onSelectPhotosTab = viewModel::selectPhotosTab,
+                            onDeviceContent = {
+                                OnDeviceGalleryView(
+                                    folders = state.deviceFolders,
+                                    loadingFolders = state.loadingFolders,
+                                    folderItemIds = state.onDeviceFolderItemIds,
+                                    savedBackupFolders = savedBackupFolders,
+                                    backedUpIds = backedUpMediaStoreIds,
+                                    activeUploadIds = activeUploadMediaStoreIds,
+                                    selectedFolder = state.selectedOnDeviceFolder,
+                                    folderItems = state.onDeviceFolderItems,
+                                    loadingFolderItems = state.loadingOnDeviceFolderItems,
+                                    imageLoader = viewModel.container.imageLoader,
+                                    onRefreshFolders = viewModel::loadDeviceFolders,
+                                    onOpenFolder = viewModel::openOnDeviceFolder,
+                                    onCloseFolder = viewModel::closeOnDeviceFolder,
+                                    onToggleFolderAutoSync = viewModel::setOnDeviceFolderAutoSync,
+                                    onSyncFolderToPiks = viewModel::syncOnDeviceFolderToPiks,
+                                    onSyncEntriesToPiks = { entries -> viewModel.syncOnDeviceEntriesToPiks(entries) },
+                                )
+                            },
                             onOpenVaultUnlock = viewModel::openVaultUnlock,
                             onOpenUpload = viewModel::openUploadSheet,
                         )

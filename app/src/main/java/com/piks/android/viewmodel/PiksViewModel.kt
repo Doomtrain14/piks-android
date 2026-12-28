@@ -33,6 +33,8 @@ import com.piks.android.data.api.SystemSettings
 import com.piks.android.data.api.UserProfile
 import com.piks.android.data.db.BackupFolderEntity
 import com.piks.android.data.db.UploadOrigin
+import com.piks.android.data.db.UploadTaskEntity
+import com.piks.android.data.db.UploadTaskStatus
 import com.piks.android.data.prefs.AlbumSortMode
 import com.piks.android.data.prefs.AppLockSettings
 import com.piks.android.data.prefs.BackupSettings
@@ -45,6 +47,7 @@ import com.piks.android.data.prefs.ThemeMode
 import com.piks.android.data.prefs.UploadQuality
 import com.piks.android.data.upload.BackupConditionBlocker
 import com.piks.android.data.upload.BackupConditionEvaluator
+import com.piks.android.data.upload.DeviceMediaEntry
 import com.piks.android.data.upload.DeviceMediaFolder
 import com.piks.android.data.upload.LocalCleanupProgress
 import com.piks.android.data.upload.LocalCleanupScanResult
@@ -151,6 +154,11 @@ data class PasswordPromptRequest(
     val onVerify: suspend (password: String) -> Unit,
 )
 
+enum class PhotosSourceTab {
+    PIKS_CLOUD,
+    ON_DEVICE,
+}
+
 data class InitialSetupConfig(
     val encryptByDefault: Boolean,
     val autoBackupEnabled: Boolean,
@@ -234,9 +242,14 @@ data class MainUiState(
     val passwordPromptError: String? = null,
     val passwordPromptSubmitting: Boolean = false,
 
-    // Device folders & local space cleanup
+    // On Device browser, device folders & local space cleanup
+    val photosTab: PhotosSourceTab = PhotosSourceTab.PIKS_CLOUD,
     val deviceFolders: List<DeviceMediaFolder> = emptyList(),
     val loadingFolders: Boolean = false,
+    val onDeviceFolderItemIds: Map<String, Set<Long>> = emptyMap(),
+    val selectedOnDeviceFolder: DeviceMediaFolder? = null,
+    val onDeviceFolderItems: List<DeviceMediaEntry> = emptyList(),
+    val loadingOnDeviceFolderItems: Boolean = false,
     val localCleanupScan: LocalCleanupScanResult = LocalCleanupScanResult(),
     val scanningLocalCleanup: Boolean = false,
     val localCleanupProgress: LocalCleanupProgress? = null,
@@ -319,6 +332,16 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     val biometricVaultEnabled = container.vaultManager.biometricVaultEnabled
     val metaVersion = container.vaultManager.metaVersion
     val shareKeyVersion = container.vaultManager.shareKeyVersion
+
+    val backedUpMediaStoreIds: StateFlow<Set<Long>> = container.database.backedUpMediaDao()
+        .observeAllBackedUpIds()
+        .map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    val activeUploadMediaStoreIds: StateFlow<Set<Long>> = container.database.uploadQueueDao()
+        .observeActiveMediaStoreIds()
+        .map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     private val autoSyncingAlbumIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var pendingEnableBiometricVault: Boolean = false
@@ -883,6 +906,16 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
         applyServerUserPrefs(user)
         container.vaultManager.refreshFromServer(user.autoLockMinutes)
+        // Unified App & Vault Lock: when App Lock is not actively locking the UI,
+        // automatically restore the hardware-wrapped Vault key so there is no redundant Vault Unlock prompt.
+        if (!_isAppLocked.value &&
+            container.vaultManager.status.value == VaultStatus.LOCKED &&
+            container.vaultManager.hasPersistedDeviceVaultKey()
+        ) {
+            if (container.vaultManager.unlockFromAppLockLink()) {
+                container.uploadScheduler.resumeVaultPausedIfUnlocked()
+            }
+        }
         loadAlbums()
         fetchMediaPage(cursor = null)
         loadMemories()
@@ -1507,8 +1540,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     fun enableAppLockWithPin(pin: String) {
         viewModelScope.launch {
             withContext(Dispatchers.Default) { container.appLockManager.setPin(pin) }
-            container.settingsStore.updateAppLockSettings { it.copy(enabled = true) }
-            showToast("App Lock enabled")
+            val linked = container.vaultManager.enableAppLockVaultLink() || container.vaultManager.hasPersistedDeviceVaultKey()
+            container.settingsStore.updateAppLockSettings { it.copy(enabled = true, linkVaultUnlock = linked || true) }
+            showToast("App & Vault Lock enabled")
         }
     }
 
@@ -1525,7 +1559,6 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 it.copy(enabled = false, biometricEnabled = false, linkVaultUnlock = false)
             }
             container.appLockManager.clearPin()
-            container.vaultManager.disableAppLockVaultLink()
             _isAppLocked.value = false
             showToast("App Lock disabled")
         }
@@ -1584,14 +1617,15 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     fun lockAppNow() {
         if (appLockSettings.value.enabled && container.appLockManager.hasPin()) {
+            container.vaultManager.lockVault()
             _isAppLocked.value = true
         }
     }
 
     fun unlockApp() {
         _isAppLocked.value = false
-        val cfg = appLockSettings.value
-        if (cfg.linkVaultUnlock && container.vaultManager.hasAppLockVaultLink() && !container.vaultManager.isUnlocked()) {
+        // Unified unlock: unlocking App Lock always restores the hardware-wrapped Vault key in one step
+        if (!container.vaultManager.isUnlocked() && container.vaultManager.hasPersistedDeviceVaultKey()) {
             viewModelScope.launch {
                 if (container.vaultManager.unlockFromAppLockLink()) {
                     resolveAllAlbumShareKeys()
@@ -1615,14 +1649,23 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     fun onAppForegrounded() {
         container.realtimeHub.appInForeground = true
         val cfg = appLockSettings.value
-        if (cfg.enabled && container.appLockManager.hasPin()) {
+        val appLockActive = cfg.enabled && container.appLockManager.hasPin()
+        if (appLockActive) {
             if (container.appLockManager.shouldLockOnForeground(cfg.timeoutSeconds)) {
+                container.vaultManager.lockVault()
                 _isAppLocked.value = true
             }
         }
         if (container.vaultManager.checkAutoLockExpiration()) {
             refreshCacheStats()
-            showToast("Vault auto-locked")
+            if (appLockActive) {
+                _isAppLocked.value = true
+            } else if (container.vaultManager.hasPersistedDeviceVaultKey()) {
+                // Without App Lock enabled, seamlessly keep Vault unlocked instead of showing a redundant prompt
+                container.vaultManager.unlockFromAppLockLink()
+            } else {
+                showToast("Vault auto-locked")
+            }
         }
         _conditionRefreshTick.value += 1L
 
@@ -3646,12 +3689,23 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     // --- Vault ---
 
     fun onVaultToolbarClick() {
+        val hasAppLock = appLockSettings.value.enabled && container.appLockManager.hasPin()
         when (vaultStatus.value) {
             VaultStatus.UNLOCKED -> {
-                container.vaultManager.lockVault()
-                showToast("Vault locked")
+                if (hasAppLock) {
+                    lockAppNow()
+                } else {
+                    container.vaultManager.lockVault()
+                    showToast("Vault locked")
+                }
             }
-            VaultStatus.LOCKED -> _state.update { it.copy(showVaultUnlock = true) }
+            VaultStatus.LOCKED -> {
+                if (hasAppLock && container.vaultManager.hasPersistedDeviceVaultKey()) {
+                    _isAppLocked.value = true
+                } else {
+                    _state.update { it.copy(showVaultUnlock = true) }
+                }
+            }
             VaultStatus.NOT_SETUP -> _state.update { it.copy(showVaultSetup = true) }
             VaultStatus.LOADING -> {}
         }
@@ -3871,8 +3925,137 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     fun loadDeviceFolders() {
         viewModelScope.launch {
             _state.update { it.copy(loadingFolders = true) }
-            val folders = withContext(Dispatchers.IO) { container.mediaScanner.listDeviceFolders() }
-            _state.update { it.copy(deviceFolders = folders, loadingFolders = false) }
+            val (folders, idsByFolder) = withContext(Dispatchers.IO) {
+                container.mediaScanner.listDeviceFolders() to container.mediaScanner.listMediaStoreIdsByFolder()
+            }
+            _state.update {
+                it.copy(
+                    deviceFolders = folders,
+                    onDeviceFolderItemIds = idsByFolder,
+                    loadingFolders = false,
+                )
+            }
+        }
+    }
+
+    fun selectPhotosTab(tab: PhotosSourceTab) {
+        _state.update { it.copy(photosTab = tab) }
+        if (tab == PhotosSourceTab.ON_DEVICE) {
+            loadDeviceFolders()
+            val selected = _state.value.selectedOnDeviceFolder
+            if (selected != null) {
+                openOnDeviceFolder(selected)
+            }
+        }
+    }
+
+    fun openOnDeviceFolder(folder: DeviceMediaFolder) {
+        _state.update { it.copy(selectedOnDeviceFolder = folder, loadingOnDeviceFolderItems = true) }
+        viewModelScope.launch {
+            val entries = withContext(Dispatchers.IO) {
+                container.mediaScanner.listMediaInFolder(folder.bucketId, includeVideos = true)
+            }
+            _state.update {
+                it.copy(
+                    selectedOnDeviceFolder = folder.copy(itemCount = entries.size),
+                    onDeviceFolderItems = entries,
+                    loadingOnDeviceFolderItems = false,
+                )
+            }
+        }
+    }
+
+    fun closeOnDeviceFolder() {
+        _state.update { it.copy(selectedOnDeviceFolder = null, onDeviceFolderItems = emptyList()) }
+        loadDeviceFolders()
+    }
+
+    fun setOnDeviceFolderAutoSync(folder: DeviceMediaFolder, enabled: Boolean) {
+        viewModelScope.launch {
+            if (enabled) {
+                container.database.backupFolderDao().upsert(
+                    BackupFolderEntity(
+                        bucketId = folder.bucketId,
+                        displayName = folder.displayName,
+                        relativePath = folder.relativePath,
+                        enabled = true,
+                    ),
+                )
+                if (!backupSettings.value.autoBackupEnabled) {
+                    updateBackupSettings { it.copy(autoBackupEnabled = true, encryptAutoBackup = true) }
+                } else {
+                    container.uploadScheduler.triggerImmediateBackupScan()
+                }
+                showToast("Syncing \"${folder.displayName}\" to Piks")
+            } else {
+                container.database.backupFolderDao().delete(folder.bucketId)
+                showToast("Stopped auto-sync for \"${folder.displayName}\"")
+            }
+        }
+    }
+
+    fun syncOnDeviceFolderToPiks(folder: DeviceMediaFolder) {
+        viewModelScope.launch {
+            val entries = withContext(Dispatchers.IO) {
+                container.mediaScanner.listMediaInFolder(folder.bucketId, includeVideos = true)
+            }
+            syncOnDeviceEntriesToPiks(entries, label = folder.displayName)
+        }
+    }
+
+    fun syncOnDeviceEntriesToPiks(entries: List<DeviceMediaEntry>, label: String? = null) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            val user = _state.value.user
+            val shouldEncrypt = (user?.requireEncryption ?: true) || (user?.encryptByDefault ?: true) || backupSettings.value.encryptAutoBackup
+            if (shouldEncrypt && !container.vaultManager.isUnlocked()) {
+                if (!container.vaultManager.unlockFromAppLockLink()) {
+                    _state.update { it.copy(showVaultUnlock = true) }
+                    showToast("Unlock your Vault to sync encrypted media to Piks")
+                    return@launch
+                }
+            }
+
+            val backedUpIds = container.database.backedUpMediaDao().getAllBackedUpIds().toSet()
+            val queueDao = container.database.uploadQueueDao()
+            val bk = backupSettings.value
+            val now = System.currentTimeMillis()
+            val toInsert = mutableListOf<UploadTaskEntity>()
+            withContext(Dispatchers.IO) {
+                for (entry in entries) {
+                    if (entry.mediaStoreId in backedUpIds) continue
+                    if (queueDao.isMediaStoreIdQueued(entry.mediaStoreId)) continue
+                    toInsert += UploadTaskEntity(
+                        uriString = entry.uri.toString(),
+                        displayName = entry.displayName,
+                        mimeType = entry.mimeType,
+                        mediaType = entry.mediaType,
+                        fileSize = entry.fileSize,
+                        mediaStoreId = entry.mediaStoreId,
+                        dateModifiedSec = entry.dateModifiedSec,
+                        encrypt = shouldEncrypt,
+                        compress = bk.shouldCompress(entry.mediaType),
+                        albumId = null,
+                        origin = UploadOrigin.MANUAL,
+                        status = UploadTaskStatus.QUEUED,
+                        totalBytes = entry.fileSize,
+                        createdAtMs = now,
+                        updatedAtMs = now,
+                    )
+                }
+                if (toInsert.isNotEmpty()) {
+                    queueDao.insertAll(toInsert)
+                }
+            }
+            if (toInsert.isEmpty()) {
+                showToast(if (label != null) "\"$label\" is already synced to Piks" else "Already synced to Piks")
+            } else {
+                container.uploadScheduler.wakeUploadWorkerIfIdle(
+                    respectBackupConstraints = false,
+                    forceImmediate = true,
+                )
+                showToast("Syncing ${toInsert.size} item${if (toInsert.size == 1) "" else "s"} to Piks…")
+            }
         }
     }
 

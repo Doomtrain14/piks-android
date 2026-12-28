@@ -708,12 +708,12 @@ fun SettingsScreen(
             HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
 
             SettingsNavRow(
-                title = "App Lock",
+                title = "App & Vault Lock",
                 subtitle = if (appLockSettings.enabled) {
                     buildString {
                         append("PIN")
                         if (appLockSettings.biometricEnabled && canUseBiometrics) append(" & Biometrics")
-                        if (appLockSettings.linkVaultUnlock && vaultStatus != VaultStatus.NOT_SETUP) append(" · Vault")
+                        append(" · Unlocks App & Vault")
                         append(
                             when (appLockSettings.timeoutSeconds) {
                                 0 -> " · Immediate"
@@ -724,7 +724,7 @@ fun SettingsScreen(
                         )
                     }
                 } else {
-                    "PIN & biometric unlock"
+                    "PIN & biometric unlock for App & Vault"
                 },
                 badge = if (appLockSettings.enabled) Triple("ON", c.accentInk, c.accentSoft) else Triple("OFF", c.subtle, c.surfaceSubtle),
                 leading = {
@@ -1363,15 +1363,6 @@ fun SettingsScreen(
                 }
 
                 HorizontalDivider(color = c.border)
-                if (canUseBiometrics && vaultStatus != VaultStatus.NOT_SETUP) {
-                    SettingsSwitchRow(
-                        title = "Biometric Vault Unlock",
-                        subtitle = "Unlock your Encryption Vault directly with fingerprint or face",
-                        checked = biometricVaultEnabled,
-                        onCheckedChange = onSetBiometricVaultUnlock,
-                    )
-                    HorizontalDivider(color = c.border)
-                }
                 if (user.requireEncryption) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1402,23 +1393,11 @@ fun SettingsScreen(
                     )
                 }
                 HorizontalDivider(color = c.border)
-                SettingsSwitchRow(
-                    title = "Background encrypted backup key",
-                    subtitle = "Persist wrapped key in Android Keystore for background uploads",
-                    checked = backgroundKeyPersisted,
-                    onCheckedChange = onToggleBgKeyPersistence,
+                Text(
+                    text = "Vault unlock is unified with App & Vault Lock. Enable PIN or Biometrics under App & Vault Lock to protect access to Piks and your encrypted media.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
                 )
-                HorizontalDivider(color = c.border)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Auto-lock vault timeout", style = MaterialTheme.typography.labelMedium, color = c.muted)
-                    PiksSegmentedBar(
-                        options = listOf(15 to "15m", 30 to "30m", 60 to "1h", 0 to "Never"),
-                        selected = user.autoLockMinutes,
-                        onSelect = { onUpdateProfile(null, null, it) },
-                        equalWidth = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
                 Spacer(Modifier.height(14.dp))
             }
         }
@@ -1437,7 +1416,12 @@ fun SettingsScreen(
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("App Lock", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                Text("App & Vault Lock", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                Text(
+                    text = "One unlock secures both Piks and your zero-knowledge Encryption Vault.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1447,7 +1431,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Unlock with Biometrics", style = MaterialTheme.typography.bodyMedium, color = c.ink)
                         Text(
-                            text = if (canUseBiometrics) "Fingerprint or face unlock" else "No biometrics enrolled on device",
+                            text = if (canUseBiometrics) "Fingerprint or face unlock for App & Vault" else "No biometrics enrolled on device",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.subtle,
                         )
@@ -1457,28 +1441,6 @@ fun SettingsScreen(
                         enabled = canUseBiometrics,
                         onCheckedChange = onSetBiometricUnlock,
                     )
-                }
-                if (vaultStatus != VaultStatus.NOT_SETUP) {
-                    HorizontalDivider(color = c.border)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(Icons.Outlined.Shield, contentDescription = null, tint = c.muted, modifier = Modifier.size(20.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Unlock Vault with App Lock", style = MaterialTheme.typography.bodyMedium, color = c.ink)
-                            Text(
-                                text = "Also unlock encrypted media when unlocking Piks with PIN or Biometrics",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = c.subtle,
-                            )
-                        }
-                        Switch(
-                            checked = appLockSettings.linkVaultUnlock,
-                            onCheckedChange = onSetLinkVaultUnlock,
-                        )
-                    }
                 }
                 HorizontalDivider(color = c.border)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

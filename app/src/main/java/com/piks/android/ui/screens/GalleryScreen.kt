@@ -66,10 +66,12 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
@@ -173,6 +175,7 @@ import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.NavSection
 import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksPrimaryButton
+import com.piks.android.viewmodel.PhotosSourceTab
 import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksTagEditorSection
 import com.piks.android.ui.components.LocalPiksContentWidth
@@ -271,6 +274,9 @@ fun GalleryScreen(
     trashTotalCount: Int = 0,
     trashSizeBytes: Long = 0L,
     trashRetentionDays: Int = 30,
+    photosTab: PhotosSourceTab = PhotosSourceTab.PIKS_CLOUD,
+    onSelectPhotosTab: (PhotosSourceTab) -> Unit = {},
+    onDeviceContent: (@Composable () -> Unit)? = null,
     onOpenVaultUnlock: () -> Unit,
     onOpenUpload: () -> Unit,
 ) {
@@ -458,7 +464,34 @@ fun GalleryScreen(
     val edgeZonePx = with(density) { 64.dp.toPx() }
     val maxAutoScrollPx = with(density) { 18.dp.toPx() }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val showSourceTabs = section == NavSection.PHOTOS && album == null && onDeviceContent != null
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (showSourceTabs) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                PiksSegmentedBar(
+                    options = listOf(
+                        PhotosSourceTab.PIKS_CLOUD to "Piks Cloud",
+                        PhotosSourceTab.ON_DEVICE to "On Device",
+                    ),
+                    selected = photosTab,
+                    onSelect = onSelectPhotosTab,
+                    equalWidth = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        if (showSourceTabs && photosTab == PhotosSourceTab.ON_DEVICE && onDeviceContent != null) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                onDeviceContent()
+            }
+        } else {
+    BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
         // Tablets and landscape add columns so tiles stay about phone-sized (same width source as Settings)
         val paneWidth = LocalPiksContentWidth.current.takeIf { it.isSpecified } ?: maxWidth
         val gridColumns = adaptiveGridColumns(gridDensity.columns, paneWidth.value)
@@ -1386,7 +1419,7 @@ fun GalleryScreen(
         )
 
         // Floating multi-select bulk action bar (spacious 2-row dock with prominent Delete button)
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = selectedIds.isNotEmpty(),
             enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(160)),
             exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(140)),
@@ -1635,6 +1668,8 @@ fun GalleryScreen(
                     }
                 }
             }
+        }
+    }
         }
     }
 
@@ -2437,7 +2472,7 @@ private fun MediaGridTile(
     val isLocked = item.isEncrypted && !vaultUnlocked
     // Progressively drop non-essential badges on small tiles so thumbnails stay crisp and uncluttered
     val showAlbum = !isLocked && tileWidthDp >= 78f && showAlbumBadge && !item.albumIds.isNullOrEmpty()
-    val showShield = !isLocked && tileWidthDp >= 64f && item.isEncrypted && vaultUnlocked
+    val showCloudBadge = !isLocked && tileWidthDp >= 64f
     val showHeart = !isLocked && tileWidthDp >= 54f && item.isFavorite && !selectionMode
     val showDurationText = tileWidthDp >= 54f
     val showTrashPill = !isLocked && trashDaysLeft != null && tileWidthDp >= 54f
@@ -2582,8 +2617,8 @@ private fun MediaGridTile(
             }
         }
 
-        // Subtle translucent white top-left overlays (progressively dropped on small tiles)
-        if (showShield || showAlbum) {
+        // Subtle top-left cloud-sync & album overlays (replaces old encrypted shield badge)
+        if (showCloudBadge || showAlbum) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -2591,18 +2626,30 @@ private fun MediaGridTile(
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (showShield) {
+                if (showCloudBadge) {
+                    val isSynced = item.storageStatus == "synced"
+                    val isPending = item.storageStatus == "staging" || item.storageStatus == "syncing" || item.storageStatus == "pending"
+                    val cloudIcon = when {
+                        isSynced -> Icons.Outlined.CloudDone
+                        isPending -> Icons.Outlined.CloudUpload
+                        else -> Icons.Outlined.CloudOff
+                    }
+                    val cloudTint = when {
+                        isSynced -> Color.White.copy(alpha = 0.85f)
+                        isPending -> c.accent
+                        else -> c.warning
+                    }
                     Box(
                         modifier = Modifier
                             .size(if (ultraCompact) 15.dp else 18.dp)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(Color.Black.copy(alpha = 0.24f)),
+                            .background(Color.Black.copy(alpha = 0.28f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Shield,
-                            contentDescription = "Zero-knowledge encrypted",
-                            tint = Color.White.copy(alpha = 0.75f),
+                            imageVector = cloudIcon,
+                            contentDescription = if (isSynced) "Synced to Piks Cloud" else "Syncing to Piks Cloud",
+                            tint = cloudTint,
                             modifier = Modifier.size(if (ultraCompact) 10.dp else 12.dp),
                         )
                     }

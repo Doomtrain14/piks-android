@@ -268,7 +268,10 @@ class VaultManager(
             scheduleAutoLock()
             return true
         }
-        val persistedMk = keyStore.getBytes(KEY_APPLOCK_MK) ?: return false
+        val persistedMk = keyStore.getBytes(KEY_APPLOCK_MK)
+            ?: keyStore.getBytes(KEY_BIOMETRIC_VAULT_MK)
+            ?: keyStore.getBytes(KEY_BACKGROUND_MK)
+            ?: return false
         setRamKeys(persistedMk)
         _status.value = VaultStatus.UNLOCKED
         scheduleAutoLock()
@@ -278,6 +281,11 @@ class VaultManager(
         }
         return true
     }
+
+    fun hasPersistedDeviceVaultKey(): Boolean =
+        keyStore.contains(KEY_APPLOCK_MK) ||
+            keyStore.contains(KEY_BIOMETRIC_VAULT_MK) ||
+            keyStore.contains(KEY_BACKGROUND_MK)
 
     fun touchActivity() {
         if (masterKey != null) {
@@ -543,6 +551,12 @@ class VaultManager(
         clearRamKeys()
         masterKey = mk
         dedupKey = PiksCryptoEngine.deriveDedupSubkey(mk)
+        // Always persist hardware-Keystore-wrapped copy so unified App Lock and background backups work seamlessly (wiped on logout)
+        runCatching {
+            keyStore.putBytes(KEY_APPLOCK_MK, mk)
+            keyStore.putBytes(KEY_BACKGROUND_MK, mk)
+            _backgroundKeyPersisted.value = true
+        }
     }
 
     private fun clearRamKeys() {

@@ -1088,15 +1088,15 @@ private fun AppLockStep(
 
     WizardStepHeader(
         icon = if (canUseBiometrics) Icons.Outlined.Fingerprint else Icons.Outlined.Lock,
-        title = "App Lock & Biometrics",
-        subtitle = "Protect access to Piks and streamline vault decryption.",
+        title = "App & Vault Lock",
+        subtitle = "One PIN or biometric unlock protects both Piks and your encrypted Vault.",
     )
 
     PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             WizardToggleRow(
-                title = "App Lock",
-                description = "Requires a 4–6 digit PIN whenever you reopen Piks.",
+                title = "Enable App & Vault Lock",
+                description = "Requires a 4–6 digit PIN (or biometrics) whenever you reopen Piks, automatically unlocking your encrypted Vault.",
                 checked = appLockEnabled,
                 onCheckedChange = onToggleAppLock,
             )
@@ -1134,41 +1134,9 @@ private fun AppLockStep(
                     HorizontalDivider(color = c.border)
                     WizardToggleRow(
                         title = "Biometric unlock",
-                        description = "Use your fingerprint or face to unlock Piks instead of entering your PIN.",
+                        description = "Use your fingerprint or face to unlock both Piks and your encrypted Vault.",
                         checked = biometricEnabled,
                         onCheckedChange = onToggleBiometric,
-                    )
-                }
-
-                if (showVaultUnlockOption) {
-                    HorizontalDivider(color = c.border)
-                    WizardToggleRow(
-                        title = "Unlock & decrypt Vault on unlock",
-                        description = "Automatically unlocks your Encryption Vault and decrypts media when you unlock Piks.",
-                        checked = linkVaultUnlock,
-                        onCheckedChange = onToggleLinkVault,
-                    )
-                    if (linkVaultUnlock && !vaultUnlocked) {
-                        Text(
-                            text = "This link activates automatically the next time you unlock your Vault with your passphrase.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.subtle,
-                        )
-                    }
-                }
-            } else if (canUseBiometrics && showVaultUnlockOption) {
-                HorizontalDivider(color = c.border)
-                WizardToggleRow(
-                    title = "Unlock & decrypt Vault with Biometrics",
-                    description = "Use your fingerprint or face to unlock your Encryption Vault and decrypt media without typing your passphrase.",
-                    checked = biometricVaultUnlock,
-                    onCheckedChange = onToggleBiometricVault,
-                )
-                if (biometricVaultUnlock && !vaultUnlocked) {
-                    Text(
-                        text = "Biometric decryption activates automatically after your next passphrase unlock.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = c.subtle,
                     )
                 }
             }

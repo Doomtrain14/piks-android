@@ -136,6 +136,9 @@ interface UploadQueueDao {
     @Query("SELECT EXISTS(SELECT 1 FROM upload_queue WHERE mediaStoreId = :mediaStoreId AND status IN ('QUEUED', 'HASHING', 'COMPRESSING', 'ENCRYPTING', 'UPLOADING', 'PAUSED_VAULT_LOCKED'))")
     suspend fun isMediaStoreIdQueued(mediaStoreId: Long): Boolean
 
+    @Query("SELECT DISTINCT mediaStoreId FROM upload_queue WHERE mediaStoreId IS NOT NULL AND status IN ('QUEUED', 'HASHING', 'COMPRESSING', 'ENCRYPTING', 'UPLOADING', 'PAUSED_VAULT_LOCKED')")
+    fun observeActiveMediaStoreIds(): Flow<List<Long>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(task: UploadTaskEntity): Long
 
@@ -194,6 +197,9 @@ interface UploadQueueDao {
 interface BackedUpMediaDao {
     @Query("SELECT mediaStoreId FROM backed_up_media")
     suspend fun getAllBackedUpIds(): List<Long>
+
+    @Query("SELECT mediaStoreId FROM backed_up_media")
+    fun observeAllBackedUpIds(): Flow<List<Long>>
 
     @Query("SELECT * FROM backed_up_media")
     suspend fun getAllEntries(): List<BackedUpMediaEntity>
