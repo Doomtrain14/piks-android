@@ -230,20 +230,20 @@ private val PiksTypography = Typography(
     labelLarge = TextStyle(
         fontFamily = OutfitFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 13.sp,
+        fontSize = 13.5.sp,
         lineHeight = 18.sp,
     ),
     labelMedium = TextStyle(
         fontFamily = OutfitFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.5.sp,
+        fontSize = 12.sp,
         lineHeight = 16.sp,
     ),
     labelSmall = TextStyle(
         fontFamily = OutfitFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 10.sp,
-        lineHeight = 14.sp,
+        fontSize = 11.5.sp,
+        lineHeight = 15.sp,
     ),
 )
 

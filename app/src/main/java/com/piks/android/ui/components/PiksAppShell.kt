@@ -1168,9 +1168,9 @@ private fun PiksBottomBar(
     val c = PiksThemeColors.current
     val tabs = listOf(
         NavSection.PHOTOS to "Photos",
-        NavSection.FAVORITES to "Favorites",
         NavSection.ALBUMS to "Albums",
         NavSection.PLACES to "Places",
+        NavSection.SETTINGS to "Settings",
     )
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1248,7 +1248,6 @@ private fun PiksNavigationRail(
         Spacer(Modifier.height(8.dp))
         listOf(
             NavSection.PHOTOS to "Photos",
-            NavSection.FAVORITES to "Favorites",
             NavSection.ALBUMS to "Albums",
             NavSection.PLACES to "Places",
             NavSection.TRASH to "Trash",
@@ -1414,16 +1413,10 @@ private fun PiksDrawerContent(
                     onClick = { onSelect(NavSection.PHOTOS) },
                 )
                 DrawerNavItem(
-                    label = "Favorites",
-                    active = section == NavSection.FAVORITES,
-                    iconContent = { PiksIconFavorites(active = section == NavSection.FAVORITES) },
-                    onClick = { onSelect(NavSection.FAVORITES) },
-                )
-                DrawerNavItem(
                     label = "Albums",
-                    active = section == NavSection.ALBUMS,
+                    active = section == NavSection.ALBUMS || section == NavSection.FAVORITES,
                     badge = albumCount.takeIf { it > 0 }?.toString(),
-                    iconContent = { PiksIconAlbums(active = section == NavSection.ALBUMS) },
+                    iconContent = { PiksIconAlbums(active = section == NavSection.ALBUMS || section == NavSection.FAVORITES) },
                     onClick = { onSelect(NavSection.ALBUMS) },
                 )
                 DrawerNavItem(
@@ -1462,85 +1455,38 @@ private fun PiksDrawerContent(
 
         HorizontalDivider(color = c.border)
 
-        // Bottom quick controls (equal-size animated Vault + Theme) + storage + user profile stack
+        // Bottom quick controls (Theme toggle, plus Unlock only if Vault needs manual recovery/passphrase) + storage + user profile
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Equal-sized animated Vault Lock & Light/Dark Theme toggle buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val vaultBg by animateColorAsState(
-                    targetValue = when {
-                        vaultStatus == VaultStatus.UNLOCKED && vaultNearExpiry -> c.warningSoft
-                        vaultStatus == VaultStatus.UNLOCKED -> c.successSoft
-                        vaultStatus == VaultStatus.LOCKED -> c.warningSoft
-                        else -> c.surfaceSubtle
-                    },
-                    animationSpec = tween(220),
-                    label = "drawerVaultBg",
-                )
-                val vaultBorder by animateColorAsState(
-                    targetValue = when {
-                        vaultStatus == VaultStatus.UNLOCKED && vaultNearExpiry -> c.warning.copy(alpha = 0.35f)
-                        vaultStatus == VaultStatus.UNLOCKED -> c.success.copy(alpha = 0.35f)
-                        vaultStatus == VaultStatus.LOCKED -> c.warning.copy(alpha = 0.35f)
-                        else -> c.border
-                    },
-                    animationSpec = tween(220),
-                    label = "drawerVaultBorder",
-                )
-                val vaultTextColor by animateColorAsState(
-                    targetValue = when {
-                        vaultStatus == VaultStatus.UNLOCKED && vaultNearExpiry -> c.warning
-                        vaultStatus == VaultStatus.UNLOCKED -> c.success
-                        vaultStatus == VaultStatus.LOCKED -> c.warning
-                        else -> c.muted
-                    },
-                    animationSpec = tween(220),
-                    label = "drawerVaultTxt",
-                )
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(vaultBg)
-                        .border(1.dp, vaultBorder, RoundedCornerShape(10.dp))
-                        .clickable(onClick = onVaultAction)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    AnimatedContent(
-                        targetState = vaultStatus,
-                        transitionSpec = {
-                            (fadeIn(tween(180)) + scaleIn(initialScale = 0.72f, animationSpec = spring(Spring.DampingRatioMediumBouncy))) togetherWith
-                                (fadeOut(tween(120)) + scaleOut(targetScale = 0.72f))
-                        },
-                        label = "drawerVaultIcon",
-                    ) { st ->
-                        when (st) {
-                            VaultStatus.UNLOCKED -> PiksIconVaultShield(active = true, modifier = Modifier.size(18.dp))
-                            VaultStatus.LOCKED -> PiksIconVaultLocked(modifier = Modifier.size(18.dp))
-                            else -> PiksIconVaultShield(active = false, modifier = Modifier.size(18.dp))
-                        }
+                if (vaultStatus == VaultStatus.LOCKED) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.warningSoft)
+                            .border(1.dp, c.warning.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .clickable(onClick = onVaultAction)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        PiksIconVaultLocked(modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Unlock",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.warning,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
                     }
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = when (vaultStatus) {
-                            VaultStatus.UNLOCKED -> if (vaultCountdownLabel != null) "Unlocked · $vaultCountdownLabel" else "Unlocked"
-                            VaultStatus.LOCKED -> "Locked"
-                            else -> "Vault"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = vaultTextColor,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
 
                 val themeRot by animateFloatAsState(

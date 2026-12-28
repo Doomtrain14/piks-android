@@ -562,16 +562,6 @@ fun BackupSettingsScreen(
                         onCheckedChange = { v -> onUpdateSettings { it.copy(encryptAutoBackup = v) } },
                     )
                 }
-                if (effectiveEncryptBackup) {
-                    HorizontalDivider(color = c.border)
-                    SettingToggleRow(
-                        icon = Icons.Outlined.Key,
-                        title = "Keep Keystore key for background encryption",
-                        subtitle = "Allows encrypted auto-backup while Piks is closed (stored wrapped in Android Keystore)",
-                        checked = backgroundKeyPersisted,
-                        onCheckedChange = onToggleBgKeyPersistence,
-                    )
-                }
             }
         }
 

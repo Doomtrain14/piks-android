@@ -1574,8 +1574,6 @@ fun SettingsScreen(
                             },
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
                             ),
                             color = c.ink,
                         )

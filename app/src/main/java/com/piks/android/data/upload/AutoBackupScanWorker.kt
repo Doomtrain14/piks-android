@@ -75,10 +75,12 @@ class AutoBackupScanWorker(
                 null
             }
 
+            val localFavIds = container.database.localFavoriteDao().getAllIds().toSet()
             val entries = container.mediaScanner.scanEnabledFolders(
                 enabledBucketIds = enabledBuckets,
                 includeVideos = settings.includeVideos,
                 minDateAddedSec = minDateAddedSec,
+                extraFavoriteIds = localFavIds,
             )
 
             val toInsert = mutableListOf<UploadTaskEntity>()

@@ -32,6 +32,7 @@ import com.piks.android.data.api.StorageHealthInfo
 import com.piks.android.data.api.SystemSettings
 import com.piks.android.data.api.UserProfile
 import com.piks.android.data.db.BackupFolderEntity
+import com.piks.android.data.db.LocalFavoriteEntity
 import com.piks.android.data.db.UploadOrigin
 import com.piks.android.data.db.UploadTaskEntity
 import com.piks.android.data.db.UploadTaskStatus
@@ -49,6 +50,7 @@ import com.piks.android.data.upload.BackupConditionBlocker
 import com.piks.android.data.upload.BackupConditionEvaluator
 import com.piks.android.data.upload.DeviceMediaEntry
 import com.piks.android.data.upload.DeviceMediaFolder
+import com.piks.android.data.upload.DeviceMediaScanner
 import com.piks.android.data.upload.LocalCleanupProgress
 import com.piks.android.data.upload.LocalCleanupScanResult
 import com.piks.android.data.upload.LocalCleanupSummary
@@ -159,6 +161,11 @@ enum class PhotosSourceTab {
     ON_DEVICE,
 }
 
+enum class SmartAlbumKind {
+    RECENTLY_UPLOADED,
+    FAVORITES,
+}
+
 data class InitialSetupConfig(
     val encryptByDefault: Boolean,
     val autoBackupEnabled: Boolean,
@@ -242,8 +249,13 @@ data class MainUiState(
     val passwordPromptError: String? = null,
     val passwordPromptSubmitting: Boolean = false,
 
-    // On Device browser, device folders & local space cleanup
+    // Smart albums & On Device folder albums (inside Albums tab)
     val photosTab: PhotosSourceTab = PhotosSourceTab.PIKS_CLOUD,
+    val activeSmartAlbum: SmartAlbumKind? = null,
+    val recentlyUploadedCover: MediaItem? = null,
+    val recentlyUploadedCount: Int = 0,
+    val favoritesCover: MediaItem? = null,
+    val favoritesCount: Int = 0,
     val deviceFolders: List<DeviceMediaFolder> = emptyList(),
     val loadingFolders: Boolean = false,
     val onDeviceFolderItemIds: Map<String, Set<Long>> = emptyMap(),
@@ -340,6 +352,11 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     val activeUploadMediaStoreIds: StateFlow<Set<Long>> = container.database.uploadQueueDao()
         .observeActiveMediaStoreIds()
+        .map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    val localFavoriteIds: StateFlow<Set<Long>> = container.database.localFavoriteDao()
+        .observeAllIds()
         .map { it.toSet() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
@@ -1714,6 +1731,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             mediaFetchJob?.cancel()
         }
         val nextAlbumId = if (section == NavSection.ALBUMS) _state.value.selectedAlbumId else null
+        val nextSmartAlbum = if (section == NavSection.ALBUMS) _state.value.activeSmartAlbum else null
+        val nextDeviceFolder = if (section == NavSection.ALBUMS) _state.value.selectedOnDeviceFolder else null
         val clearForNewGallery = sectionChanged && (
             section == NavSection.PHOTOS ||
                 section == NavSection.FAVORITES ||
@@ -1724,12 +1743,14 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             it.copy(
                 section = section,
                 selectedAlbumId = nextAlbumId,
+                activeSmartAlbum = nextSmartAlbum,
+                selectedOnDeviceFolder = nextDeviceFolder,
                 selectedIds = emptySet(),
                 deletingIds = emptySet(),
                 items = if (clearForNewGallery) emptyList() else it.items,
                 nextCursor = if (clearForNewGallery) null else it.nextCursor,
                 totalCount = if (clearForNewGallery) 0 else it.totalCount,
-                loadingMedia = if (clearForNewGallery && (section != NavSection.ALBUMS || nextAlbumId != null)) true else it.loadingMedia,
+                loadingMedia = if (clearForNewGallery && (section != NavSection.ALBUMS || nextAlbumId != null || nextSmartAlbum != null)) true else it.loadingMedia,
             )
         }
         when (section) {
@@ -1744,7 +1765,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             }
             NavSection.ALBUMS -> {
                 viewModelScope.launch { loadAlbums() }
-                if (_state.value.selectedAlbumId != null) fetchMediaPage(null)
+                loadDeviceFolders()
+                if (_state.value.selectedAlbumId != null || _state.value.activeSmartAlbum != null) fetchMediaPage(null)
             }
             NavSection.PLACES -> loadPlaces()
             NavSection.BACKUP -> loadDeviceFolders()
@@ -1762,6 +1784,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             it.copy(
                 section = NavSection.ALBUMS,
                 selectedAlbumId = albumId,
+                activeSmartAlbum = null,
+                selectedOnDeviceFolder = null,
                 selectedIds = emptySet(),
                 deletingIds = emptySet(),
                 items = emptyList(),
@@ -1783,11 +1807,32 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun openSmartAlbum(kind: SmartAlbumKind) {
+        mediaFetchJob?.cancel()
+        _state.update {
+            it.copy(
+                section = NavSection.ALBUMS,
+                selectedAlbumId = null,
+                activeSmartAlbum = kind,
+                selectedOnDeviceFolder = null,
+                selectedIds = emptySet(),
+                deletingIds = emptySet(),
+                items = emptyList(),
+                nextCursor = null,
+                totalCount = 0,
+                loadingMedia = true,
+            )
+        }
+        fetchMediaPage(null)
+    }
+
     fun closeAlbum() {
         mediaFetchJob?.cancel()
         _state.update {
             it.copy(
                 selectedAlbumId = null,
+                activeSmartAlbum = null,
+                selectedOnDeviceFolder = null,
                 selectedIds = emptySet(),
                 deletingIds = emptySet(),
                 items = emptyList(),
@@ -1975,8 +2020,12 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         val isGallery = s.section == NavSection.PHOTOS ||
             s.section == NavSection.FAVORITES ||
             s.section == NavSection.TRASH ||
-            (s.section == NavSection.ALBUMS && s.selectedAlbumId != null)
+            (s.section == NavSection.ALBUMS && (s.selectedAlbumId != null || s.activeSmartAlbum != null))
         if (!isGallery) return
+
+        val isFavoritesQuery = s.section == NavSection.FAVORITES ||
+            (s.section == NavSection.ALBUMS && s.activeSmartAlbum == SmartAlbumKind.FAVORITES)
+        val isRecentUploadsQuery = s.section == NavSection.ALBUMS && s.activeSmartAlbum == SmartAlbumKind.RECENTLY_UPLOADED
 
         _state.update { it.copy(loadingMedia = true) }
         try {
@@ -1985,12 +2034,13 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 limit = 120,
                 type = s.typeFilter.takeIf { it != "all" },
                 encrypted = s.encFilter.takeIf { it != "all" },
-                favorite = s.section == NavSection.FAVORITES,
+                favorite = isFavoritesQuery,
                 trash = s.section == NavSection.TRASH,
-                albumId = if (s.section == NavSection.ALBUMS) s.selectedAlbumId else null,
+                albumId = if (s.section == NavSection.ALBUMS && s.activeSmartAlbum == null) s.selectedAlbumId else null,
                 query = s.searchQuery.trim().takeIf { it.isNotEmpty() },
                 from = s.dateFrom.takeIf { it.isNotBlank() }?.let { "${it}T00:00:00.000Z" },
                 to = s.dateTo.takeIf { it.isNotBlank() }?.let { "${it}T23:59:59.999Z" },
+                sort = if (isRecentUploadsQuery) "uploaded" else null,
             )
             val curAfter = _state.value
             if (curAfter.section != s.section || curAfter.selectedAlbumId != s.selectedAlbumId) {
@@ -2959,7 +3009,18 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     suspend fun loadAlbums() {
         try {
             val res = container.api.listAlbumsWithShared()
-            _state.update { it.copy(albums = res.albums, sharedAlbums = res.sharedAlbums) }
+            val recentSummary = runCatching { container.api.listMedia(limit = 1, sort = "uploaded") }.getOrNull()
+            val favSummary = runCatching { container.api.listMedia(limit = 1, favorite = true) }.getOrNull()
+            _state.update {
+                it.copy(
+                    albums = res.albums,
+                    sharedAlbums = res.sharedAlbums,
+                    recentlyUploadedCover = recentSummary?.items?.firstOrNull() ?: it.recentlyUploadedCover,
+                    recentlyUploadedCount = recentSummary?.totalCount ?: it.recentlyUploadedCount,
+                    favoritesCover = favSummary?.items?.firstOrNull(),
+                    favoritesCount = favSummary?.totalCount ?: it.favoritesCount,
+                )
+            }
             if (container.vaultManager.isUnlocked()) {
                 resolveAllAlbumShareKeys(res.albums + res.sharedAlbums)
                 autoSyncSharedAlbumKeys(res.albums)
@@ -3926,7 +3987,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             _state.update { it.copy(loadingFolders = true) }
             val (folders, idsByFolder) = withContext(Dispatchers.IO) {
-                container.mediaScanner.listDeviceFolders() to container.mediaScanner.listMediaStoreIdsByFolder()
+                val localFavIds = container.database.localFavoriteDao().getAllIds().toSet()
+                container.mediaScanner.listDeviceFolders(extraFavoriteIds = localFavIds) to
+                    container.mediaScanner.listMediaStoreIdsByFolder(extraFavoriteIds = localFavIds)
             }
             _state.update {
                 it.copy(
@@ -3950,10 +4013,23 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun openOnDeviceFolder(folder: DeviceMediaFolder) {
-        _state.update { it.copy(selectedOnDeviceFolder = folder, loadingOnDeviceFolderItems = true) }
+        _state.update {
+            it.copy(
+                section = NavSection.ALBUMS,
+                selectedAlbumId = null,
+                activeSmartAlbum = null,
+                selectedOnDeviceFolder = folder,
+                loadingOnDeviceFolderItems = true,
+            )
+        }
         viewModelScope.launch {
             val entries = withContext(Dispatchers.IO) {
-                container.mediaScanner.listMediaInFolder(folder.bucketId, includeVideos = true)
+                val localFavIds = container.database.localFavoriteDao().getAllIds().toSet()
+                container.mediaScanner.listMediaInFolder(
+                    bucketId = folder.bucketId,
+                    includeVideos = true,
+                    extraFavoriteIds = localFavIds,
+                )
             }
             _state.update {
                 it.copy(
@@ -3968,6 +4044,38 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     fun closeOnDeviceFolder() {
         _state.update { it.copy(selectedOnDeviceFolder = null, onDeviceFolderItems = emptyList()) }
         loadDeviceFolders()
+    }
+
+    fun toggleLocalFavorite(entry: DeviceMediaEntry) {
+        viewModelScope.launch {
+            val currentFavs = container.database.localFavoriteDao().getAllIds().toSet()
+            val willBeFavorite = entry.mediaStoreId !in currentFavs
+            withContext(Dispatchers.IO) {
+                if (willBeFavorite) {
+                    container.database.localFavoriteDao().upsert(LocalFavoriteEntity(entry.mediaStoreId))
+                } else {
+                    container.database.localFavoriteDao().delete(entry.mediaStoreId)
+                }
+            }
+            if (willBeFavorite) {
+                val favAutoSyncEnabled = container.database.backupFolderDao()
+                    .getEnabledBucketIds()
+                    .contains(DeviceMediaScanner.FAVORITES_BUCKET_ID)
+                if (favAutoSyncEnabled) {
+                    syncOnDeviceEntriesToPiks(listOf(entry))
+                } else {
+                    showToast("Added to Device Favorites")
+                }
+            } else {
+                showToast("Removed from Device Favorites")
+            }
+            // Refresh open Favorites folder view if currently viewing it
+            val openFolder = _state.value.selectedOnDeviceFolder
+            if (openFolder?.bucketId == DeviceMediaScanner.FAVORITES_BUCKET_ID) {
+                openOnDeviceFolder(openFolder)
+            }
+            loadDeviceFolders()
+        }
     }
 
     fun setOnDeviceFolderAutoSync(folder: DeviceMediaFolder, enabled: Boolean) {
@@ -3997,7 +4105,12 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     fun syncOnDeviceFolderToPiks(folder: DeviceMediaFolder) {
         viewModelScope.launch {
             val entries = withContext(Dispatchers.IO) {
-                container.mediaScanner.listMediaInFolder(folder.bucketId, includeVideos = true)
+                val localFavIds = container.database.localFavoriteDao().getAllIds().toSet()
+                container.mediaScanner.listMediaInFolder(
+                    bucketId = folder.bucketId,
+                    includeVideos = true,
+                    extraFavoriteIds = localFavIds,
+                )
             }
             syncOnDeviceEntriesToPiks(entries, label = folder.displayName)
         }

@@ -580,16 +580,11 @@ class VaultManager(
     }
 
     private fun scheduleAutoLock() {
+        // Standalone Vault auto-lock timer is retired on mobile — App & Vault Lock governs locking.
         autoLockJob?.cancel()
-        if (autoLockMinutes <= 0) {
-            autoLockDeadlineElapsedMs = null
-            _autoLockDeadlineEpochMs.value = null
-            return
-        }
-        val durationMs = autoLockMinutes * 60_000L
-        val elapsedDeadline = SystemClock.elapsedRealtime() + durationMs
-        val wallDeadline = System.currentTimeMillis() + durationMs
-        armAutoLockJob(elapsedDeadline, wallDeadline)
+        autoLockJob = null
+        autoLockDeadlineElapsedMs = null
+        _autoLockDeadlineEpochMs.value = null
     }
 
     private fun armAutoLockJob(elapsedDeadlineMs: Long, wallDeadlineMs: Long) {

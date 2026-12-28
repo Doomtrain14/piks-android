@@ -87,7 +87,8 @@ import com.piks.android.ui.screens.BackupSettingsScreen
 import com.piks.android.ui.screens.GalleryScreen
 import com.piks.android.ui.screens.InitialSetupWizardScreen
 import com.piks.android.ui.screens.LightboxScreen
-import com.piks.android.ui.screens.OnDeviceGalleryView
+import com.piks.android.ui.screens.OnDeviceFolderDetailView
+import com.piks.android.viewmodel.SmartAlbumKind
 import com.piks.android.ui.screens.PhotoEditorScreen
 import com.piks.android.ui.screens.PlacesScreen
 import com.piks.android.ui.screens.SettingsScreen
@@ -246,6 +247,7 @@ private fun PiksRootApp(
     val backedUpCount by viewModel.backedUpCount.collectAsState()
     val backedUpMediaStoreIds by viewModel.backedUpMediaStoreIds.collectAsState()
     val activeUploadMediaStoreIds by viewModel.activeUploadMediaStoreIds.collectAsState()
+    val localFavoriteIds by viewModel.localFavoriteIds.collectAsState()
     val savedBackupFolders by viewModel.savedBackupFolders.collectAsState()
     val uploadWorkerDiagnostic by viewModel.uploadWorkerDiagnostic.collectAsState()
     val conditionRefreshTick by viewModel.conditionRefreshTick.collectAsState()
@@ -646,7 +648,10 @@ private fun PiksRootApp(
             }
             },
         ) {
-            val navTarget = Pair(state.section, state.selectedAlbumId)
+            val albumSubKey = state.selectedAlbumId
+                ?: state.activeSmartAlbum?.let { "smart_${it.name}" }
+                ?: state.selectedOnDeviceFolder?.let { "device_${it.bucketId}" }
+            val navTarget = Pair(state.section, albumSubKey)
             AnimatedContent(
                 targetState = navTarget,
                 transitionSpec = {
@@ -684,16 +689,50 @@ private fun PiksRootApp(
                     }
                 },
                 label = "mainTabTransition",
-            ) { (targetSection, targetAlbumId) ->
+            ) { (targetSection, targetSubKey) ->
+                val isDeviceFolderSub = targetSection == NavSection.ALBUMS && targetSubKey?.startsWith("device_") == true
+                val isSmartAlbumSub = targetSection == NavSection.ALBUMS && targetSubKey?.startsWith("smart_") == true
+                val targetAlbumId = if (targetSection == NavSection.ALBUMS && !isDeviceFolderSub && !isSmartAlbumSub) targetSubKey else null
                 val targetAlbum = remember(state.albums, state.sharedAlbums, targetAlbumId) {
                     state.albums.firstOrNull { it.id == targetAlbumId }
                         ?: state.sharedAlbums.firstOrNull { it.id == targetAlbumId }
                 }
+                val smartAlbumTitle = if (isSmartAlbumSub) {
+                    when (state.activeSmartAlbum) {
+                        SmartAlbumKind.RECENTLY_UPLOADED -> "Recently Uploaded"
+                        SmartAlbumKind.FAVORITES -> "Favorites"
+                        null -> null
+                    }
+                } else {
+                    null
+                }
                 when {
+                    isDeviceFolderSub && state.selectedOnDeviceFolder != null -> {
+                        OnDeviceFolderDetailView(
+                            folder = state.selectedOnDeviceFolder!!,
+                            entries = state.onDeviceFolderItems,
+                            loading = state.loadingOnDeviceFolderItems,
+                            savedBackupFolders = savedBackupFolders,
+                            backedUpIds = backedUpMediaStoreIds,
+                            activeUploadIds = activeUploadMediaStoreIds,
+                            localFavoriteIds = localFavoriteIds,
+                            gridDensity = gridDensity,
+                            gridSpacing = gridSpacing,
+                            gridAspect = gridAspect,
+                            roundedGridCorners = roundedGridCorners,
+                            imageLoader = viewModel.container.imageLoader,
+                            onBack = viewModel::closeOnDeviceFolder,
+                            onToggleAutoSync = viewModel::setOnDeviceFolderAutoSync,
+                            onSyncFolderToPiks = viewModel::syncOnDeviceFolderToPiks,
+                            onSyncEntriesToPiks = { entries -> viewModel.syncOnDeviceEntriesToPiks(entries) },
+                            onToggleLocalFavorite = viewModel::toggleLocalFavorite,
+                        )
+                    }
+
                     targetSection == NavSection.PHOTOS ||
                         targetSection == NavSection.FAVORITES ||
                         targetSection == NavSection.TRASH ||
-                        (targetSection == NavSection.ALBUMS && targetAlbumId != null) -> {
+                        (targetSection == NavSection.ALBUMS && (targetAlbumId != null || isSmartAlbumSub)) -> {
                         GalleryScreen(
                             section = targetSection,
                             album = targetAlbum,
@@ -793,28 +832,7 @@ private fun PiksRootApp(
                             trashTotalCount = user.trashCount,
                             trashSizeBytes = user.trashSizeBytes,
                             trashRetentionDays = user.trashRetentionDays,
-                            photosTab = state.photosTab,
-                            onSelectPhotosTab = viewModel::selectPhotosTab,
-                            onDeviceContent = {
-                                OnDeviceGalleryView(
-                                    folders = state.deviceFolders,
-                                    loadingFolders = state.loadingFolders,
-                                    folderItemIds = state.onDeviceFolderItemIds,
-                                    savedBackupFolders = savedBackupFolders,
-                                    backedUpIds = backedUpMediaStoreIds,
-                                    activeUploadIds = activeUploadMediaStoreIds,
-                                    selectedFolder = state.selectedOnDeviceFolder,
-                                    folderItems = state.onDeviceFolderItems,
-                                    loadingFolderItems = state.loadingOnDeviceFolderItems,
-                                    imageLoader = viewModel.container.imageLoader,
-                                    onRefreshFolders = viewModel::loadDeviceFolders,
-                                    onOpenFolder = viewModel::openOnDeviceFolder,
-                                    onCloseFolder = viewModel::closeOnDeviceFolder,
-                                    onToggleFolderAutoSync = viewModel::setOnDeviceFolderAutoSync,
-                                    onSyncFolderToPiks = viewModel::syncOnDeviceFolderToPiks,
-                                    onSyncEntriesToPiks = { entries -> viewModel.syncOnDeviceEntriesToPiks(entries) },
-                                )
-                            },
+                            smartAlbumTitle = smartAlbumTitle,
                             onOpenVaultUnlock = viewModel::openVaultUnlock,
                             onOpenUpload = viewModel::openUploadSheet,
                         )
@@ -825,7 +843,10 @@ private fun PiksRootApp(
                             albums = state.albums,
                             sharedAlbums = state.sharedAlbums,
                             refreshing = state.refreshing,
-                            onRefresh = viewModel::refreshAlbums,
+                            onRefresh = {
+                                viewModel.refreshAlbums()
+                                viewModel.loadDeviceFolders()
+                            },
                             sortMode = albumSortMode,
                             onSortModeChange = viewModel::setAlbumSortMode,
                             albumGridColumns = albumGridColumns,
@@ -847,6 +868,19 @@ private fun PiksRootApp(
                             onDeleteAlbum = viewModel::deleteAlbum,
                             onShareAlbum = { sharingAlbum = it },
                             onLeaveSharedAlbum = viewModel::leaveSharedAlbum,
+                            recentlyUploadedCover = state.recentlyUploadedCover,
+                            recentlyUploadedCount = state.recentlyUploadedCount,
+                            favoritesCover = state.favoritesCover,
+                            favoritesCount = state.favoritesCount,
+                            onOpenSmartAlbum = viewModel::openSmartAlbum,
+                            deviceFolders = state.deviceFolders,
+                            deviceFolderItemIds = state.onDeviceFolderItemIds,
+                            savedBackupFolders = savedBackupFolders,
+                            backedUpIds = backedUpMediaStoreIds,
+                            onRefreshDeviceFolders = viewModel::loadDeviceFolders,
+                            onOpenDeviceFolder = viewModel::openOnDeviceFolder,
+                            onToggleDeviceFolderAutoSync = viewModel::setOnDeviceFolderAutoSync,
+                            onSyncDeviceFolderNow = viewModel::syncOnDeviceFolderToPiks,
                         )
                     }
 

@@ -110,6 +110,12 @@ data class MediaUploadMetaEntity(
     val recordedAtMs: Long = System.currentTimeMillis(),
 )
 
+@Entity(tableName = "local_favorites")
+data class LocalFavoriteEntity(
+    @PrimaryKey val mediaStoreId: Long,
+    val addedAtMs: Long = System.currentTimeMillis(),
+)
+
 @Dao
 interface UploadQueueDao {
     @Query(
@@ -244,14 +250,33 @@ interface MediaUploadMetaDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface LocalFavoriteDao {
+    @Query("SELECT mediaStoreId FROM local_favorites")
+    fun observeAllIds(): Flow<List<Long>>
+
+    @Query("SELECT mediaStoreId FROM local_favorites")
+    suspend fun getAllIds(): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: LocalFavoriteEntity)
+
+    @Query("DELETE FROM local_favorites WHERE mediaStoreId = :mediaStoreId")
+    suspend fun delete(mediaStoreId: Long)
+
+    @Query("DELETE FROM local_favorites")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         UploadTaskEntity::class,
         BackedUpMediaEntity::class,
         BackupFolderEntity::class,
         MediaUploadMetaEntity::class,
+        LocalFavoriteEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class PiksDatabase : RoomDatabase() {
@@ -259,6 +284,7 @@ abstract class PiksDatabase : RoomDatabase() {
     abstract fun backedUpMediaDao(): BackedUpMediaDao
     abstract fun backupFolderDao(): BackupFolderDao
     abstract fun mediaUploadMetaDao(): MediaUploadMetaDao
+    abstract fun localFavoriteDao(): LocalFavoriteDao
 
     companion object {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -283,13 +309,26 @@ abstract class PiksDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS local_favorites (
+                        mediaStoreId INTEGER NOT NULL PRIMARY KEY,
+                        addedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun build(context: Context): PiksDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 PiksDatabase::class.java,
                 "piks_android.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigration()
                 .build()
     }

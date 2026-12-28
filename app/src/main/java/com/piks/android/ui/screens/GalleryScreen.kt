@@ -175,7 +175,6 @@ import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.NavSection
 import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksPrimaryButton
-import com.piks.android.viewmodel.PhotosSourceTab
 import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksTagEditorSection
 import com.piks.android.ui.components.LocalPiksContentWidth
@@ -274,9 +273,7 @@ fun GalleryScreen(
     trashTotalCount: Int = 0,
     trashSizeBytes: Long = 0L,
     trashRetentionDays: Int = 30,
-    photosTab: PhotosSourceTab = PhotosSourceTab.PIKS_CLOUD,
-    onSelectPhotosTab: (PhotosSourceTab) -> Unit = {},
-    onDeviceContent: (@Composable () -> Unit)? = null,
+    smartAlbumTitle: String? = null,
     onOpenVaultUnlock: () -> Unit,
     onOpenUpload: () -> Unit,
 ) {
@@ -464,34 +461,7 @@ fun GalleryScreen(
     val edgeZonePx = with(density) { 64.dp.toPx() }
     val maxAutoScrollPx = with(density) { 18.dp.toPx() }
 
-    val showSourceTabs = section == NavSection.PHOTOS && album == null && onDeviceContent != null
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (showSourceTabs) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                PiksSegmentedBar(
-                    options = listOf(
-                        PhotosSourceTab.PIKS_CLOUD to "Piks Cloud",
-                        PhotosSourceTab.ON_DEVICE to "On Device",
-                    ),
-                    selected = photosTab,
-                    onSelect = onSelectPhotosTab,
-                    equalWidth = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-
-        if (showSourceTabs && photosTab == PhotosSourceTab.ON_DEVICE && onDeviceContent != null) {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                onDeviceContent()
-            }
-        } else {
-    BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // Tablets and landscape add columns so tiles stay about phone-sized (same width source as Settings)
         val paneWidth = LocalPiksContentWidth.current.takeIf { it.isSpecified } ?: maxWidth
         val gridColumns = adaptiveGridColumns(gridDensity.columns, paneWidth.value)
@@ -615,6 +585,57 @@ fun GalleryScreen(
                         )
                     },
             ) {
+                // Clean full-width edge-to-edge smart album header (Recently Uploaded / Favorites inside Albums tab)
+                if (album == null && !smartAlbumTitle.isNullOrBlank()) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "smart-album-header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .layout { measurable, constraints ->
+                                    val bleedPx = (tileGap * 2).roundToPx()
+                                    val placeable = measurable.measure(
+                                        constraints.copy(
+                                            minWidth = constraints.minWidth + bleedPx,
+                                            maxWidth = constraints.maxWidth + bleedPx,
+                                        ),
+                                    )
+                                    layout(placeable.width - bleedPx, placeable.height) {
+                                        placeable.place(-tileGap.roundToPx(), 0)
+                                    }
+                                }
+                                .background(c.surface)
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            IconButton(
+                                onClick = onBackFromAlbum,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = "Back to Albums",
+                                    tint = c.ink,
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = smartAlbumTitle,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "$totalCount ${if (totalCount == 1) "item" else "items"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.muted,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Clean full-width edge-to-edge album & shared album header matching iOS layout space
                 if (album != null) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "album-header") {
@@ -1670,8 +1691,6 @@ fun GalleryScreen(
             }
         }
     }
-        }
-    }
 
     if (showFilterSheet) {
         ModalBottomSheet(
@@ -2129,7 +2148,7 @@ private fun BulkDockActionItem(
         )
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            style = MaterialTheme.typography.labelSmall,
             color = c.muted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -2588,8 +2607,8 @@ private fun MediaGridTile(
                     Text(
                         text = FormatUtils.formatDuration(item.durationSec),
                         style = when {
-                            ultraCompact -> MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 10.sp)
-                            compactDuration -> MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp)
+                            ultraCompact -> MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp)
+                            compactDuration -> MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 13.sp)
                             else -> MaterialTheme.typography.labelSmall
                         },
                         color = Color.White,

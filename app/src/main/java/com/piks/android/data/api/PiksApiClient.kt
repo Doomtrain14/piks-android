@@ -315,6 +315,7 @@ class PiksApiClient(
         query: String? = null,
         from: String? = null,
         to: String? = null,
+        sort: String? = null,
     ): MediaListResponse {
         val base = "${baseUrl()}/api/media".toHttpUrlOrNull()
             ?: throw ApiException(0, "Invalid server URL")
@@ -329,6 +330,7 @@ class PiksApiClient(
         if (!query.isNullOrBlank()) urlBuilder.addQueryParameter("q", query)
         if (!from.isNullOrBlank()) urlBuilder.addQueryParameter("from", from)
         if (!to.isNullOrBlank()) urlBuilder.addQueryParameter("to", to)
+        if (!sort.isNullOrBlank()) urlBuilder.addQueryParameter("sort", sort)
 
         val req = Request.Builder().url(urlBuilder.build()).get().build()
         return withContext(Dispatchers.IO) { executeAndParse(req, MediaListResponse.serializer()) }

@@ -1,5 +1,10 @@
 package com.piks.android.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,17 +35,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.Window
@@ -74,6 +87,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
@@ -81,9 +95,13 @@ import coil3.request.ImageRequest
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.api.MediaItem
+import com.piks.android.data.db.BackupFolderEntity
 import com.piks.android.data.prefs.AlbumSortMode
+import com.piks.android.data.upload.DeviceMediaFolder
+import com.piks.android.data.upload.DeviceMediaScanner
 import com.piks.android.media.PiksAlbumCoverRequest
 import com.piks.android.media.PiksImageRequest
+import com.piks.android.viewmodel.SmartAlbumKind
 import kotlinx.coroutines.launch
 import com.piks.android.ui.components.EmptyStateArtwork
 import com.piks.android.ui.components.EmptyStateKind
@@ -119,14 +137,57 @@ fun AlbumsScreen(
     onDeleteAlbum: (String) -> Unit,
     onShareAlbum: (AlbumSummary) -> Unit = {},
     onLeaveSharedAlbum: (String) -> Unit = {},
+    recentlyUploadedCover: MediaItem? = null,
+    recentlyUploadedCount: Int = 0,
+    favoritesCover: MediaItem? = null,
+    favoritesCount: Int = 0,
+    onOpenSmartAlbum: (SmartAlbumKind) -> Unit = {},
+    deviceFolders: List<DeviceMediaFolder> = emptyList(),
+    deviceFolderItemIds: Map<String, Set<Long>> = emptyMap(),
+    savedBackupFolders: List<BackupFolderEntity> = emptyList(),
+    backedUpIds: Set<Long> = emptySet(),
+    onRefreshDeviceFolders: () -> Unit = {},
+    onOpenDeviceFolder: (DeviceMediaFolder) -> Unit = {},
+    onToggleDeviceFolderAutoSync: (DeviceMediaFolder, Boolean) -> Unit = { _, _ -> },
+    onSyncDeviceFolderNow: (DeviceMediaFolder) -> Unit = {},
 ) {
     val c = PiksThemeColors.current
+    val context = LocalContext.current
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     var deletingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     var leavingAlbum by remember { mutableStateOf<AlbumSummary?>(null) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     val vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED
+
+    val requiredPermissions = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+    var hasMediaPermission by remember {
+        mutableStateOf(
+            requiredPermissions.all {
+                ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+            },
+        )
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        hasMediaPermission = grants.values.all { it }
+        if (hasMediaPermission) onRefreshDeviceFolders()
+    }
+    LaunchedEffect(hasMediaPermission) {
+        if (hasMediaPermission && deviceFolders.isEmpty()) {
+            onRefreshDeviceFolders()
+        }
+    }
+    val enabledBucketIds = remember(savedBackupFolders) {
+        savedBackupFolders.filter { it.enabled }.map { it.bucketId }.toSet()
+    }
 
     val sortedAlbums = remember(albums, sortMode) {
         when (sortMode) {
@@ -316,22 +377,72 @@ fun AlbumsScreen(
             }
         }
 
+        // Smart Cloud Albums: Recently Uploaded & Favorites (exact same 4:3 card style as user albums)
+        item(key = "smart_recently_uploaded") {
+            SmartCloudAlbumCard(
+                title = "Recently Uploaded",
+                itemCount = recentlyUploadedCount,
+                coverItem = recentlyUploadedCover,
+                fallbackIcon = Icons.Outlined.Schedule,
+                badgeTint = c.accent,
+                vaultUnlocked = vaultUnlocked,
+                shareKeyVersion = shareKeyVersion,
+                imageLoader = imageLoader,
+                onClick = { onOpenSmartAlbum(SmartAlbumKind.RECENTLY_UPLOADED) },
+            )
+        }
+        item(key = "smart_favorites") {
+            SmartCloudAlbumCard(
+                title = "Favorites",
+                itemCount = favoritesCount,
+                coverItem = favoritesCover,
+                fallbackIcon = Icons.Filled.Favorite,
+                badgeTint = Color(0xFFF43F5E),
+                vaultUnlocked = vaultUnlocked,
+                shareKeyVersion = shareKeyVersion,
+                imageLoader = imageLoader,
+                onClick = { onOpenSmartAlbum(SmartAlbumKind.FAVORITES) },
+            )
+        }
+
+        if (albums.isNotEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "your-albums-header") {
+                Text(
+                    text = "Your Albums",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = c.ink,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+                )
+            }
+        }
+
         if (albums.isEmpty() && sharedAlbums.isEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(
+            item(span = { GridItemSpan(maxLineSpan) }, key = "no-custom-albums") {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 64.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(vertical = 8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    EmptyStateArtwork(kind = EmptyStateKind.ALBUMS)
-                    Text("No albums yet", style = MaterialTheme.typography.titleMedium, color = c.ink)
-                    Text(
-                        "Create albums to organize trips, events, or encrypted collections.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.muted,
+                    Icon(
+                        imageVector = Icons.Outlined.Collections,
+                        contentDescription = null,
+                        tint = c.muted,
+                        modifier = Modifier.size(22.dp),
                     )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("No custom albums yet", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                        Text(
+                            "Tap New Album to group trips, events, or shared collections.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.muted,
+                        )
+                    }
                 }
             }
         } else {
@@ -645,6 +756,232 @@ fun AlbumsScreen(
                 }
             }
         }
+
+        // Device Folders section (unified 4:3 album cards matching Piks Cloud albums)
+        item(span = { GridItemSpan(maxLineSpan) }, key = "device-folders-header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 14.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.PhoneAndroid,
+                    contentDescription = null,
+                    tint = c.accent,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "On Device Folders",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = c.ink,
+                    modifier = Modifier.weight(1f),
+                )
+                if (hasMediaPermission && deviceFolders.isNotEmpty()) {
+                    Text(
+                        text = "${deviceFolders.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.subtle,
+                    )
+                }
+            }
+        }
+
+        if (!hasMediaPermission) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "device-folders-perm") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PhotoLibrary,
+                        contentDescription = null,
+                        tint = c.accent,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Allow photo access", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                        Text(
+                            "Browse local device folders & sync them to Piks.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.muted,
+                        )
+                    }
+                    PiksPrimaryButton(
+                        text = "Allow",
+                        onClick = { permissionLauncher.launch(requiredPermissions) },
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(deviceFolders, key = { _, f -> "dev_${f.bucketId}" }) { _, folder ->
+                val isAutoSynced = folder.bucketId in enabledBucketIds
+                val ids = deviceFolderItemIds[folder.bucketId].orEmpty()
+                val syncedCount = remember(ids, backedUpIds) { ids.count { it in backedUpIds } }
+                val allSynced = folder.itemCount > 0 && syncedCount >= folder.itemCount
+                val isFavFolder = folder.bucketId == DeviceMediaScanner.FAVORITES_BUCKET_ID
+                var folderMenuOpen by remember { mutableStateOf(false) }
+
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                        .clickable { onOpenDeviceFolder(folder) },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(4f / 3f)
+                            .background(c.surfaceSubtle),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (folder.latestThumbUri != null) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(folder.latestThumbUri)
+                                    .size(320)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .build(),
+                                contentDescription = folder.displayName,
+                                imageLoader = imageLoader,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isFavFolder) Icons.Filled.Favorite else Icons.Outlined.Folder,
+                                contentDescription = null,
+                                tint = if (isFavFolder) Color(0xFFF43F5E) else c.subtle,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+
+                        // Cloud Sync status badge (top-left)
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(6.dp)
+                                .size(22.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(
+                                    when {
+                                        allSynced -> Color(0xCC0D9488)
+                                        isAutoSynced || syncedCount > 0 -> c.accent.copy(alpha = 0.85f)
+                                        else -> Color.Black.copy(alpha = 0.48f)
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    allSynced -> Icons.Outlined.CloudDone
+                                    isAutoSynced || syncedCount > 0 -> Icons.Outlined.CloudUpload
+                                    else -> Icons.Outlined.CloudOff
+                                },
+                                contentDescription = if (allSynced) "Synced to Piks" else "On device",
+                                tint = Color.White,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+
+                        if (isFavFolder) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Favorite,
+                                    contentDescription = "Favorites",
+                                    tint = Color(0xFFF43F5E),
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = folder.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = when {
+                                    folder.itemCount == 0 -> "0 items"
+                                    allSynced -> "${folder.itemCount} · Synced"
+                                    syncedCount > 0 -> "$syncedCount/${folder.itemCount} synced"
+                                    else -> "${folder.itemCount} ${if (folder.itemCount == 1) "item" else "items"}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (allSynced) c.success else c.subtle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { folderMenuOpen = true },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MoreVert,
+                                    contentDescription = "Folder sync options",
+                                    tint = c.muted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = folderMenuOpen,
+                                onDismissRequest = { folderMenuOpen = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Sync to Piks now") },
+                                    leadingIcon = { Icon(Icons.Outlined.CloudUpload, contentDescription = null) },
+                                    onClick = {
+                                        folderMenuOpen = false
+                                        onSyncDeviceFolderNow(folder)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (isAutoSynced) "Turn off Auto-sync" else "Turn on Auto-sync") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (isAutoSynced) Icons.Outlined.CloudOff else Icons.Outlined.CloudDone,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        folderMenuOpen = false
+                                        onToggleDeviceFolderAutoSync(folder, !isAutoSynced)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     }
 
@@ -948,6 +1285,96 @@ private fun CreateAlbumSheet(
                 onClick = { onConfirm(cleanName, description.trim(), selectedIds.toList()) },
             )
             Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun SmartCloudAlbumCard(
+    title: String,
+    itemCount: Int,
+    coverItem: MediaItem?,
+    fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    badgeTint: Color,
+    vaultUnlocked: Boolean,
+    shareKeyVersion: Long,
+    imageLoader: ImageLoader,
+    onClick: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(c.surface)
+            .border(1.dp, c.border, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(4f / 3f)
+                .background(c.surfaceSubtle),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (coverItem == null) {
+                Icon(
+                    imageVector = fallbackIcon,
+                    contentDescription = null,
+                    tint = badgeTint.copy(alpha = 0.75f),
+                    modifier = Modifier.size(30.dp),
+                )
+            } else if (coverItem.isEncrypted && !vaultUnlocked) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = "Locked cover",
+                    tint = c.warning,
+                    modifier = Modifier.size(28.dp),
+                )
+            } else {
+                AsyncImage(
+                    model = PiksAlbumCoverRequest(coverItem.id, coverItem.isEncrypted, vaultUnlocked, shareKeyVersion),
+                    contentDescription = title,
+                    imageLoader = imageLoader,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = fallbackIcon,
+                    contentDescription = null,
+                    tint = badgeTint,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "$itemCount ${if (itemCount == 1) "item" else "items"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.subtle,
+                maxLines = 1,
+            )
         }
     }
 }

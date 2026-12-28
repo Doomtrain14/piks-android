@@ -1344,8 +1344,7 @@ private fun LightboxActionButton(
         )
         Text(
             text = label,
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
+            style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = tint.copy(alpha = 0.90f),
             maxLines = 1,
