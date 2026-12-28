@@ -312,4 +312,63 @@ class PiksCryptoEngineTest {
         }
         assertTrue("Expected parallel chunk tamper detection", failed)
     }
+
+    @Test
+    fun splitKeyDerivationAndDualUnwrapWorkAcrossV1AndLegacy() {
+        val fastKdf = VaultKdfParams(algorithm = "argon2id", timeCost = 1, memoryKiB = 1024, parallelism = 1)
+        val salt = PiksCryptoEngine.randomBytes(16)
+        val derived = PiksCryptoEngine.deriveSplitKeys("single-password-123", salt, fastKdf)
+        assertEquals(32, derived.authKey.size)
+        assertEquals(32, derived.vaultKek.size)
+        assertNotEquals(
+            PiksCryptoEngine.bytesToHex(derived.authKey),
+            PiksCryptoEngine.bytesToHex(derived.vaultKek),
+        )
+
+        val created = PiksCryptoEngine.createVaultBundleWithKek(derived.vaultKek, salt, fastKdf)
+        val bundle = VaultKeyBundle(
+            keyVersion = 1,
+            kdfParams = created.setupPayload.kdfParams,
+            kdfSaltB64 = created.setupPayload.kdfSaltB64,
+            wrappedMasterKeyB64 = created.setupPayload.wrappedMasterKeyB64,
+            wrapIvB64 = created.setupPayload.wrapIvB64,
+            recoveryWrappedMkB64 = created.setupPayload.recoveryWrappedMkB64,
+            recoveryWrapIvB64 = created.setupPayload.recoveryWrapIvB64,
+            sharePublicKeyB64 = created.setupPayload.sharePublicKeyB64,
+            wrappedSharePrivateKeyB64 = created.setupPayload.wrappedSharePrivateKeyB64,
+            sharePrivateKeyIvB64 = created.setupPayload.sharePrivateKeyIvB64,
+        )
+
+        // Direct KEK unwrap (used on v1 login with 0 extra Argon2id)
+        assertArrayEquals(created.masterKey, PiksCryptoEngine.unwrapMasterKeyWithKek(bundle, derived.vaultKek))
+        // Dual-unwrap via passphrase
+        assertArrayEquals(created.masterKey, PiksCryptoEngine.unwrapMasterKeyWithPassphrase(bundle, "single-password-123"))
+        // Recovery key unwrap
+        assertArrayEquals(created.masterKey, PiksCryptoEngine.unwrapMasterKeyWithRecovery(bundle, created.recoveryKeyText))
+
+        // Atomic password rotation preserves MK
+        val nextSalt = PiksCryptoEngine.randomBytes(16)
+        val nextDerived = PiksCryptoEngine.deriveSplitKeys("rotated-password-456", nextSalt, fastKdf)
+        val rotated = PiksCryptoEngine.rewrapMasterKeyWithKek(created.masterKey, nextDerived.vaultKek, nextSalt, fastKdf)
+        val rotatedBundle = bundle.copy(
+            kdfParams = rotated.kdfParams,
+            kdfSaltB64 = rotated.kdfSaltB64,
+            wrappedMasterKeyB64 = rotated.wrappedMasterKeyB64,
+            wrapIvB64 = rotated.wrapIvB64,
+        )
+        assertArrayEquals(created.masterKey, PiksCryptoEngine.unwrapMasterKeyWithPassphrase(rotatedBundle, "rotated-password-456"))
+
+        // Legacy v0 / Option-1 raw MPK bundle still unwraps cleanly
+        val legacy = PiksCryptoEngine.createVaultBundle("legacy-vault-pass", fastKdf)
+        val legacyBundle = VaultKeyBundle(
+            keyVersion = 1,
+            kdfParams = legacy.setupPayload.kdfParams,
+            kdfSaltB64 = legacy.setupPayload.kdfSaltB64,
+            wrappedMasterKeyB64 = legacy.setupPayload.wrappedMasterKeyB64,
+            wrapIvB64 = legacy.setupPayload.wrapIvB64,
+        )
+        assertArrayEquals(legacy.masterKey, PiksCryptoEngine.unwrapMasterKeyWithPassphrase(legacyBundle, "legacy-vault-pass"))
+        derived.wipe()
+        nextDerived.wipe()
+    }
 }

@@ -92,6 +92,7 @@ import com.piks.android.viewmodel.InitialSetupConfig
 fun InitialSetupWizardScreen(
     displayName: String,
     vaultStatus: VaultStatus,
+    requireEncryption: Boolean = true,
     canUseBiometrics: Boolean,
     hasExistingPin: Boolean,
     deviceFolders: List<DeviceMediaFolder>,
@@ -304,11 +305,14 @@ fun InitialSetupWizardScreen(
                     ) {
                         when (currentStep) {
                             0 -> EncryptionStep(
-                                encryptByDefault = encryptByDefault,
+                                encryptByDefault = if (requireEncryption) true else encryptByDefault,
+                                requireEncryption = requireEncryption,
                                 vaultStatus = vaultStatus,
                                 onToggleEncrypt = { enabled ->
-                                    encryptByDefault = enabled
-                                    stepError = null
+                                    if (!requireEncryption) {
+                                        encryptByDefault = enabled
+                                        stepError = null
+                                    }
                                 },
                                 onOpenVaultSetup = onOpenVaultSetup,
                                 onOpenVaultUnlock = onOpenVaultUnlock,
@@ -318,8 +322,8 @@ fun InitialSetupWizardScreen(
                                 autoBackupEnabled = autoBackupEnabled,
                                 wifiOnly = wifiOnly,
                                 includeVideos = includeVideos,
-                                showEncryptToggle = vaultRelevant,
-                                encryptAutoBackup = encryptAutoBackup,
+                                showEncryptToggle = !requireEncryption && vaultRelevant,
+                                encryptAutoBackup = if (requireEncryption) true else encryptAutoBackup,
                                 hasMediaPermission = hasMediaPermission,
                                 deviceFolders = deviceFolders,
                                 loadingFolders = loadingFolders,
@@ -630,6 +634,7 @@ private fun WizardToggleRow(
 @Composable
 private fun EncryptionStep(
     encryptByDefault: Boolean,
+    requireEncryption: Boolean = true,
     vaultStatus: VaultStatus,
     onToggleEncrypt: (Boolean) -> Unit,
     onOpenVaultSetup: () -> Unit,
@@ -645,12 +650,35 @@ private fun EncryptionStep(
 
     PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            WizardToggleRow(
-                title = "Encrypt new uploads",
-                description = "Encrypts photos and videos on your device before uploading so the server can never view them.",
-                checked = encryptByDefault,
-                onCheckedChange = onToggleEncrypt,
-            )
+            if (requireEncryption) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("End-to-End Encryption", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                        Text(
+                            "Always enabled on this server. Photos and videos are encrypted on your device before uploading.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.muted,
+                        )
+                    }
+                    Text(
+                        "Enforced",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.success,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            } else {
+                WizardToggleRow(
+                    title = "Encrypt new uploads",
+                    description = "Encrypts photos and videos on your device before uploading so the server can never view them.",
+                    checked = encryptByDefault,
+                    onCheckedChange = onToggleEncrypt,
+                )
+            }
 
             if (encryptByDefault || vaultStatus != VaultStatus.NOT_SETUP) {
                 HorizontalDivider(color = c.border)

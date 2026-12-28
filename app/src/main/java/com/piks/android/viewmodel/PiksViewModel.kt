@@ -216,6 +216,7 @@ data class MainUiState(
     val showVaultSetup: Boolean = false,
     val showVaultUnlock: Boolean = false,
     val showRotatePassphrase: Boolean = false,
+    val pendingRecoveryKey: String? = null,
     val albumPickerTargetIds: List<String>? = null,
 
     // Shared Album Conversation & Member Notifications
@@ -321,6 +322,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     private val autoSyncingAlbumIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var pendingEnableBiometricVault: Boolean = false
+    private var pendingLegacyMigrationPassword: String? = null
 
     val uploadQueue = container.database.uploadQueueDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -659,9 +661,116 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             try {
                 container.settingsStore.setServerUrl(normalized)
                 container.updateCachedServerUrl(normalized)
-                val user = container.api.login(username, password)
-                _state.update { it.copy(serverUrl = normalized, serverConnected = true, authSubmitting = false) }
-                onAuthenticatedInternal(user, fromInteractiveAuth = true)
+                val trimmedUser = username.trim()
+                val params = try {
+                    container.api.getLoginParams(trimmedUser)
+                } catch (_: Exception) {
+                    null
+                }
+                if (params != null && params.authKeyVersion == 1 && !params.authKdfSaltB64.isNullOrBlank()) {
+                    val salt = PiksCryptoEngine.fromBase64(params.authKdfSaltB64)
+                    val derived = withContext(Dispatchers.Default) {
+                        PiksCryptoEngine.deriveSplitKeys(password, salt, params.kdfParams)
+                    }
+                    try {
+                        val user = container.api.login(trimmedUser, derived.authKeyB64)
+                        val bundle = try { container.api.getVaultKeyBundle() } catch (_: Exception) { null }
+                        if (bundle != null) {
+                            try {
+                                val mk = withContext(Dispatchers.Default) {
+                                    PiksCryptoEngine.unwrapMasterKeyWithKek(bundle, derived.vaultKek)
+                                }
+                                container.vaultManager.unlockWithDerivedMasterKey(mk, bundle)
+                                mk.fill(0)
+                            } catch (_: Exception) {
+                                // Vault can still be unlocked manually
+                            }
+                        }
+                        _state.update { it.copy(serverUrl = normalized, serverConnected = true, authSubmitting = false) }
+                        onAuthenticatedInternal(user, fromInteractiveAuth = true)
+                    } finally {
+                        derived.wipe()
+                    }
+                } else {
+                    // Legacy v0 login -> seamless auto-migration to Split-Key v1
+                    var user = container.api.login(trimmedUser, password)
+                    var recoveryKeyForUi: String? = null
+                    pendingLegacyMigrationPassword = null
+
+                    if (user.hasPassword && user.authKeyVersion == 0) {
+                        try {
+                            if (!user.hasVault) {
+                                val newSalt = PiksCryptoEngine.randomBytes(16)
+                                val derived = withContext(Dispatchers.Default) {
+                                    PiksCryptoEngine.deriveSplitKeys(password, newSalt)
+                                }
+                                try {
+                                    val created = withContext(Dispatchers.Default) {
+                                        PiksCryptoEngine.createVaultBundleWithKek(derived.vaultKek, newSalt)
+                                    }
+                                    user = container.api.migrateSplitKey(
+                                        currentPassword = password,
+                                        newPassword = derived.authKeyB64,
+                                        authKdfSaltB64 = PiksCryptoEngine.toBase64(newSalt),
+                                        vaultSetup = created.setupPayload,
+                                    )
+                                    container.vaultManager.unlockWithDerivedMasterKey(created.masterKey)
+                                    created.masterKey.fill(0)
+                                    recoveryKeyForUi = created.recoveryKeyText
+                                } finally {
+                                    derived.wipe()
+                                }
+                            } else {
+                                val bundle = try { container.api.getVaultKeyBundle() } catch (_: Exception) { null }
+                                if (bundle != null) {
+                                    val mk = try {
+                                        withContext(Dispatchers.Default) {
+                                            PiksCryptoEngine.unwrapMasterKeyWithPassphrase(bundle, password)
+                                        }
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                    if (mk != null) {
+                                        val newSalt = PiksCryptoEngine.randomBytes(16)
+                                        val derived = withContext(Dispatchers.Default) {
+                                            PiksCryptoEngine.deriveSplitKeys(password, newSalt)
+                                        }
+                                        try {
+                                            val rotate = withContext(Dispatchers.Default) {
+                                                PiksCryptoEngine.rewrapMasterKeyWithKek(mk, derived.vaultKek, newSalt)
+                                            }
+                                            user = container.api.migrateSplitKey(
+                                                currentPassword = password,
+                                                newPassword = derived.authKeyB64,
+                                                authKdfSaltB64 = PiksCryptoEngine.toBase64(newSalt),
+                                                vaultRotate = rotate,
+                                            )
+                                            container.vaultManager.unlockWithDerivedMasterKey(mk)
+                                        } finally {
+                                            derived.wipe()
+                                            mk.fill(0)
+                                        }
+                                    } else {
+                                        // Separate legacy Vault passphrase: finish migration automatically once unlocked
+                                        pendingLegacyMigrationPassword = password
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                            // Non-fatal: login still succeeds and retries next login
+                        }
+                    }
+
+                    _state.update {
+                        it.copy(
+                            serverUrl = normalized,
+                            serverConnected = true,
+                            authSubmitting = false,
+                            pendingRecoveryKey = recoveryKeyForUi ?: it.pendingRecoveryKey,
+                        )
+                    }
+                    onAuthenticatedInternal(user, fromInteractiveAuth = true)
+                }
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
@@ -680,8 +789,40 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             try {
                 container.settingsStore.setServerUrl(normalized)
                 container.updateCachedServerUrl(normalized)
-                val user = container.api.register(username, displayName.ifBlank { null }, password)
-                _state.update { it.copy(serverUrl = normalized, serverConnected = true, authSubmitting = false) }
+                val salt = PiksCryptoEngine.randomBytes(16)
+                val derived = withContext(Dispatchers.Default) {
+                    PiksCryptoEngine.deriveSplitKeys(password, salt)
+                }
+                val created = try {
+                    withContext(Dispatchers.Default) {
+                        PiksCryptoEngine.createVaultBundleWithKek(derived.vaultKek, salt)
+                    }
+                } finally {
+                    derived.wipe()
+                }
+                val user = try {
+                    container.api.register(
+                        username = username.trim(),
+                        displayName = displayName.ifBlank { null },
+                        password = derived.authKeyB64,
+                        authKeyVersion = 1,
+                        authKdfSaltB64 = PiksCryptoEngine.toBase64(salt),
+                        vaultSetup = created.setupPayload,
+                    )
+                } catch (e: Exception) {
+                    created.masterKey.fill(0)
+                    throw e
+                }
+                container.vaultManager.unlockWithDerivedMasterKey(created.masterKey)
+                created.masterKey.fill(0)
+                _state.update {
+                    it.copy(
+                        serverUrl = normalized,
+                        serverConnected = true,
+                        authSubmitting = false,
+                        pendingRecoveryKey = created.recoveryKeyText,
+                    )
+                }
                 onAuthenticatedInternal(user, fromInteractiveAuth = true)
             } catch (e: Exception) {
                 _state.update {
@@ -692,6 +833,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 }
             }
         }
+    }
+
+    fun dismissPendingRecoveryKey() {
+        _state.update { it.copy(pendingRecoveryKey = null) }
     }
 
     private suspend fun onAuthenticatedInternal(
@@ -3527,6 +3672,40 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     suspend fun unlockVaultWithPassphrase(passphrase: String, enableBiometrics: Boolean = false) {
         container.vaultManager.unlockWithPassphrase(passphrase)
+        // Finish deferred v0 -> v1 Split-Key migration if user had a separate legacy Vault passphrase
+        val legacyPw = pendingLegacyMigrationPassword
+        val currentUser = _state.value.user
+        if (legacyPw != null && currentUser != null && currentUser.hasPassword && currentUser.authKeyVersion == 0) {
+            pendingLegacyMigrationPassword = null
+            val mk = container.vaultManager.getMasterKeyCopy()
+            if (mk != null) {
+                try {
+                    val newSalt = PiksCryptoEngine.randomBytes(16)
+                    val derived = withContext(Dispatchers.Default) {
+                        PiksCryptoEngine.deriveSplitKeys(legacyPw, newSalt)
+                    }
+                    try {
+                        val rotate = withContext(Dispatchers.Default) {
+                            PiksCryptoEngine.rewrapMasterKeyWithKek(mk, derived.vaultKek, newSalt)
+                        }
+                        val updatedUser = container.api.migrateSplitKey(
+                            currentPassword = legacyPw,
+                            newPassword = derived.authKeyB64,
+                            authKdfSaltB64 = PiksCryptoEngine.toBase64(newSalt),
+                            vaultRotate = rotate,
+                        )
+                        _state.update { it.copy(user = updatedUser) }
+                        container.vaultManager.refreshFromServer(updatedUser.autoLockMinutes)
+                    } finally {
+                        derived.wipe()
+                    }
+                } catch (_: Exception) {
+                    // Non-fatal: vault is unlocked; migration can retry on next login
+                } finally {
+                    mk.fill(0)
+                }
+            }
+        }
         if (backgroundKeyPersisted.value || backupSettings.value.encryptAutoBackup) {
             container.vaultManager.enableBackgroundKeyPersistence()
         }
@@ -3782,8 +3961,81 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     fun changePassword(currentPassword: String, newPassword: String, onSuccess: () -> Unit) {
         viewModelScope.launch {
             try {
-                container.api.changePassword(currentPassword, newPassword)
-                showToast("Password changed")
+                val user = _state.value.user
+                if (user != null && user.authKeyVersion == 1 && !user.authKdfSaltB64.isNullOrBlank()) {
+                    val currentSalt = PiksCryptoEngine.fromBase64(user.authKdfSaltB64)
+                    val currentDerived = withContext(Dispatchers.Default) {
+                        PiksCryptoEngine.deriveSplitKeys(currentPassword, currentSalt)
+                    }
+                    val newSalt = PiksCryptoEngine.randomBytes(16)
+                    val nextDerived = withContext(Dispatchers.Default) {
+                        PiksCryptoEngine.deriveSplitKeys(newPassword, newSalt)
+                    }
+                    try {
+                        var mk = container.vaultManager.getMasterKeyCopy()
+                        if (mk == null) {
+                            val bundle = container.vaultManager.bundle.value ?: container.api.getVaultKeyBundle()
+                            if (bundle != null) {
+                                mk = withContext(Dispatchers.Default) {
+                                    PiksCryptoEngine.unwrapMasterKeyWithKek(bundle, currentDerived.vaultKek)
+                                }
+                            }
+                        }
+                        val vaultRotate = mk?.let { key ->
+                            try {
+                                withContext(Dispatchers.Default) {
+                                    PiksCryptoEngine.rewrapMasterKeyWithKek(key, nextDerived.vaultKek, newSalt)
+                                }
+                            } finally {
+                                key.fill(0)
+                            }
+                        }
+                        val updated = container.api.changePassword(
+                            currentPassword = currentDerived.authKeyB64,
+                            newPassword = nextDerived.authKeyB64,
+                            authKeyVersion = 1,
+                            authKdfSaltB64 = PiksCryptoEngine.toBase64(newSalt),
+                            vaultRotate = vaultRotate,
+                        )
+                        if (updated != null) {
+                            _state.update { it.copy(user = updated) }
+                            container.vaultManager.refreshFromServer(updated.autoLockMinutes)
+                        }
+                    } finally {
+                        currentDerived.wipe()
+                        nextDerived.wipe()
+                    }
+                } else {
+                    val mk = container.vaultManager.getMasterKeyCopy()
+                    if (mk != null) {
+                        val newSalt = PiksCryptoEngine.randomBytes(16)
+                        val nextDerived = withContext(Dispatchers.Default) {
+                            PiksCryptoEngine.deriveSplitKeys(newPassword, newSalt)
+                        }
+                        try {
+                            val vaultRotate = withContext(Dispatchers.Default) {
+                                PiksCryptoEngine.rewrapMasterKeyWithKek(mk, nextDerived.vaultKek, newSalt)
+                            }
+                            val updated = container.api.changePassword(
+                                currentPassword = currentPassword,
+                                newPassword = nextDerived.authKeyB64,
+                                authKeyVersion = 1,
+                                authKdfSaltB64 = PiksCryptoEngine.toBase64(newSalt),
+                                vaultRotate = vaultRotate,
+                            )
+                            if (updated != null) {
+                                _state.update { it.copy(user = updated) }
+                                container.vaultManager.refreshFromServer(updated.autoLockMinutes)
+                            }
+                        } finally {
+                            nextDerived.wipe()
+                            mk.fill(0)
+                        }
+                    } else {
+                        container.api.changePassword(currentPassword, newPassword)
+                    }
+                }
+                showToast("Password & Vault key updated")
                 onSuccess()
             } catch (e: Exception) {
                 showToast(e.message ?: "Failed to change password")
@@ -3833,11 +4085,24 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun adminUpdateSettings(allowRegistration: Boolean?, defaultQuotaBytes: Long?, trashRetentionDays: Int?) {
+    fun adminUpdateSettings(
+        allowRegistration: Boolean?,
+        defaultQuotaBytes: Long?,
+        trashRetentionDays: Int?,
+        requireEncryption: Boolean? = null,
+    ) {
         viewModelScope.launch {
             try {
-                val updated = container.api.adminUpdateSettings(allowRegistration, defaultQuotaBytes, trashRetentionDays)
+                val updated = container.api.adminUpdateSettings(
+                    allowRegistration = allowRegistration,
+                    defaultUserQuotaBytes = defaultQuotaBytes,
+                    trashRetentionDays = trashRetentionDays,
+                    requireEncryption = requireEncryption,
+                )
                 _state.update { it.copy(adminSettings = updated) }
+                if (requireEncryption != null) {
+                    refreshUserProfile()
+                }
                 showToast("System settings saved")
             } catch (e: Exception) {
                 showToast(e.message ?: "Failed to save system settings")

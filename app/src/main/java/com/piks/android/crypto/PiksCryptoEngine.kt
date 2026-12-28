@@ -184,17 +184,54 @@ object PiksCryptoEngine {
         return mac.doFinal(message)
     }
 
+    private fun hkdfSha256(ikm: ByteArray, info: String): ByteArray {
+        val zeroSalt = ByteArray(32)
+        val prk = hmacSha256(zeroSalt, ikm)
+        val infoBytes = info.toByteArray(Charsets.UTF_8)
+        val t1Input = ByteArray(infoBytes.size + 1)
+        System.arraycopy(infoBytes, 0, t1Input, 0, infoBytes.size)
+        t1Input[infoBytes.size] = 0x01
+        return try {
+            hmacSha256(prk, t1Input)
+        } finally {
+            prk.fill(0)
+        }
+    }
+
     /**
      * RFC 5869 HKDF-SHA256 with empty/zero salt, matching @noble/hashes/hkdf(sha256, mk, undefined, 'piks-dedup-v1', 32).
      */
-    fun deriveDedupSubkey(masterKey: ByteArray): ByteArray {
-        val zeroSalt = ByteArray(32)
-        val prk = hmacSha256(zeroSalt, masterKey)
-        val info = "piks-dedup-v1".toByteArray(Charsets.UTF_8)
-        val t1Input = ByteArray(info.size + 1)
-        System.arraycopy(info, 0, t1Input, 0, info.size)
-        t1Input[info.size] = 0x01
-        return hmacSha256(prk, t1Input)
+    fun deriveDedupSubkey(masterKey: ByteArray): ByteArray = hkdfSha256(masterKey, "piks-dedup-v1")
+
+    data class SplitKeyDerivation(
+        val mpk: ByteArray,
+        val authKey: ByteArray,
+        val authKeyB64: String,
+        val vaultKek: ByteArray,
+    ) {
+        fun wipe() {
+            mpk.fill(0)
+            authKey.fill(0)
+            vaultKek.fill(0)
+        }
+    }
+
+    fun deriveVaultKekFromMpk(mpk: ByteArray): ByteArray = hkdfSha256(mpk, "piks-vault-kek-v1")
+
+    fun deriveSplitKeys(
+        password: String,
+        salt: ByteArray,
+        params: VaultKdfParams = DEFAULT_KDF_PARAMS,
+    ): SplitKeyDerivation {
+        val mpk = deriveKekFromPassphrase(password, salt, params)
+        val authKey = hkdfSha256(mpk, "piks-auth-login-v1")
+        val vaultKek = deriveVaultKekFromMpk(mpk)
+        return SplitKeyDerivation(
+            mpk = mpk,
+            authKey = authKey,
+            authKeyB64 = toBase64(authKey),
+            vaultKek = vaultKek,
+        )
     }
 
     fun computeBlindDedupHash(dedupKey: ByteArray, plaintextSha256Hex: String): String {
@@ -245,22 +282,19 @@ object PiksCryptoEngine {
         val setupPayload: VaultSetupPayload,
     )
 
-    fun createVaultBundle(
-        passphrase: String,
+    fun createVaultBundleWithKek(
+        vaultKek: ByteArray,
+        kdfSalt: ByteArray,
         kdfParams: VaultKdfParams = DEFAULT_KDF_PARAMS,
     ): CreatedVault {
         val masterKey = randomBytes(32)
-        val kdfSalt = randomBytes(16)
-        val kek = deriveKekFromPassphrase(passphrase, kdfSalt, kdfParams)
-
         val wrapIv = randomBytes(12)
         val wrappedMk = aesGcmEncrypt(
-            kek,
+            vaultKek,
             wrapIv,
             masterKey,
             "piks-mk-wrap-v1".toByteArray(Charsets.UTF_8),
         )
-        kek.fill(0)
 
         val recoveryRaw = randomBytes(32)
         val recoveryWrapIv = randomBytes(12)
@@ -294,21 +328,75 @@ object PiksCryptoEngine {
         )
     }
 
-    fun unwrapMasterKeyWithPassphrase(bundle: VaultKeyBundle, passphrase: String): ByteArray {
-        val salt = fromBase64(bundle.kdfSaltB64)
-        val kek = deriveKekFromPassphrase(passphrase, salt, bundle.kdfParams)
+    fun createVaultBundle(
+        passphrase: String,
+        kdfParams: VaultKdfParams = DEFAULT_KDF_PARAMS,
+    ): CreatedVault {
+        val kdfSalt = randomBytes(16)
+        val kek = deriveKekFromPassphrase(passphrase, kdfSalt, kdfParams)
+        return try {
+            createVaultBundleWithKek(kek, kdfSalt, kdfParams)
+        } finally {
+            kek.fill(0)
+        }
+    }
+
+    fun unwrapMasterKeyWithKek(bundle: VaultKeyBundle, vaultKek: ByteArray): ByteArray {
         return try {
             aesGcmDecrypt(
-                kek,
+                vaultKek,
                 fromBase64(bundle.wrapIvB64),
                 fromBase64(bundle.wrappedMasterKeyB64),
                 "piks-mk-wrap-v1".toByteArray(Charsets.UTF_8),
             )
         } catch (_: Exception) {
             throw IllegalArgumentException("Incorrect encryption passphrase")
-        } finally {
-            kek.fill(0)
         }
+    }
+
+    fun unwrapMasterKeyWithPassphrase(bundle: VaultKeyBundle, passphrase: String): ByteArray {
+        val salt = fromBase64(bundle.kdfSaltB64)
+        val mpk = deriveKekFromPassphrase(passphrase, salt, bundle.kdfParams)
+        val splitKek = deriveVaultKekFromMpk(mpk)
+        val iv = fromBase64(bundle.wrapIvB64)
+        val wrapped = fromBase64(bundle.wrappedMasterKeyB64)
+        val aad = "piks-mk-wrap-v1".toByteArray(Charsets.UTF_8)
+        return try {
+            // Dual-unwrap: try v1 Split-Key HKDF KEK first, then fall back to legacy/Option-1 raw MPK
+            try {
+                aesGcmDecrypt(splitKek, iv, wrapped, aad)
+            } catch (_: Exception) {
+                try {
+                    aesGcmDecrypt(mpk, iv, wrapped, aad)
+                } catch (_: Exception) {
+                    throw IllegalArgumentException("Incorrect encryption passphrase")
+                }
+            }
+        } finally {
+            splitKek.fill(0)
+            mpk.fill(0)
+        }
+    }
+
+    fun rewrapMasterKeyWithKek(
+        masterKey: ByteArray,
+        vaultKek: ByteArray,
+        kdfSalt: ByteArray,
+        kdfParams: VaultKdfParams = DEFAULT_KDF_PARAMS,
+    ): VaultRotatePassphrasePayload {
+        val wrapIv = randomBytes(12)
+        val wrappedMk = aesGcmEncrypt(
+            vaultKek,
+            wrapIv,
+            masterKey,
+            "piks-mk-wrap-v1".toByteArray(Charsets.UTF_8),
+        )
+        return VaultRotatePassphrasePayload(
+            kdfParams = kdfParams,
+            kdfSaltB64 = toBase64(kdfSalt),
+            wrappedMasterKeyB64 = toBase64(wrappedMk),
+            wrapIvB64 = toBase64(wrapIv),
+        )
     }
 
     fun unwrapMasterKeyWithRecovery(bundle: VaultKeyBundle, recoveryKeyText: String): ByteArray {

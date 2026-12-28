@@ -108,6 +108,7 @@ fun BackupSettingsScreen(
     pendingUploadCount: Int,
     diagnosticBanner: BackupDiagnosticBanner? = null,
     vaultStatus: VaultStatus,
+    requireEncryption: Boolean = true,
     backgroundKeyPersisted: Boolean,
     imageLoader: ImageLoader,
     onRefreshFolders: () -> Unit,
@@ -531,15 +532,37 @@ fun BackupSettingsScreen(
                     }
                 }
                 HorizontalDivider(color = c.border)
-                SettingToggleRow(
-                    icon = Icons.Outlined.Shield,
-                    title = "Encrypt auto-backups (PIKS1)",
-                    subtitle = "Zero-knowledge AES-256-GCM encrypt before uploading",
-                    checked = settings.encryptAutoBackup,
-                    enabled = vaultStatus != VaultStatus.NOT_SETUP,
-                    onCheckedChange = { v -> onUpdateSettings { it.copy(encryptAutoBackup = v) } },
-                )
-                if (settings.encryptAutoBackup) {
+                val effectiveEncryptBackup = requireEncryption || settings.encryptAutoBackup
+                if (requireEncryption) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(Icons.Outlined.Shield, contentDescription = null, tint = c.success, modifier = Modifier.size(20.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Encrypt auto-backups (PIKS1)", style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                            Text(
+                                "Always on for all backups (managed by server admin)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.subtle,
+                            )
+                        }
+                        Text("Enforced", style = MaterialTheme.typography.labelMedium, color = c.success, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    SettingToggleRow(
+                        icon = Icons.Outlined.Shield,
+                        title = "Encrypt auto-backups (PIKS1)",
+                        subtitle = "Zero-knowledge AES-256-GCM encrypt before uploading",
+                        checked = settings.encryptAutoBackup,
+                        enabled = vaultStatus != VaultStatus.NOT_SETUP,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(encryptAutoBackup = v) } },
+                    )
+                }
+                if (effectiveEncryptBackup) {
                     HorizontalDivider(color = c.border)
                     SettingToggleRow(
                         icon = Icons.Outlined.Key,

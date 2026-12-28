@@ -95,11 +95,29 @@ class PiksApiClient(
     suspend fun getSetupStatus(overrideBaseUrl: String? = null): SetupStatusResponse =
         requestJson("GET", "/api/auth/setup-status", serializer = SetupStatusResponse.serializer(), overrideBaseUrl = overrideBaseUrl)
 
-    suspend fun register(username: String, displayName: String?, password: String): UserProfile {
+    suspend fun getLoginParams(username: String, overrideBaseUrl: String? = null): LoginParamsResponse =
+        requestJson(
+            "GET",
+            "/api/auth/login-params?username=${encodeSegment(username)}",
+            serializer = LoginParamsResponse.serializer(),
+            overrideBaseUrl = overrideBaseUrl,
+        )
+
+    suspend fun register(
+        username: String,
+        displayName: String?,
+        password: String,
+        authKeyVersion: Int? = null,
+        authKdfSaltB64: String? = null,
+        vaultSetup: VaultSetupPayload? = null,
+    ): UserProfile {
         val body = buildJsonObject {
             put("username", username)
             if (!displayName.isNullOrBlank()) put("displayName", displayName)
             put("password", password)
+            authKeyVersion?.let { put("authKeyVersion", it) }
+            authKdfSaltB64?.let { put("authKdfSaltB64", it) }
+            vaultSetup?.let { put("vaultSetup", json.encodeToJsonElement(VaultSetupPayload.serializer(), it)) }
         }
         return requestJson("POST", "/api/auth/register", body, UserResponse.serializer()).user
     }
@@ -110,6 +128,23 @@ class PiksApiClient(
             put("password", password)
         }
         return requestJson("POST", "/api/auth/login", body, UserResponse.serializer()).user
+    }
+
+    suspend fun migrateSplitKey(
+        currentPassword: String,
+        newPassword: String,
+        authKdfSaltB64: String,
+        vaultSetup: VaultSetupPayload? = null,
+        vaultRotate: VaultRotatePassphrasePayload? = null,
+    ): UserProfile {
+        val body = buildJsonObject {
+            put("currentPassword", currentPassword)
+            put("newPassword", newPassword)
+            put("authKdfSaltB64", authKdfSaltB64)
+            vaultSetup?.let { put("vaultSetup", json.encodeToJsonElement(VaultSetupPayload.serializer(), it)) }
+            vaultRotate?.let { put("vaultRotate", json.encodeToJsonElement(VaultRotatePassphrasePayload.serializer(), it)) }
+        }
+        return requestJson("POST", "/api/auth/migrate-split-key", body, UserResponse.serializer()).user
     }
 
     suspend fun oauthApple(idToken: String, nonce: String?, displayName: String?): OAuthAuthResponse {
@@ -171,12 +206,21 @@ class PiksApiClient(
     suspend fun deleteAvatar(): UserProfile =
         requestJson("DELETE", "/api/auth/avatar", serializer = UserResponse.serializer()).user
 
-    suspend fun changePassword(currentPassword: String, newPassword: String) {
+    suspend fun changePassword(
+        currentPassword: String,
+        newPassword: String,
+        authKeyVersion: Int? = null,
+        authKdfSaltB64: String? = null,
+        vaultRotate: VaultRotatePassphrasePayload? = null,
+    ): UserProfile? {
         val body = buildJsonObject {
             put("currentPassword", currentPassword)
             put("newPassword", newPassword)
+            authKeyVersion?.let { put("authKeyVersion", it) }
+            authKdfSaltB64?.let { put("authKdfSaltB64", it) }
+            vaultRotate?.let { put("vaultRotate", json.encodeToJsonElement(VaultRotatePassphrasePayload.serializer(), it)) }
         }
-        requestJson("POST", "/api/auth/change-password", body, OkResponse.serializer())
+        return requestJson("POST", "/api/auth/change-password", body, ChangePasswordResponse.serializer()).user
     }
 
     // --- Vault ---
@@ -1070,11 +1114,13 @@ class PiksApiClient(
         allowRegistration: Boolean? = null,
         defaultUserQuotaBytes: Long? = null,
         trashRetentionDays: Int? = null,
+        requireEncryption: Boolean? = null,
     ): SystemSettings {
         val body = buildJsonObject {
             allowRegistration?.let { put("allowRegistration", it) }
             defaultUserQuotaBytes?.let { put("defaultUserQuotaBytes", it) }
             trashRetentionDays?.let { put("trashRetentionDays", it) }
+            requireEncryption?.let { put("requireEncryption", it) }
         }
         return requestJson("PATCH", "/api/admin/settings", body, AdminSettingsResponse.serializer()).settings
     }

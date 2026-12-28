@@ -535,6 +535,7 @@ private fun PiksRootApp(
             InitialSetupWizardScreen(
                 displayName = user.displayName.ifBlank { user.username },
                 vaultStatus = vaultStatus,
+                requireEncryption = user.requireEncryption,
                 canUseBiometrics = remember { viewModel.canUseBiometrics() },
                 hasExistingPin = remember { viewModel.hasAppLockPin() },
                 deviceFolders = state.deviceFolders,
@@ -835,6 +836,7 @@ private fun PiksRootApp(
                             pendingUploadCount = pendingUploadCount,
                             diagnosticBanner = backupDiagnosticBanner,
                             vaultStatus = vaultStatus,
+                            requireEncryption = user.requireEncryption,
                             backgroundKeyPersisted = bgKeyPersisted,
                             imageLoader = viewModel.container.imageLoader,
                             onRefreshFolders = viewModel::loadDeviceFolders,
@@ -1088,7 +1090,8 @@ private fun PiksRootApp(
             shareKeyVersion = shareKeyVersion,
             albums = uploadableAlbums,
             imageLoader = viewModel.container.imageLoader,
-            defaultEncrypt = user.encryptByDefault,
+            defaultEncrypt = if (user.requireEncryption) true else user.encryptByDefault,
+            encryptionRequired = user.requireEncryption,
             defaultQuality = backupSettings.uploadQuality,
             defaultSaverTarget = backupSettings.storageSaverTarget,
             defaultAlbumId = state.selectedAlbumId,
@@ -1133,15 +1136,24 @@ private fun PiksRootApp(
         )
     }
 
-    // Vault Dialogs
-    if (state.showVaultSetup) {
+    // Vault Dialogs (mandatory Recovery Key on account creation / migration, or mandatory Vault passphrase when admin enforces encryption)
+    val mandatoryVaultSetup = user.requireEncryption && vaultStatus == VaultStatus.NOT_SETUP && !state.showInitialSetupWizard
+    val hasPendingRecoveryKey = !state.pendingRecoveryKey.isNullOrBlank()
+    if (state.showVaultSetup || hasPendingRecoveryKey || mandatoryVaultSetup) {
         VaultSetupDialog(
+            initialRecoveryKey = state.pendingRecoveryKey,
+            mandatory = mandatoryVaultSetup || hasPendingRecoveryKey,
             onSetupVault = { passphrase -> viewModel.setupVault(passphrase) },
             onDone = {
+                viewModel.dismissPendingRecoveryKey()
                 viewModel.closeVaultSetup()
                 viewModel.showToast("Encryption Vault enabled & unlocked")
             },
-            onDismiss = viewModel::closeVaultSetup,
+            onDismiss = {
+                if (!mandatoryVaultSetup && !hasPendingRecoveryKey) {
+                    viewModel.closeVaultSetup()
+                }
+            },
         )
     }
 

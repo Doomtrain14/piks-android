@@ -50,6 +50,8 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun VaultSetupDialog(
+    initialRecoveryKey: String? = null,
+    mandatory: Boolean = false,
     onSetupVault: suspend (passphrase: String) -> String,
     onDone: () -> Unit,
     onDismiss: () -> Unit,
@@ -62,12 +64,14 @@ fun VaultSetupDialog(
     var confirm by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var recoveryKey by remember { mutableStateOf<String?>(null) }
+    var recoveryKey by remember(initialRecoveryKey) { mutableStateOf(initialRecoveryKey) }
     var savedConfirmed by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
 
+    val canDismiss = !submitting && recoveryKey == null && !mandatory
+
     AlertDialog(
-        onDismissRequest = { if (!submitting && recoveryKey == null) onDismiss() },
+        onDismissRequest = { if (canDismiss) onDismiss() },
         containerColor = c.surfaceRaised,
         shape = RoundedCornerShape(10.dp),
         title = {
@@ -194,7 +198,7 @@ fun VaultSetupDialog(
             }
         },
         dismissButton = {
-            if (recoveryKey == null) {
+            if (canDismiss) {
                 TextButton(onClick = onDismiss, enabled = !submitting) {
                     Text("Cancel", color = c.muted)
                 }

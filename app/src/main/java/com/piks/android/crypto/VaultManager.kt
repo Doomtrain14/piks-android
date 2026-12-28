@@ -156,6 +156,23 @@ class VaultManager(
         created.recoveryKeyText
     }
 
+    suspend fun unlockWithDerivedMasterKey(
+        derivedMasterKey: ByteArray,
+        bundle: VaultKeyBundle? = null,
+    ) = withContext(Dispatchers.Default) {
+        val resolvedBundle = bundle ?: api.getVaultKeyBundle()
+        if (resolvedBundle != null) {
+            _bundle.value = resolvedBundle
+            hasKnownVault = true
+        }
+        setRamKeys(derivedMasterKey.copyOf())
+        if (resolvedBundle != null) {
+            ensureShareKeypairLoaded(derivedMasterKey, resolvedBundle)
+        }
+        _status.value = VaultStatus.UNLOCKED
+        scheduleAutoLock()
+    }
+
     suspend fun unlockWithPassphrase(passphrase: String) = withContext(Dispatchers.Default) {
         val currentBundle = _bundle.value ?: api.getVaultKeyBundle().also { _bundle.value = it }
             ?: throw IllegalStateException("Vault has not been initialized yet")

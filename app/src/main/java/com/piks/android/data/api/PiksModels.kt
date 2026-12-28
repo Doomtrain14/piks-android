@@ -24,6 +24,10 @@ data class UserProfile(
     val hasAvatar: Boolean = false,
     val avatarUpdatedAt: String? = null,
     val hasVault: Boolean = false,
+    val authKeyVersion: Int = 0,
+    val authKdfSaltB64: String? = null,
+    val hasPassword: Boolean = true,
+    val requireEncryption: Boolean = true,
     val isDisabled: Boolean = false,
     val hideFromShareSearch: Boolean = false,
     val setupWizardCompleted: Boolean? = null,
@@ -469,6 +473,20 @@ data class SystemSettings(
     val allowRegistration: Boolean = false,
     val defaultUserQuotaBytes: Long = 0L,
     val trashRetentionDays: Int = 30,
+    val requireEncryption: Boolean = true,
+)
+
+@Serializable
+data class LoginParamsResponse(
+    val authKeyVersion: Int = 0,
+    val authKdfSaltB64: String? = null,
+    val kdfParams: VaultKdfParams = VaultKdfParams(),
+)
+
+@Serializable
+data class ChangePasswordResponse(
+    val ok: Boolean = true,
+    val user: UserProfile? = null,
 )
 
 @Serializable
@@ -493,6 +511,7 @@ data class SetupStatusResponse(
     val appleServiceId: String? = null,
     val freeQuotaBytes: Long = 0L,
     val defaultUserQuotaBytes: Long = 0L,
+    val requireEncryption: Boolean = true,
     val plans: List<CloudSubscriptionPlan> = emptyList(),
 ) {
     fun effectiveFreeQuotaBytes(): Long =

@@ -211,7 +211,7 @@ fun AdminScreen(
     avatarUrlFor: (userId: String, updatedAt: String?) -> String?,
     onRefresh: () -> Unit,
     onRetrySync: () -> Unit,
-    onUpdateSettings: (allowRegistration: Boolean?, defaultQuotaBytes: Long?, trashRetentionDays: Int?) -> Unit,
+    onUpdateSettings: (allowRegistration: Boolean?, defaultQuotaBytes: Long?, trashRetentionDays: Int?, requireEncryption: Boolean?) -> Unit,
     onCreateUser: (username: String, displayName: String?, password: String, role: String, quotaBytes: Long, hideFromShareSearch: Boolean) -> Unit,
     onUpdateUser: (
         userId: String,
@@ -1166,7 +1166,7 @@ private fun AdminStorageByUserCard(
 @Composable
 private fun AdminSystemPoliciesCard(
     settings: SystemSettings,
-    onUpdateSettings: (allowRegistration: Boolean?, defaultQuotaBytes: Long?, trashRetentionDays: Int?) -> Unit,
+    onUpdateSettings: (allowRegistration: Boolean?, defaultQuotaBytes: Long?, trashRetentionDays: Int?, requireEncryption: Boolean?) -> Unit,
 ) {
     val c = PiksThemeColors.current
     var trashDays by remember(settings.trashRetentionDays) { mutableStateOf(settings.trashRetentionDays.toString()) }
@@ -1195,7 +1195,24 @@ private fun AdminSystemPoliciesCard(
                 }
                 Switch(
                     checked = settings.allowRegistration,
-                    onCheckedChange = { onUpdateSettings(it, null, null) },
+                    onCheckedChange = { onUpdateSettings(it, null, null, null) },
+                )
+            }
+
+            HorizontalDivider(color = c.border)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Require end-to-end encryption", style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                    Text("Enforces zero-knowledge encryption for all uploads. Users cannot turn it off.", style = MaterialTheme.typography.bodySmall, color = c.subtle)
+                }
+                Switch(
+                    checked = settings.requireEncryption,
+                    onCheckedChange = { onUpdateSettings(null, null, null, it) },
                 )
             }
 
@@ -1256,7 +1273,7 @@ private fun AdminSystemPoliciesCard(
                 onClick = {
                     val quota = (defaultQuotaGb.toLongOrNull() ?: 0L) * BYTES_PER_GB
                     val days = (trashDays.toIntOrNull() ?: 30).coerceIn(1, 365)
-                    onUpdateSettings(null, quota, days)
+                    onUpdateSettings(null, quota, days, null)
                 },
             )
         }

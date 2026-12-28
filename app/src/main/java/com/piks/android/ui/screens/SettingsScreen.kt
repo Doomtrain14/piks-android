@@ -1342,15 +1342,24 @@ fun SettingsScreen(
                                 showVaultSheet = false
                             },
                         )
-                        PiksSecondaryButton(
-                            text = "Change Passphrase",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                showVaultSheet = false
-                                onOpenRotatePassphrase()
-                            },
-                        )
+                        if (!(user.authKeyVersion == 1 && user.hasPassword)) {
+                            PiksSecondaryButton(
+                                text = "Change Passphrase",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    showVaultSheet = false
+                                    onOpenRotatePassphrase()
+                                },
+                            )
+                        }
                     }
+                }
+                if (vaultStatus == VaultStatus.UNLOCKED && user.authKeyVersion == 1 && user.hasPassword) {
+                    Text(
+                        text = "Your Vault key is automatically synced with your account password.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
                 }
 
                 HorizontalDivider(color = c.border)
@@ -1363,12 +1372,35 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(color = c.border)
                 }
-                SettingsSwitchRow(
-                    title = "Encrypt uploads by default",
-                    subtitle = "Use PIKS1 encryption for manual uploads",
-                    checked = user.encryptByDefault,
-                    onCheckedChange = { onUpdateProfile(null, it, null) },
-                )
+                if (user.requireEncryption) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("End-to-End Encryption", style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                            Text(
+                                "Always on for all uploads (managed by server admin)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.subtle,
+                            )
+                        }
+                        Text(
+                            "Enforced",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.success,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else {
+                    SettingsSwitchRow(
+                        title = "Encrypt uploads by default",
+                        subtitle = "Use PIKS1 encryption for manual uploads",
+                        checked = user.encryptByDefault,
+                        onCheckedChange = { onUpdateProfile(null, it, null) },
+                    )
+                }
                 HorizontalDivider(color = c.border)
                 SettingsSwitchRow(
                     title = "Background encrypted backup key",

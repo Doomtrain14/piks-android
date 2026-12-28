@@ -112,6 +112,7 @@ fun UploadQueueSheet(
     albums: List<AlbumSummary>,
     imageLoader: ImageLoader,
     defaultEncrypt: Boolean,
+    encryptionRequired: Boolean = true,
     defaultQuality: UploadQuality,
     defaultSaverTarget: StorageSaverTarget,
     defaultAlbumId: String?,
@@ -151,7 +152,9 @@ fun UploadQueueSheet(
     var selectedAlbumId by remember(defaultAlbumId) { mutableStateOf(defaultAlbumId.orEmpty()) }
     var albumMenuOpen by remember { mutableStateOf(false) }
     // Temporary per-upload overrides initialized from main Settings (never mutates SettingsStore)
-    var sessionEncrypt by remember(defaultEncrypt) { mutableStateOf(defaultEncrypt) }
+    var sessionEncrypt by remember(defaultEncrypt, encryptionRequired) {
+        mutableStateOf(if (encryptionRequired) true else defaultEncrypt)
+    }
     var sessionQuality by remember(defaultQuality) { mutableStateOf(defaultQuality) }
     var sessionSaverTarget by remember(defaultSaverTarget) { mutableStateOf(defaultSaverTarget) }
     var showCancelShareConfirm by remember { mutableStateOf(false) }
@@ -351,12 +354,20 @@ fun UploadQueueSheet(
                         .background(encBg)
                         .border(1.dp, encBorder, CircleShape)
                         .clickable {
-                            val next = !sessionEncrypt
-                            sessionEncrypt = next
-                            if (next && vaultStatus == VaultStatus.NOT_SETUP) {
-                                onOpenVaultSetup()
-                            } else if (next && vaultStatus == VaultStatus.LOCKED) {
-                                onOpenVaultUnlock()
+                            if (encryptionRequired) {
+                                if (vaultStatus == VaultStatus.NOT_SETUP) {
+                                    onOpenVaultSetup()
+                                } else if (vaultStatus == VaultStatus.LOCKED) {
+                                    onOpenVaultUnlock()
+                                }
+                            } else {
+                                val next = !sessionEncrypt
+                                sessionEncrypt = next
+                                if (next && vaultStatus == VaultStatus.NOT_SETUP) {
+                                    onOpenVaultSetup()
+                                } else if (next && vaultStatus == VaultStatus.LOCKED) {
+                                    onOpenVaultUnlock()
+                                }
                             }
                         }
                         .padding(horizontal = 10.dp),
