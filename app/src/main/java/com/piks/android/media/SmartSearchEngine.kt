@@ -6,8 +6,14 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -66,6 +72,7 @@ data class SmartSearchUiState(
     val indexingTotal: Int = 0,
     val diskUsageBytes: Long = 0L,
     val lastError: String? = null,
+    val lastQuerySummary: String? = null,
 )
 
 /**
@@ -106,6 +113,10 @@ class SmartSearchEngine(
 
     private val textRecognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    private val barcodeScanner by lazy {
+        BarcodeScanning.getClient()
     }
 
     init {
@@ -356,7 +367,7 @@ class SmartSearchEngine(
                                         null
                                     }
                                 }
-                                val ocr = runCatching { extractOcrText(bmp) }.getOrDefault("")
+                                val ocr = runCatching { extractOcrAndBarcodeText(bmp) }.getOrDefault("")
                                 val entry = LocalSearchIndexEntity(
                                     mediaId = item.id,
                                     modelId = if (vec != null && vec.size == 512) MODEL_ID else OCR_ONLY_MODEL_ID,
@@ -545,15 +556,15 @@ class SmartSearchEngine(
             for ((mid, sim) in allVisual) {
                 if (sim >= adaptiveFloor) merged[mid] = sim to false
             }
-        } else if (topVisual >= 0.12f && allVisual.size >= 5) {
+        } else if (topVisual >= 0.10f && allVisual.size >= 5) {
             val countF = allVisual.size.toFloat()
             val mean = allVisual.fold(0f) { acc, p -> acc + p.second } / countF
             val variance = allVisual.fold(0f) { acc, p ->
                 val d = p.second - mean
                 acc + d * d
             } / countF
-            val std = max(sqrt(variance.toDouble()).toFloat(), 0.015f)
-            val zFloor = max(0.12f, min(topVisual - 0.005f, max(mean + 1.8f * std, topVisual - 0.045f)))
+            val std = max(sqrt(variance.toDouble()).toFloat(), 0.012f)
+            val zFloor = max(0.10f, min(topVisual - 0.004f, max(mean + 1.8f * std, topVisual - 0.045f)))
             allVisual
                 .filter { it.second >= zFloor }
                 .sortedByDescending { it.second }
@@ -567,8 +578,18 @@ class SmartSearchEngine(
         val hits = merged.entries
             .map { SmartSearchHit(it.key, it.value.first, it.value.second) }
             .sortedByDescending { it.score }
-        diagnostics?.log("SmartSearch", "Query '$trimmed' -> ${hits.size} hits (topVisual=${"%.3f".format(topVisual)}, pool=${entries.size})")
+        val summary = "'$trimmed' → ${hits.size} hits (top ${"%.2f".format(topVisual)}, ${allVisual.size} vectors)"
+        diagnostics?.log("SmartSearch", "Query $summary")
+        _uiState.value = _uiState.value.copy(lastQuerySummary = summary)
         hits.take(limit)
+    }
+
+    suspend fun clearLocalIndexOnly() = withContext(Dispatchers.IO) {
+        stopIndexing()
+        cachedEntries = null
+        db.searchIndexDao().clearAll()
+        settings.setSmartSearchLastSyncIso("")
+        refreshIndexStats()
     }
 
     suspend fun deleteModelAndIndex(alsoClearServer: Boolean = true) = withContext(Dispatchers.IO) {
@@ -637,40 +658,81 @@ class SmartSearchEngine(
         return BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
     }
 
+    /**
+     * Multi-crop CLIP encoder: for non-square photos & tall screenshots, encodes BOTH a full
+     * aspect-fit letterboxed frame (so off-center QR codes & subjects are never chopped off)
+     * AND the center crop, then averages & normalizes the 512-dim embedding.
+     */
     private fun encodeImage(bitmap: Bitmap, env: OrtEnvironment, session: OrtSession): ByteArray {
+        val ratio = max(bitmap.width, bitmap.height).toFloat() / max(1, min(bitmap.width, bitmap.height)).toFloat()
+        val crops = if (ratio > 1.15f) {
+            listOf(makeAspectFitBitmap(bitmap, 256), makeCenterCropBitmap(bitmap, 256))
+        } else {
+            listOf(makeCenterCropBitmap(bitmap, 256))
+        }
+        val accum = FloatArray(512)
+        var used = 0
+        val inputName = session.inputNames.firstOrNull { it == "pixel_values" } ?: session.inputNames.first()
+        for (sq in crops) {
+            try {
+                val pixels = IntArray(256 * 256)
+                sq.getPixels(pixels, 0, 256, 0, 0, 256, 256)
+                val planeSize = 256 * 256
+                val nchw = FloatArray(3 * planeSize)
+                val inv255 = 1f / 255f
+                for (i in 0 until planeSize) {
+                    val px = pixels[i]
+                    nchw[i] = ((px shr 16) and 0xFF) * inv255
+                    nchw[planeSize + i] = ((px shr 8) and 0xFF) * inv255
+                    nchw[2 * planeSize + i] = (px and 0xFF) * inv255
+                }
+                OnnxTensor.createTensor(env, FloatBuffer.wrap(nchw), longArrayOf(1, 3, 256, 256)).use { tensor ->
+                    session.run(mapOf(inputName to tensor)).use { result ->
+                        val outVal = (result.get("image_embeds").orElse(null) ?: result[0]).value
+                        val raw = flattenEmbedding(outVal)
+                        if (raw.size == 512) {
+                            var sumSq = 0.0
+                            for (v in raw) sumSq += v.toDouble() * v.toDouble()
+                            val norm = max(sqrt(sumSq), 1e-8).toFloat()
+                            for (i in 0 until 512) accum[i] += raw[i] / norm
+                            used++
+                        }
+                    }
+                }
+            } finally {
+                if (sq !== bitmap) sq.recycle()
+            }
+        }
+        if (used == 0) throw IllegalStateException("Missing image embedding output")
+        return PiksCryptoEngine.quantizeEmbeddingToInt8(accum)
+    }
+
+    private fun makeCenterCropBitmap(bitmap: Bitmap, size: Int): Bitmap {
         val side = min(bitmap.width, bitmap.height)
         val x = (bitmap.width - side) / 2
         val y = (bitmap.height - side) / 2
         val cropped = if (bitmap.width == bitmap.height) bitmap else Bitmap.createBitmap(bitmap, x, y, side, side)
-        val scaled = if (cropped.width == 256 && cropped.height == 256) {
+        val scaled = if (cropped.width == size && cropped.height == size) {
             cropped
         } else {
-            Bitmap.createScaledBitmap(cropped, 256, 256, true)
+            Bitmap.createScaledBitmap(cropped, size, size, true)
         }
-        val pixels = IntArray(256 * 256)
-        scaled.getPixels(pixels, 0, 256, 0, 0, 256, 256)
-        if (scaled !== cropped) scaled.recycle()
-        if (cropped !== bitmap) cropped.recycle()
+        if (cropped !== bitmap && cropped !== scaled) cropped.recycle()
+        return scaled
+    }
 
-        // NCHW float32 [1, 3, 256, 256], RGB in [0.0, 1.0], do_normalize = false per MobileCLIP-S0 config
-        val planeSize = 256 * 256
-        val nchw = FloatArray(3 * planeSize)
-        val inv255 = 1f / 255f
-        for (i in 0 until planeSize) {
-            val px = pixels[i]
-            nchw[i] = ((px shr 16) and 0xFF) * inv255
-            nchw[planeSize + i] = ((px shr 8) and 0xFF) * inv255
-            nchw[2 * planeSize + i] = (px and 0xFF) * inv255
-        }
-
-        val inputName = session.inputNames.firstOrNull { it == "pixel_values" } ?: session.inputNames.first()
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(nchw), longArrayOf(1, 3, 256, 256)).use { tensor ->
-            session.run(mapOf(inputName to tensor)).use { result ->
-                val outVal = (result.get("image_embeds").orElse(null) ?: result[0]).value
-                val floats = flattenEmbedding(outVal)
-                return PiksCryptoEngine.quantizeEmbeddingToInt8(floats)
-            }
-        }
+    private fun makeAspectFitBitmap(bitmap: Bitmap, size: Int): Bitmap {
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+        val scale = min(size.toFloat() / max(1, bitmap.width), size.toFloat() / max(1, bitmap.height))
+        val dstW = bitmap.width * scale
+        val dstH = bitmap.height * scale
+        val left = (size - dstW) / 2f
+        val top = (size - dstH) / 2f
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(bitmap, null, RectF(left, top, left + dstW, top + dstH), paint)
+        return out
     }
 
     private fun encodeEnsembledText(
@@ -744,6 +806,40 @@ class SmartSearchEngine(
         else -> throw IllegalStateException("Unexpected ONNX embedding output type")
     }
 
+    private suspend fun extractOcrAndBarcodeText(bitmap: Bitmap): String {
+        val parts = ArrayList<String>(3)
+        val ocr = extractOcrText(bitmap)
+        if (ocr.isNotBlank()) parts.add(ocr)
+
+        var barcodes = detectBarcodes(bitmap)
+        if (barcodes.isEmpty() && min(bitmap.width, bitmap.height) < 700) {
+            val upscaled = Bitmap.createScaledBitmap(bitmap, bitmap.width * 2, bitmap.height * 2, true)
+            try {
+                barcodes = detectBarcodes(upscaled)
+            } finally {
+                if (upscaled !== bitmap) upscaled.recycle()
+            }
+        }
+        if (barcodes.isNotEmpty()) {
+            val hasQr = barcodes.any { it.format == Barcode.FORMAT_QR_CODE }
+            parts.add(if (hasQr) "qr qrcode qr code barcode" else "barcode")
+            val payloads = barcodes.mapNotNull { it.rawValue?.takeIf { v -> v.isNotBlank() } }
+            if (payloads.isNotEmpty()) parts.add(payloads.joinToString(" "))
+        }
+        return parts.joinToString(" ").trim().take(1500)
+    }
+
+    private suspend fun detectBarcodes(bitmap: Bitmap): List<Barcode> = suspendCancellableCoroutine { cont ->
+        val input = InputImage.fromBitmap(bitmap, 0)
+        barcodeScanner.process(input)
+            .addOnSuccessListener { list ->
+                if (cont.isActive) cont.resume(list)
+            }
+            .addOnFailureListener {
+                if (cont.isActive) cont.resume(emptyList())
+            }
+    }
+
     private suspend fun extractOcrText(bitmap: Bitmap): String = suspendCancellableCoroutine { cont ->
         val input = InputImage.fromBitmap(bitmap, 0)
         textRecognizer.process(input)
@@ -765,7 +861,7 @@ class SmartSearchEngine(
     }
 
     companion object {
-        const val MODEL_ID = "mobileclip-s0-v1"
+        const val MODEL_ID = "mobileclip-s0-v2"
         const val OCR_ONLY_MODEL_ID = "ocr-only-v1"
 
         private const val HF_BASE = "https://huggingface.co/Xenova/mobileclip_s0/resolve/main"

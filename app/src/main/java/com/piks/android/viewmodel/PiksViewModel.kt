@@ -1999,6 +1999,13 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun rebuildSmartSearchIndex() {
+        viewModelScope.launch {
+            container.smartSearch.clearLocalIndexOnly()
+            indexSmartSearchNow(showToastMessage = true)
+        }
+    }
+
     fun deleteSmartSearchModelAndIndex() {
         viewModelScope.launch {
             container.settingsStore.setSmartSearchEnabled(false)
@@ -2215,7 +2222,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 }
             }
             res.items.forEach { smartSearchItemCache[it.id] = it }
-            if (cursor == null && s.searchQuery.isBlank() && smartSearchEnabled.value && s.section == NavSection.PHOTOS) {
+            if (cursor == null && s.searchQuery.isBlank() && smartSearchEnabled.value && s.section != NavSection.TRASH) {
                 if (container.smartSearch.areModelsPresent()) {
                     container.smartSearch.indexLibrary(res.items)
                 } else {

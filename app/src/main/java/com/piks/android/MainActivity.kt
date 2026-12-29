@@ -1053,6 +1053,7 @@ private fun PiksRootApp(
                             onSetMaxSearchIndexSizeMb = viewModel::setMaxSearchIndexSizeMb,
                             onDownloadSmartSearchModel = viewModel::downloadSmartSearchModel,
                             onIndexSmartSearchNow = viewModel::indexSmartSearchNow,
+                            onRebuildSmartSearchIndex = viewModel::rebuildSmartSearchIndex,
                             onDeleteSmartSearchModelAndIndex = viewModel::deleteSmartSearchModelAndIndex,
                             instantMessagesEnabled = instantMessagesEnabled,
                             realtimeConnected = state.sseConnected,

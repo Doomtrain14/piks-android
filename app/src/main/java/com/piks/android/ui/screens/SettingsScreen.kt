@@ -227,6 +227,7 @@ fun SettingsScreen(
     onSetMaxSearchIndexSizeMb: (Int) -> Unit = {},
     onDownloadSmartSearchModel: (forceOnCellular: Boolean) -> Unit = {},
     onIndexSmartSearchNow: () -> Unit = {},
+    onRebuildSmartSearchIndex: () -> Unit = {},
     onDeleteSmartSearchModelAndIndex: () -> Unit = {},
     instantMessagesEnabled: Boolean = true,
     realtimeConnected: Boolean = false,
@@ -1636,6 +1637,14 @@ fun SettingsScreen(
                     }
                 }
 
+                if (!smartSearchUiState.lastQuerySummary.isNullOrBlank()) {
+                    Text(
+                        text = "Last search: ${smartSearchUiState.lastQuerySummary}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                }
+
                 if (!smartSearchUiState.lastError.isNullOrBlank()) {
                     Text(
                         text = smartSearchUiState.lastError,
@@ -1711,11 +1720,23 @@ fun SettingsScreen(
                         )
                     }
                 } else if (smartSearchEnabled) {
-                    PiksSecondaryButton(
-                        text = "Index Entire Library Now",
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = onIndexSmartSearchNow,
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PiksSecondaryButton(
+                            text = "Index Library",
+                            modifier = Modifier.weight(1f),
+                            onClick = onIndexSmartSearchNow,
+                        )
+                        if (smartSearchUiState.indexedCount > 0) {
+                            PiksSecondaryButton(
+                                text = "Rebuild All",
+                                modifier = Modifier.weight(1f),
+                                onClick = onRebuildSmartSearchIndex,
+                            )
+                        }
+                    }
                 }
 
                 if (smartSearchUiState.indexedCount > 0 || smartSearchUiState.diskUsageBytes > 0L) {
