@@ -768,7 +768,7 @@ fun SettingsScreen(
                         "Ready · ${smartSearchUiState.indexedCount} photos indexed privately"
                     }
                     is SmartSearchModelState.Failed -> ms.message
-                    is SmartSearchModelState.NotDownloaded -> "Model not downloaded yet (~57 MB)"
+                    is SmartSearchModelState.NotDownloaded -> "Model not downloaded yet (~65 MB)"
                 }
             }
             val ssBadge = if (!smartSearchEnabled) {
@@ -1583,7 +1583,7 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Download model on Wi-Fi only", style = MaterialTheme.typography.bodyMedium, color = c.ink)
-                        Text("Avoids mobile data for the one-time ~57 MB download", style = MaterialTheme.typography.bodySmall, color = c.subtle)
+                        Text("Avoids mobile data for the one-time ~65 MB download", style = MaterialTheme.typography.bodySmall, color = c.subtle)
                     }
                     Switch(
                         checked = smartSearchWifiOnly,
@@ -1607,7 +1607,7 @@ fun SettingsScreen(
                     }
                     is SmartSearchModelState.Ready -> {
                         Text(
-                            text = "MobileCLIP-S0 ready · ${FormatUtils.formatBytes(smartSearchUiState.diskUsageBytes)} on device · ${smartSearchUiState.indexedCount} photos indexed",
+                            text = "MobileCLIP-S0 ready · ${FormatUtils.formatBytes(smartSearchUiState.diskUsageBytes)} · ${smartSearchUiState.vectorIndexedCount} AI vectors (${smartSearchUiState.indexedCount} indexed)",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.success,
                         )
@@ -1622,16 +1622,24 @@ fun SettingsScreen(
                     }
                     is SmartSearchModelState.NotDownloaded -> {
                         Text(
-                            text = "Downloads once (~57 MB). Never sends photos to any AI API.",
+                            text = "Downloads once (~65 MB). Never sends photos to any AI API.",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.muted,
                         )
                         PiksPrimaryButton(
-                            text = "Download Model (~57 MB)",
+                            text = "Download Model (~65 MB)",
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { onDownloadSmartSearchModel(!smartSearchWifiOnly) },
                         )
                     }
+                }
+
+                if (!smartSearchUiState.lastError.isNullOrBlank()) {
+                    Text(
+                        text = smartSearchUiState.lastError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.warning,
+                    )
                 }
 
                 if (smartSearchUiState.indexingActive) {
@@ -1651,7 +1659,7 @@ fun SettingsScreen(
                     }
                 } else if (smartSearchEnabled) {
                     PiksSecondaryButton(
-                        text = "Index Library Now",
+                        text = "Index Entire Library Now",
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onIndexSmartSearchNow,
                     )

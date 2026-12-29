@@ -13,6 +13,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.piks.android.crypto.PiksCryptoEngine
 import com.piks.android.crypto.VaultManager
+import com.piks.android.data.DiagnosticLogger
 import com.piks.android.data.api.DecryptedSearchPayload
 import com.piks.android.data.api.EncryptedSearchIndexEntry
 import com.piks.android.data.api.MediaItem
@@ -58,16 +59,18 @@ data class SmartSearchHit(
 data class SmartSearchUiState(
     val modelState: SmartSearchModelState = SmartSearchModelState.NotDownloaded,
     val indexedCount: Int = 0,
+    val vectorIndexedCount: Int = 0,
     val indexingActive: Boolean = false,
     val indexingCompleted: Int = 0,
     val indexingTotal: Int = 0,
     val diskUsageBytes: Long = 0L,
+    val lastError: String? = null,
 )
 
 /**
- * On-device uncensored Smart Search engine powered by MobileCLIP-S0 INT8 ONNX Runtime
- * + offline ML Kit Text Recognition OCR + zero-knowledge AES-256-GCM cross-device encrypted
- * embedding sync (`SearchKey = HKDF(MK, "piks-search-index-v1")`).
+ * On-device uncensored Smart Search engine powered by MobileCLIP-S0 ONNX Runtime
+ * (`vision_model_fp16.onnx` + `text_model_uint8.onnx`) + offline ML Kit Text Recognition OCR
+ * + zero-knowledge AES-256-GCM cross-device encrypted embedding sync.
  */
 class SmartSearchEngine(
     private val context: Context,
@@ -77,12 +80,15 @@ class SmartSearchEngine(
     private val mediaCache: PiksMediaCache,
     private val db: PiksDatabase,
     private val settings: SettingsStore,
+    private val diagnostics: DiagnosticLogger? = null,
     private val scope: CoroutineScope,
 ) {
     private val modelDir = File(context.filesDir, "smart_search/mobileclip-s0")
-    private val visionFile = File(modelDir, "vision_model_int8.onnx")
-    private val textFile = File(modelDir, "text_model_int8.onnx")
+    private val visionFile = File(modelDir, "vision_model_fp16.onnx")
+    private val textFile = File(modelDir, "text_model_uint8.onnx")
     private val tokenizerFile = File(modelDir, "tokenizer.json")
+
+    @Volatile var onModelReady: (() -> Unit)? = null
 
     private val _uiState = MutableStateFlow(SmartSearchUiState())
     val uiState: StateFlow<SmartSearchUiState> = _uiState.asStateFlow()
@@ -103,11 +109,16 @@ class SmartSearchEngine(
 
     init {
         scope.launch(Dispatchers.IO) {
+            // Remove legacy v0.1.41 *_int8.onnx files incompatible with ONNX Runtime ConvInteger(10)
+            runCatching { File(modelDir, "vision_model_int8.onnx").delete() }
+            runCatching { File(modelDir, "text_model_int8.onnx").delete() }
             val count = runCatching { db.searchIndexDao().count() }.getOrDefault(0)
+            val vecCount = runCatching { db.searchIndexDao().countWithEmbeddings(MODEL_ID) }.getOrDefault(0)
             val ready = areModelsPresent()
             _uiState.value = _uiState.value.copy(
                 modelState = if (ready) SmartSearchModelState.Ready else SmartSearchModelState.NotDownloaded,
                 indexedCount = count,
+                vectorIndexedCount = vecCount,
                 diskUsageBytes = computeDiskUsageBytes(),
             )
         }
@@ -149,8 +160,8 @@ class SmartSearchEngine(
         }
 
         val specs = listOf(
-            Triple(VISION_URL, visionFile, 12_420_000L),
-            Triple(TEXT_URL, textFile, 44_880_000L),
+            Triple(VISION_URL, visionFile, 22_880_000L),
+            Triple(TEXT_URL, textFile, 42_800_000L),
             Triple(TOKENIZER_URL, tokenizerFile, 2_330_000L),
         )
         val totalApprox = specs.sumOf { it.third }
@@ -214,11 +225,16 @@ class SmartSearchEngine(
             _uiState.value = _uiState.value.copy(
                 modelState = SmartSearchModelState.Ready,
                 diskUsageBytes = computeDiskUsageBytes(),
+                lastError = null,
             )
+            diagnostics?.log("SmartSearch", "ONNX MobileCLIP-S0 models ready")
+            onModelReady?.invoke()
         } catch (t: Throwable) {
+            diagnostics?.log("SmartSearch", "Model download failed: ${t.message ?: t::class.simpleName}")
             _uiState.value = _uiState.value.copy(
                 modelState = SmartSearchModelState.Failed(t.message ?: "Model download failed"),
                 diskUsageBytes = computeDiskUsageBytes(),
+                lastError = t.message,
             )
         }
     }
@@ -276,8 +292,19 @@ class SmartSearchEngine(
                         indexingCompleted = 0,
                     )
 
-                    val sessions = if (useClip) runCatching { ensureSessionsLoaded() }.getOrNull() else null
+                    val sessions = if (useClip) {
+                        try {
+                            ensureSessionsLoaded()
+                        } catch (t: Throwable) {
+                            diagnostics?.log("SmartSearch", "ONNX load failed: ${t.message}")
+                            _uiState.value = _uiState.value.copy(lastError = "Model load failed: ${t.message}")
+                            null
+                        }
+                    } else {
+                        null
+                    }
                     var done = 0
+                    var loggedEncodeErr = false
                     for (item in pending) {
                         if (!isActive || !settings.getSmartSearchEnabled()) break
                         if (item.isEncrypted && !vaultManager.isUnlocked()) break
@@ -286,12 +313,21 @@ class SmartSearchEngine(
                         if (bmp != null) {
                             try {
                                 val vec = sessions?.let { (env, vs, _) ->
-                                    runCatching { encodeImage(bmp, env, vs) }.getOrNull()
+                                    try {
+                                        encodeImage(bmp, env, vs)
+                                    } catch (t: Throwable) {
+                                        if (!loggedEncodeErr) {
+                                            loggedEncodeErr = true
+                                            diagnostics?.log("SmartSearch", "Image encode failed: ${t.message}")
+                                            _uiState.value = _uiState.value.copy(lastError = "Encode failed: ${t.message}")
+                                        }
+                                        null
+                                    }
                                 }
                                 val ocr = runCatching { extractOcrText(bmp) }.getOrDefault("")
                                 val entry = LocalSearchIndexEntity(
                                     mediaId = item.id,
-                                    modelId = if (vec != null) MODEL_ID else OCR_ONLY_MODEL_ID,
+                                    modelId = if (vec != null && vec.size == 512) MODEL_ID else OCR_ONLY_MODEL_ID,
                                     embeddingInt8 = vec,
                                     ocrText = ocr,
                                     updatedAt = Instant.now().toString(),
@@ -306,9 +342,11 @@ class SmartSearchEngine(
 
                         done++
                         val totalCount = db.searchIndexDao().count()
+                        val vecCount = db.searchIndexDao().countWithEmbeddings(MODEL_ID)
                         _uiState.value = _uiState.value.copy(
                             indexingCompleted = done,
                             indexedCount = totalCount,
+                            vectorIndexedCount = vecCount,
                         )
                         if (done % 25 == 0) {
                             pushUnsyncedEntriesToServer()
@@ -365,7 +403,10 @@ class SmartSearchEngine(
                     if (enc.updatedAt.isNotBlank()) cursor = enc.updatedAt
                 }
                 cachedEntries = null
-                _uiState.value = _uiState.value.copy(indexedCount = db.searchIndexDao().count())
+                _uiState.value = _uiState.value.copy(
+                    indexedCount = db.searchIndexDao().count(),
+                    vectorIndexedCount = db.searchIndexDao().countWithEmbeddings(MODEL_ID),
+                )
                 settings.setSmartSearchLastSyncIso(if (resp.hasMore) cursor else resp.serverTime)
                 if (!resp.hasMore) break
             }
@@ -427,11 +468,15 @@ class SmartSearchEngine(
         if (entries.isEmpty()) return@withContext emptyList()
 
         val queryUnit: FloatArray? = if (areModelsPresent()) {
-            runCatching {
+            try {
                 val (env, _, ts) = ensureSessionsLoaded()
-                val tok = tokenizer ?: return@runCatching null
-                encodeText(trimmed, env, ts, tok)
-            }.getOrNull()
+                val tok = tokenizer ?: return@withContext emptyList()
+                encodeEnsembledText(trimmed, env, ts, tok)
+            } catch (t: Throwable) {
+                diagnostics?.log("SmartSearch", "Text search encode failed: ${t.message}")
+                _uiState.value = _uiState.value.copy(lastError = "Search encode failed: ${t.message}")
+                null
+            }
         } else {
             null
         }
@@ -439,35 +484,41 @@ class SmartSearchEngine(
         val lowerQuery = trimmed.lowercase()
         val queryWords = lowerQuery.split(' ').filter { it.length >= 2 }
 
-        val hits = ArrayList<SmartSearchHit>()
+        val rawVisual = ArrayList<Pair<String, Float>>()
+        val ocrScores = HashMap<String, Float>()
         for (entry in entries) {
-            var score = 0f
-            var matchedOcr = false
-
             val emb = entry.embeddingInt8
             if (queryUnit != null && emb != null && emb.size == 512) {
                 val sim = PiksCryptoEngine.cosineSimilarityInt8(queryUnit, emb)
-                if (sim >= 0.21f) {
-                    score = sim
+                if (sim >= 0.175f) {
+                    rawVisual.add(entry.mediaId to sim)
                 }
             }
 
             if (entry.ocrText.isNotBlank()) {
                 val lowerOcr = entry.ocrText.lowercase()
                 if (lowerOcr.contains(lowerQuery)) {
-                    matchedOcr = true
-                    score = max(score, 0.25f) + 0.55f
+                    ocrScores[entry.mediaId] = 0.80f
                 } else if (queryWords.isNotEmpty() && queryWords.all { lowerOcr.contains(it) }) {
-                    matchedOcr = true
-                    score = max(score, 0.22f) + 0.35f
+                    ocrScores[entry.mediaId] = 0.60f
                 }
             }
-
-            if (score > 0f) {
-                hits.add(SmartSearchHit(entry.mediaId, score, matchedOcr))
-            }
         }
-        hits.sortByDescending { it.score }
+
+        val topVisual = rawVisual.maxOfOrNull { it.second } ?: 0f
+        val adaptiveFloor = max(0.175f, topVisual - 0.11f)
+        val merged = HashMap<String, Pair<Float, Boolean>>()
+        for ((mid, sim) in rawVisual) {
+            if (sim >= adaptiveFloor) merged[mid] = sim to false
+        }
+        for ((mid, boost) in ocrScores) {
+            val cur = merged[mid]?.first ?: 0f
+            merged[mid] = (max(cur, 0.25f) + boost) to true
+        }
+        val hits = merged.entries
+            .map { SmartSearchHit(it.key, it.value.first, it.value.second) }
+            .sortedByDescending { it.score }
+        diagnostics?.log("SmartSearch", "Query '$trimmed' -> ${hits.size} hits (topVisual=${"%.3f".format(topVisual)}, pool=${entries.size})")
         hits.take(limit)
     }
 
@@ -572,6 +623,34 @@ class SmartSearchEngine(
         }
     }
 
+    private fun encodeEnsembledText(
+        query: String,
+        env: OrtEnvironment,
+        session: OrtSession,
+        tok: ClipBpeTokenizer,
+    ): FloatArray {
+        val words = query.split(' ').filter { it.isNotBlank() }
+        val prompts = buildList {
+            add(query)
+            add("a photo of $query")
+            if (words.size <= 2) add("a photo of a $query")
+        }
+        val accum = FloatArray(512)
+        var used = 0
+        for (p in prompts) {
+            val vec = encodeText(p, env, session, tok)
+            if (vec.size == 512) {
+                for (i in 0 until 512) accum[i] += vec[i]
+                used++
+            }
+        }
+        if (used == 0) throw IllegalStateException("Empty text embedding")
+        var sumSq = 0.0
+        for (v in accum) sumSq += v.toDouble() * v.toDouble()
+        val norm = max(sqrt(sumSq), 1e-8).toFloat()
+        return FloatArray(512) { i -> accum[i] / norm }
+    }
+
     private fun encodeText(
         query: String,
         env: OrtEnvironment,
@@ -636,8 +715,8 @@ class SmartSearchEngine(
         const val OCR_ONLY_MODEL_ID = "ocr-only-v1"
 
         private const val HF_BASE = "https://huggingface.co/Xenova/mobileclip_s0/resolve/main"
-        private const val VISION_URL = "$HF_BASE/onnx/vision_model_int8.onnx"
-        private const val TEXT_URL = "$HF_BASE/onnx/text_model_int8.onnx"
+        private const val VISION_URL = "$HF_BASE/onnx/vision_model_fp16.onnx"
+        private const val TEXT_URL = "$HF_BASE/onnx/text_model_uint8.onnx"
         private const val TOKENIZER_URL = "$HF_BASE/tokenizer.json"
     }
 }

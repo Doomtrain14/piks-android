@@ -418,6 +418,11 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 }
             }
         }
+        container.smartSearch.onModelReady = {
+            if (smartSearchEnabled.value && _state.value.user != null) {
+                indexSmartSearchNow(showToastMessage = false)
+            }
+        }
     }
 
     override fun onCleared() {
@@ -1920,10 +1925,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             container.settingsStore.setSmartSearchEnabled(enabled)
             if (enabled) {
-                container.smartSearch.startModelDownloadIfNeeded()
-                val pool = _state.value.items.ifEmpty { smartSearchItemCache.values.toList() }
-                if (pool.isNotEmpty()) {
-                    container.smartSearch.indexLibrary(pool)
+                if (container.smartSearch.areModelsPresent()) {
+                    indexSmartSearchNow(showToastMessage = false)
+                } else {
+                    container.smartSearch.startModelDownloadIfNeeded()
                 }
                 showToast("Smart Private Search enabled")
             } else {
@@ -1948,24 +1953,39 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun indexSmartSearchNow() {
+    fun indexSmartSearchNow(showToastMessage: Boolean = true) {
         viewModelScope.launch {
             if (!smartSearchEnabled.value) {
                 container.settingsStore.setSmartSearchEnabled(true)
             }
             if (!container.smartSearch.areModelsPresent()) {
                 container.smartSearch.startModelDownloadIfNeeded()
+                if (showToastMessage) showToast("Downloading AI model first…")
+                return@launch
             }
-            var pool = smartSearchItemCache.values.toList()
-            if (pool.isEmpty()) {
-                val res = runCatching { container.api.listMedia(cursor = null, limit = 250) }.getOrNull()
-                if (res != null) {
-                    res.items.forEach { smartSearchItemCache[it.id] = it }
-                    pool = res.items
+            if (showToastMessage) showToast("Scanning full library for indexing…")
+            // Paginate the ENTIRE library (not just page 1) so older photos are all indexed!
+            val allPhotos = ArrayList<MediaItem>()
+            val seen = HashSet<String>()
+            var cursor: String? = null
+            var pages = 0
+            while (pages < 40) {
+                pages++
+                val res = runCatching { container.api.listMedia(cursor = cursor, limit = 250) }.getOrNull() ?: break
+                for (it in res.items) {
+                    smartSearchItemCache[it.id] = it
+                    if (!it.isVideo && seen.add(it.id)) {
+                        allPhotos.add(it)
+                    }
                 }
+                val next = res.nextCursor
+                if (next.isNullOrBlank() || res.items.isEmpty()) break
+                cursor = next
             }
-            container.smartSearch.indexLibrary(pool)
-            showToast("Indexing library on device…")
+            if (allPhotos.isEmpty()) {
+                allPhotos.addAll(smartSearchItemCache.values.filter { !it.isVideo })
+            }
+            container.smartSearch.indexLibrary(allPhotos)
         }
     }
 
@@ -2186,10 +2206,11 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             }
             res.items.forEach { smartSearchItemCache[it.id] = it }
             if (cursor == null && s.searchQuery.isBlank() && smartSearchEnabled.value && s.section == NavSection.PHOTOS) {
-                if (!container.smartSearch.areModelsPresent()) {
+                if (container.smartSearch.areModelsPresent()) {
+                    container.smartSearch.indexLibrary(res.items)
+                } else {
                     container.smartSearch.startModelDownloadIfNeeded()
                 }
-                container.smartSearch.indexLibrary(res.items)
             }
             container.diagnostics.log(
                 "Media",
@@ -3059,7 +3080,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     fun bulkShareItems(ids: List<String>, onPrepared: (List<PreparedShareFile>) -> Unit) {
         if (ids.isEmpty() || _state.value.bulkTransferProgress != null) return
         val unlocked = container.vaultManager.isUnlocked()
-        val selected = _state.value.items.filter { it.id in ids }
+        val itemsById = _state.value.items.associateBy { it.id }
+        val selected = ids.mapNotNull { id ->
+            itemsById[id] ?: _state.value.smartSearchExtraItems[id] ?: smartSearchItemCache[id]
+        }
         val shareable = selected.filter { !it.isEncrypted || unlocked }.take(30)
         val skippedLocked = selected.count { it.isEncrypted && !unlocked }
         if (shareable.isEmpty()) {

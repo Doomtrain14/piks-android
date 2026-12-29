@@ -319,6 +319,9 @@ interface SearchIndexDao {
     @Query("SELECT COUNT(*) FROM search_index")
     suspend fun count(): Int
 
+    @Query("SELECT COUNT(*) FROM search_index WHERE modelId = :modelId AND embeddingInt8 IS NOT NULL")
+    suspend fun countWithEmbeddings(modelId: String): Int
+
     @Query("SELECT COUNT(*) FROM search_index")
     fun observeCount(): Flow<Int>
 
