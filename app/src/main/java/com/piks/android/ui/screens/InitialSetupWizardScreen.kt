@@ -1278,7 +1278,7 @@ private fun SmartSearchStep(
         secondaryIcon = Icons.Outlined.Search,
         accentIcon = Icons.Outlined.Shield,
         title = "Smart Private Search (Optional)",
-        subtitle = "Find photos by what's inside them — like \"sunset\", \"receipt\", \"cat\", or text inside screenshots. Runs 100% locally with zero cloud AI and zero censorship.",
+        subtitle = "Find photos and videos by what's inside them — like \"sunset\", \"receipt\", \"cat\", or text inside screenshots. Runs 100% locally with zero cloud AI and zero keyword blocks.",
     )
 
     PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {

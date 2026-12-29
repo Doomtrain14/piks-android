@@ -236,6 +236,7 @@ private fun PiksRootApp(
     val appLockSettings by viewModel.appLockSettings.collectAsState()
     val smartSearchEnabled by viewModel.smartSearchEnabled.collectAsState()
     val smartSearchWifiOnly by viewModel.smartSearchWifiOnly.collectAsState()
+    val maxSearchIndexSizeMb by viewModel.maxSearchIndexSizeMb.collectAsState()
     val smartSearchUiState by viewModel.smartSearchUiState.collectAsState()
     val isAppLocked by viewModel.isAppLocked.collectAsState()
     val vaultStatus by viewModel.vaultStatus.collectAsState()
@@ -1045,9 +1046,11 @@ private fun PiksRootApp(
                             onRunSetupWizardAgain = viewModel::reopenSetupWizard,
                             smartSearchEnabled = smartSearchEnabled,
                             smartSearchWifiOnly = smartSearchWifiOnly,
+                            maxSearchIndexSizeMb = maxSearchIndexSizeMb,
                             smartSearchUiState = smartSearchUiState,
                             onSetSmartSearchEnabled = viewModel::setSmartSearchEnabled,
                             onSetSmartSearchWifiOnly = viewModel::setSmartSearchWifiOnly,
+                            onSetMaxSearchIndexSizeMb = viewModel::setMaxSearchIndexSizeMb,
                             onDownloadSmartSearchModel = viewModel::downloadSmartSearchModel,
                             onIndexSmartSearchNow = viewModel::indexSmartSearchNow,
                             onDeleteSmartSearchModelAndIndex = viewModel::deleteSmartSearchModelAndIndex,

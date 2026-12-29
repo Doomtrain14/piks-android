@@ -322,6 +322,23 @@ interface SearchIndexDao {
     @Query("SELECT COUNT(*) FROM search_index WHERE modelId = :modelId AND embeddingInt8 IS NOT NULL")
     suspend fun countWithEmbeddings(modelId: String): Int
 
+    @Query(
+        """
+        SELECT COALESCE(SUM(
+            LENGTH(CAST(mediaId AS BLOB)) +
+            LENGTH(CAST(modelId AS BLOB)) +
+            COALESCE(LENGTH(embeddingInt8), 0) +
+            LENGTH(CAST(ocrText AS BLOB)) +
+            LENGTH(CAST(updatedAt AS BLOB)) +
+            64
+        ), 0) FROM search_index
+        """,
+    )
+    suspend fun estimatedSizeBytes(): Long
+
+    @Query("DELETE FROM search_index WHERE mediaId IN (SELECT mediaId FROM search_index ORDER BY updatedAt ASC LIMIT :limit)")
+    suspend fun deleteOldest(limit: Int = 50): Int
+
     @Query("SELECT COUNT(*) FROM search_index")
     fun observeCount(): Flow<Int>
 

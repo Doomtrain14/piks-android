@@ -164,9 +164,15 @@ class SettingsStore(private val context: Context) {
         prefs[KEY_SMART_SEARCH_WIFI_ONLY] ?: true
     }
 
+    val maxSearchIndexSizeMbFlow: Flow<Int> = context.piksDataStore.data.map { prefs ->
+        prefs[KEY_MAX_SEARCH_INDEX_MB] ?: DEFAULT_MAX_SEARCH_INDEX_MB
+    }
+
     suspend fun getSmartSearchEnabled(): Boolean = smartSearchEnabledFlow.first()
 
     suspend fun getSmartSearchWifiOnly(): Boolean = smartSearchWifiOnlyFlow.first()
+
+    suspend fun getMaxSearchIndexSizeMb(): Int = maxSearchIndexSizeMbFlow.first()
 
     suspend fun getSmartSearchLastSyncIso(): String =
         context.piksDataStore.data.map { it[KEY_SMART_SEARCH_LAST_SYNC].orEmpty() }.first()
@@ -177,6 +183,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setSmartSearchWifiOnly(wifiOnly: Boolean) {
         context.piksDataStore.edit { it[KEY_SMART_SEARCH_WIFI_ONLY] = wifiOnly }
+    }
+
+    suspend fun setMaxSearchIndexSizeMb(mb: Int) {
+        context.piksDataStore.edit { it[KEY_MAX_SEARCH_INDEX_MB] = mb.coerceAtLeast(0) }
     }
 
     suspend fun setSmartSearchLastSyncIso(iso: String) {
@@ -503,9 +513,11 @@ class SettingsStore(private val context: Context) {
         private val KEY_SMART_SEARCH_ENABLED = booleanPreferencesKey("smart_search_enabled")
         private val KEY_SMART_SEARCH_WIFI_ONLY = booleanPreferencesKey("smart_search_wifi_only")
         private val KEY_SMART_SEARCH_LAST_SYNC = stringPreferencesKey("smart_search_last_sync_iso")
+        private val KEY_MAX_SEARCH_INDEX_MB = intPreferencesKey("max_search_index_size_mb")
 
         const val DEFAULT_MAX_CACHE_MB = 2048
         const val DEFAULT_MAX_THUMB_CACHE_MB = 500
+        const val DEFAULT_MAX_SEARCH_INDEX_MB = 50
         const val DEFAULT_ACCENT_COLOR_HEX = "#448AFF"
 
         val defaultCloudUrl: String

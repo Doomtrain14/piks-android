@@ -60,6 +60,7 @@ data class SmartSearchUiState(
     val modelState: SmartSearchModelState = SmartSearchModelState.NotDownloaded,
     val indexedCount: Int = 0,
     val vectorIndexedCount: Int = 0,
+    val indexSizeBytes: Long = 0L,
     val indexingActive: Boolean = false,
     val indexingCompleted: Int = 0,
     val indexingTotal: Int = 0,
@@ -114,14 +115,43 @@ class SmartSearchEngine(
             runCatching { File(modelDir, "text_model_int8.onnx").delete() }
             val count = runCatching { db.searchIndexDao().count() }.getOrDefault(0)
             val vecCount = runCatching { db.searchIndexDao().countWithEmbeddings(MODEL_ID) }.getOrDefault(0)
+            val idxBytes = runCatching { db.searchIndexDao().estimatedSizeBytes() }.getOrDefault(0L)
             val ready = areModelsPresent()
             _uiState.value = _uiState.value.copy(
                 modelState = if (ready) SmartSearchModelState.Ready else SmartSearchModelState.NotDownloaded,
                 indexedCount = count,
                 vectorIndexedCount = vecCount,
+                indexSizeBytes = idxBytes,
                 diskUsageBytes = computeDiskUsageBytes(),
             )
         }
+    }
+
+    suspend fun refreshIndexStats() = withContext(Dispatchers.IO) {
+        val count = runCatching { db.searchIndexDao().count() }.getOrDefault(0)
+        val vec = runCatching { db.searchIndexDao().countWithEmbeddings(MODEL_ID) }.getOrDefault(0)
+        val idxBytes = runCatching { db.searchIndexDao().estimatedSizeBytes() }.getOrDefault(0L)
+        _uiState.value = _uiState.value.copy(
+            indexedCount = count,
+            vectorIndexedCount = vec,
+            indexSizeBytes = idxBytes,
+            diskUsageBytes = computeDiskUsageBytes(),
+        )
+    }
+
+    suspend fun enforceIndexStorageLimit() = withContext(Dispatchers.IO) {
+        val capMb = settings.getMaxSearchIndexSizeMb()
+        val maxBytes = capMb.toLong() * 1024L * 1024L
+        if (maxBytes > 0L) {
+            var removedAny = false
+            while (db.searchIndexDao().estimatedSizeBytes() > maxBytes) {
+                val removed = db.searchIndexDao().deleteOldest(50)
+                if (removed <= 0) break
+                removedAny = true
+            }
+            if (removedAny) cachedEntries = null
+        }
+        refreshIndexStats()
     }
 
     fun areModelsPresent(): Boolean =
@@ -280,8 +310,10 @@ class SmartSearchEngine(
 
                     val useClip = areModelsPresent()
                     val alreadyIndexed = db.searchIndexDao().getIndexedMediaIdsForModel(MODEL_ID).toHashSet()
-                    val pending = items.filter { !it.isVideo && it.id !in alreadyIndexed }
+                    // Index BOTH photos and videos (videos use their poster thumbnail — zero full-video download!)
+                    val pending = items.filter { (!it.isVideo || it.hasThumb) && it.id !in alreadyIndexed }
                     if (pending.isEmpty()) {
+                        enforceIndexStorageLimit()
                         pushUnsyncedEntriesToServer()
                         return@launch
                     }
@@ -343,15 +375,19 @@ class SmartSearchEngine(
                         done++
                         val totalCount = db.searchIndexDao().count()
                         val vecCount = db.searchIndexDao().countWithEmbeddings(MODEL_ID)
+                        val idxBytes = db.searchIndexDao().estimatedSizeBytes()
                         _uiState.value = _uiState.value.copy(
                             indexingCompleted = done,
                             indexedCount = totalCount,
                             vectorIndexedCount = vecCount,
+                            indexSizeBytes = idxBytes,
                         )
                         if (done % 25 == 0) {
+                            enforceIndexStorageLimit()
                             pushUnsyncedEntriesToServer()
                         }
                     }
+                    enforceIndexStorageLimit()
                     pushUnsyncedEntriesToServer()
                 } finally {
                     _uiState.value = _uiState.value.copy(indexingActive = false)
@@ -403,10 +439,7 @@ class SmartSearchEngine(
                     if (enc.updatedAt.isNotBlank()) cursor = enc.updatedAt
                 }
                 cachedEntries = null
-                _uiState.value = _uiState.value.copy(
-                    indexedCount = db.searchIndexDao().count(),
-                    vectorIndexedCount = db.searchIndexDao().countWithEmbeddings(MODEL_ID),
-                )
+                enforceIndexStorageLimit()
                 settings.setSmartSearchLastSyncIso(if (resp.hasMore) cursor else resp.serverTime)
                 if (!resp.hasMore) break
             }
@@ -484,15 +517,13 @@ class SmartSearchEngine(
         val lowerQuery = trimmed.lowercase()
         val queryWords = lowerQuery.split(' ').filter { it.length >= 2 }
 
-        val rawVisual = ArrayList<Pair<String, Float>>()
+        val allVisual = ArrayList<Pair<String, Float>>()
         val ocrScores = HashMap<String, Float>()
         for (entry in entries) {
             val emb = entry.embeddingInt8
             if (queryUnit != null && emb != null && emb.size == 512) {
                 val sim = PiksCryptoEngine.cosineSimilarityInt8(queryUnit, emb)
-                if (sim >= 0.175f) {
-                    rawVisual.add(entry.mediaId to sim)
-                }
+                allVisual.add(entry.mediaId to sim)
             }
 
             if (entry.ocrText.isNotBlank()) {
@@ -505,11 +536,29 @@ class SmartSearchEngine(
             }
         }
 
-        val topVisual = rawVisual.maxOfOrNull { it.second } ?: 0f
-        val adaptiveFloor = max(0.175f, topVisual - 0.11f)
+        // Primary visual cutoff + adaptive z-score fallback for subjective/adjective queries
+        // (e.g. "sexy", "cozy", "aesthetic") whose raw CLIP cosine peaks below 0.175.
+        val topVisual = allVisual.maxOfOrNull { it.second } ?: 0f
         val merged = HashMap<String, Pair<Float, Boolean>>()
-        for ((mid, sim) in rawVisual) {
-            if (sim >= adaptiveFloor) merged[mid] = sim to false
+        if (topVisual >= 0.175f) {
+            val adaptiveFloor = max(0.175f, topVisual - 0.10f)
+            for ((mid, sim) in allVisual) {
+                if (sim >= adaptiveFloor) merged[mid] = sim to false
+            }
+        } else if (topVisual >= 0.12f && allVisual.size >= 5) {
+            val countF = allVisual.size.toFloat()
+            val mean = allVisual.fold(0f) { acc, p -> acc + p.second } / countF
+            val variance = allVisual.fold(0f) { acc, p ->
+                val d = p.second - mean
+                acc + d * d
+            } / countF
+            val std = max(sqrt(variance.toDouble()).toFloat(), 0.015f)
+            val zFloor = max(0.12f, min(topVisual - 0.005f, max(mean + 1.8f * std, topVisual - 0.045f)))
+            allVisual
+                .filter { it.second >= zFloor }
+                .sortedByDescending { it.second }
+                .take(25)
+                .forEach { (mid, sim) -> merged[mid] = sim to false }
         }
         for ((mid, boost) in ocrScores) {
             val cur = merged[mid]?.first ?: 0f
@@ -553,6 +602,7 @@ class SmartSearchEngine(
     // --- Inference & Thumbnail Helpers ---
 
     private suspend fun loadThumbnailBitmap(item: MediaItem): Bitmap? {
+        if (item.isVideo && !item.hasThumb) return null
         val useThumb = item.hasThumb || item.isVideo
         val diskKey = if (useThumb) PiksMediaCache.thumbKey(item.id) else PiksMediaCache.photoKey(item.id)
         val url = if (useThumb) api.mediaThumbUrl(item.id) else api.mediaBlobUrl(item.id)
@@ -633,7 +683,11 @@ class SmartSearchEngine(
         val prompts = buildList {
             add(query)
             add("a photo of $query")
-            if (words.size <= 2) add("a photo of a $query")
+            if (words.size == 1) {
+                add("a $query photo")
+            } else if (words.size == 2) {
+                add("a photo of a $query")
+            }
         }
         val accum = FloatArray(512)
         var used = 0

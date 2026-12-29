@@ -220,9 +220,11 @@ fun SettingsScreen(
     onRunSetupWizardAgain: () -> Unit = {},
     smartSearchEnabled: Boolean = false,
     smartSearchWifiOnly: Boolean = true,
+    maxSearchIndexSizeMb: Int = SettingsStore.DEFAULT_MAX_SEARCH_INDEX_MB,
     smartSearchUiState: SmartSearchUiState = SmartSearchUiState(),
     onSetSmartSearchEnabled: (Boolean) -> Unit = {},
     onSetSmartSearchWifiOnly: (Boolean) -> Unit = {},
+    onSetMaxSearchIndexSizeMb: (Int) -> Unit = {},
     onDownloadSmartSearchModel: (forceOnCellular: Boolean) -> Unit = {},
     onIndexSmartSearchNow: () -> Unit = {},
     onDeleteSmartSearchModelAndIndex: () -> Unit = {},
@@ -763,9 +765,9 @@ fun SettingsScreen(
                 when (val ms = smartSearchUiState.modelState) {
                     is SmartSearchModelState.Downloading -> "Downloading model · ${(ms.progress * 100f).toInt()}%"
                     is SmartSearchModelState.Ready -> if (smartSearchUiState.indexingActive) {
-                        "Indexing photos (${smartSearchUiState.indexingCompleted}/${smartSearchUiState.indexingTotal})…"
+                        "Indexing items (${smartSearchUiState.indexingCompleted}/${smartSearchUiState.indexingTotal})…"
                     } else {
-                        "Ready · ${smartSearchUiState.indexedCount} photos indexed privately"
+                        "Ready · ${smartSearchUiState.indexedCount} items · ${FormatUtils.formatBytes(smartSearchUiState.indexSizeBytes)} index"
                     }
                     is SmartSearchModelState.Failed -> ms.message
                     is SmartSearchModelState.NotDownloaded -> "Model not downloaded yet (~65 MB)"
@@ -1556,7 +1558,7 @@ fun SettingsScreen(
             ) {
                 Text("Smart Private Search", style = MaterialTheme.typography.titleLarge, color = c.ink)
                 Text(
-                    text = "Search your photos by objects, scenes, or words inside screenshots & documents. Powered by MobileCLIP-S0 INT8 + offline ML Kit OCR running 100% locally with zero cloud AI and zero censorship. Embeddings are end-to-end encrypted with your Vault key before syncing across your devices.",
+                    text = "Search your photos and videos by objects, scenes, or words inside screenshots & documents. Powered by MobileCLIP-S0 + offline ML Kit OCR running 100% locally with zero cloud AI and zero keyword blocks. Embeddings are end-to-end encrypted with your Vault key before syncing across your devices.",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.muted,
                 )
@@ -1568,7 +1570,7 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Enable Smart Private Search", style = MaterialTheme.typography.bodyMedium, color = c.ink, fontWeight = FontWeight.SemiBold)
-                        Text("Opt-in local semantic & OCR search", style = MaterialTheme.typography.bodySmall, color = c.subtle)
+                        Text("Opt-in local semantic, OCR & video thumbnail search", style = MaterialTheme.typography.bodySmall, color = c.subtle)
                     }
                     Switch(
                         checked = smartSearchEnabled,
@@ -1607,7 +1609,7 @@ fun SettingsScreen(
                     }
                     is SmartSearchModelState.Ready -> {
                         Text(
-                            text = "MobileCLIP-S0 ready · ${FormatUtils.formatBytes(smartSearchUiState.diskUsageBytes)} · ${smartSearchUiState.vectorIndexedCount} AI vectors (${smartSearchUiState.indexedCount} indexed)",
+                            text = "Model on device: ${FormatUtils.formatBytes(smartSearchUiState.diskUsageBytes)} · ${smartSearchUiState.vectorIndexedCount} AI vectors (${smartSearchUiState.indexedCount} items)",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.success,
                         )
@@ -1622,7 +1624,7 @@ fun SettingsScreen(
                     }
                     is SmartSearchModelState.NotDownloaded -> {
                         Text(
-                            text = "Downloads once (~65 MB). Never sends photos to any AI API.",
+                            text = "Downloads once (~65 MB). Never sends media to any AI API.",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.muted,
                         )
@@ -1642,6 +1644,57 @@ fun SettingsScreen(
                     )
                 }
 
+                HorizontalDivider(color = c.border)
+
+                // Local Search Index Storage Size & Configurable Cap
+                val maxIdxBytes = maxSearchIndexSizeMb.toLong() * 1024L * 1024L
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Search Index Storage", style = MaterialTheme.typography.bodyMedium, color = c.ink, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (maxIdxBytes > 0L) {
+                                "${FormatUtils.formatBytes(smartSearchUiState.indexSizeBytes)} / ${FormatUtils.formatBytes(maxIdxBytes)}"
+                            } else {
+                                "${FormatUtils.formatBytes(smartSearchUiState.indexSizeBytes)} · Unlimited"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.ink,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (maxIdxBytes > 0L) {
+                        val frac = (smartSearchUiState.indexSizeBytes.toFloat() / maxIdxBytes.toFloat()).coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { if (smartSearchUiState.indexSizeBytes > 0L) maxOf(0.02f, frac) else 0f },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = if (frac > 0.9f) c.warning else c.accent,
+                            trackColor = c.surfaceSubtle,
+                        )
+                    }
+                    Text(
+                        text = "Stored in local SQLite (~1 KB per photo or video) and synced encrypted to your server.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                    PiksSegmentedBar(
+                        options = listOf(
+                            10 to "10 MB",
+                            25 to "25 MB",
+                            50 to "50 MB",
+                            100 to "100 MB",
+                            0 to "Max",
+                        ),
+                        selected = maxSearchIndexSizeMb,
+                        onSelect = onSetMaxSearchIndexSizeMb,
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
                 if (smartSearchUiState.indexingActive) {
                     val total = smartSearchUiState.indexingTotal.coerceAtLeast(1)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1652,7 +1705,7 @@ fun SettingsScreen(
                             trackColor = c.surfaceSubtle,
                         )
                         Text(
-                            text = "Indexing privately on device: ${smartSearchUiState.indexingCompleted} / ${smartSearchUiState.indexingTotal} photos",
+                            text = "Indexing privately on device: ${smartSearchUiState.indexingCompleted} / ${smartSearchUiState.indexingTotal} items",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.muted,
                         )

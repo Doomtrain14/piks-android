@@ -343,6 +343,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     val smartSearchWifiOnly = container.settingsStore.smartSearchWifiOnlyFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
+    val maxSearchIndexSizeMb = container.settingsStore.maxSearchIndexSizeMbFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsStore.DEFAULT_MAX_SEARCH_INDEX_MB)
+
     val smartSearchUiState = container.smartSearch.uiState
 
     private val smartSearchItemCache = LinkedHashMap<String, MediaItem>()
@@ -1964,8 +1967,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 return@launch
             }
             if (showToastMessage) showToast("Scanning full library for indexing…")
-            // Paginate the ENTIRE library (not just page 1) so older photos are all indexed!
-            val allPhotos = ArrayList<MediaItem>()
+            // Paginate the ENTIRE library (photos AND videos via poster thumbnails) so older items are all indexed!
+            val allItems = ArrayList<MediaItem>()
             val seen = HashSet<String>()
             var cursor: String? = null
             var pages = 0
@@ -1974,18 +1977,25 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 val res = runCatching { container.api.listMedia(cursor = cursor, limit = 250) }.getOrNull() ?: break
                 for (it in res.items) {
                     smartSearchItemCache[it.id] = it
-                    if (!it.isVideo && seen.add(it.id)) {
-                        allPhotos.add(it)
+                    if ((!it.isVideo || it.hasThumb) && seen.add(it.id)) {
+                        allItems.add(it)
                     }
                 }
                 val next = res.nextCursor
                 if (next.isNullOrBlank() || res.items.isEmpty()) break
                 cursor = next
             }
-            if (allPhotos.isEmpty()) {
-                allPhotos.addAll(smartSearchItemCache.values.filter { !it.isVideo })
+            if (allItems.isEmpty()) {
+                allItems.addAll(smartSearchItemCache.values.filter { !it.isVideo || it.hasThumb })
             }
-            container.smartSearch.indexLibrary(allPhotos)
+            container.smartSearch.indexLibrary(allItems)
+        }
+    }
+
+    fun setMaxSearchIndexSizeMb(mb: Int) {
+        viewModelScope.launch {
+            container.settingsStore.setMaxSearchIndexSizeMb(mb)
+            container.smartSearch.enforceIndexStorageLimit()
         }
     }
 
