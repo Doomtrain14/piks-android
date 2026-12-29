@@ -12,12 +12,30 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.WorkspacePremium
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import com.piks.android.ui.components.PiksLogo
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -1338,14 +1356,16 @@ fun SettingsScreen(
             val tagline: String,
             val monthly: String,
             val yearly: String,
+            val icon: ImageVector,
+            val accentColor: Color,
             val recommended: Boolean = false,
         )
         val paidTiers = listOf(
-            PaidTierRow("starter", "Starter · 50 GB", "Everyday backup for your favorite moments", "$1.99 / mo", "$19.90 / yr"),
-            PaidTierRow("plus", "Plus · 100 GB", "For growing personal photo libraries", "$2.99 / mo", "$29.90 / yr"),
-            PaidTierRow("pro", "Pro · 250 GB", "Best value for photos & videos", "$5.49 / mo", "$54.90 / yr", recommended = true),
-            PaidTierRow("proplus", "Pro+ · 500 GB", "For heavy photo & 4K video libraries", "$7.99 / mo", "$79.90 / yr"),
-            PaidTierRow("max", "Max · 1 TB", "Massive encrypted archive for everything", "$10.99 / mo", "$109.90 / yr"),
+            PaidTierRow("starter", "Starter · 50 GB", "Everyday backup for your favorite moments", "$1.99 / mo", "$19.90 / yr", Icons.Outlined.Cloud, Color(0xFF0E7490)),
+            PaidTierRow("plus", "Plus · 100 GB", "For growing personal photo libraries", "$2.99 / mo", "$29.90 / yr", Icons.Outlined.CloudUpload, Color(0xFF2979FF)),
+            PaidTierRow("pro", "Pro · 250 GB", "Best value for photos & videos", "$5.49 / mo", "$54.90 / yr", Icons.Outlined.AutoAwesome, Color(0xFF6366F1), recommended = true),
+            PaidTierRow("proplus", "Pro+ · 500 GB", "For heavy photo & 4K video libraries", "$7.99 / mo", "$79.90 / yr", Icons.Outlined.Bolt, Color(0xFF059669)),
+            PaidTierRow("max", "Max · 1 TB", "Massive encrypted archive for everything", "$10.99 / mo", "$109.90 / yr", Icons.Outlined.WorkspacePremium, Color(0xFFF59E0B)),
         )
         ModalBottomSheet(
             onDismissRequest = { showCloudPlansSheet = false },
@@ -1361,6 +1381,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Piks Cloud Storage Plans", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                PiksCloudPlansHeroGraphic()
                 Text(
                     text = "All plans include end-to-end zero-knowledge encryption, shared albums, and access on iOS, Android & Web.",
                     style = MaterialTheme.typography.bodySmall,
@@ -1475,20 +1496,36 @@ fun SettingsScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(if (isCurrent) c.accentSoft else c.surfaceSubtle)
                             .border(
-                                width = if (isCurrent) 1.5.dp else 1.dp,
-                                color = if (isCurrent || tier.recommended) c.accent else c.border,
-                                shape = RoundedCornerShape(10.dp),
+                                width = if (isCurrent || tier.recommended) 1.5.dp else 1.dp,
+                                color = if (isCurrent) c.accent else if (tier.recommended) tier.accentColor.copy(alpha = 0.75f) else c.border,
+                                shape = RoundedCornerShape(14.dp),
                             )
-                            .padding(12.dp),
+                            .padding(14.dp),
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            colors = listOf(tier.accentColor, tier.accentColor.copy(alpha = 0.68f)),
+                                        ),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(tier.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1496,21 +1533,34 @@ fun SettingsScreen(
                                 ) {
                                     Text(tier.title, style = MaterialTheme.typography.titleSmall, color = c.ink)
                                     if (tier.recommended && !isCurrent) {
-                                        Text(
-                                            "BEST VALUE",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = c.accentInk,
-                                            fontWeight = FontWeight.Bold,
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(tier.accentColor)
+                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                "BEST VALUE",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
                                     }
                                 }
-                                if (isCurrent) {
-                                    Text("CURRENT", style = MaterialTheme.typography.labelSmall, color = c.accent, fontWeight = FontWeight.Bold)
-                                } else {
-                                    Text(priceText, style = MaterialTheme.typography.labelLarge, color = c.ink, fontWeight = FontWeight.Bold)
+                                Text(tier.tagline, style = MaterialTheme.typography.bodySmall, color = c.muted)
+                            }
+                            if (isCurrent) {
+                                SettingsStatusBadge("CURRENT", c.accentInk, c.accentSoft)
+                            } else {
+                                AnimatedContent(
+                                    targetState = priceText,
+                                    transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+                                    label = "tier_price",
+                                ) { shown ->
+                                    Text(shown, style = MaterialTheme.typography.labelLarge, color = c.ink, fontWeight = FontWeight.Bold)
                                 }
                             }
-                            Text(tier.tagline, style = MaterialTheme.typography.bodySmall, color = c.muted)
                         }
                     }
                 }
@@ -2697,4 +2747,214 @@ private fun PhotoGridPreview(
             row += 1
         }
     }
+}
+
+/** Animated editorial hero illustration for the Piks Cloud Plans modal (matches iOS 1:1). */
+@Composable
+private fun PiksCloudPlansHeroGraphic() {
+    val c = PiksThemeColors.current
+    val transition = rememberInfiniteTransition(label = "cloud_hero")
+    val floatOffset by transition.animateFloat(
+        initialValue = -4f,
+        targetValue = 4f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "float",
+    )
+    val pulseScale by transition.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulse",
+    )
+    val sparkleAlpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "sparkle",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(140.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF2979FF).copy(alpha = if (c.isDark) 0.34f else 0.18f),
+                        Color(0xFF6366F1).copy(alpha = if (c.isDark) 0.28f else 0.14f),
+                        c.surfaceRaised,
+                    ),
+                ),
+            )
+            .border(1.dp, c.accent.copy(alpha = 0.28f), RoundedCornerShape(18.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(152.dp)
+                .scale(pulseScale)
+                .clip(CircleShape)
+                .border(1.2.dp, c.accent.copy(alpha = 0.22f), CircleShape),
+        )
+        Box(
+            modifier = Modifier
+                .size(112.dp)
+                .scale(pulseScale)
+                .clip(CircleShape)
+                .border(1.dp, Color(0xFF6366F1).copy(alpha = 0.18f), CircleShape),
+        )
+        Icon(
+            Icons.Outlined.AutoAwesome,
+            contentDescription = null,
+            tint = Color(0xFF60A5FA),
+            modifier = Modifier
+                .offset(x = (-78).dp, y = (-26 + floatOffset).dp)
+                .size(16.dp)
+                .alpha(sparkleAlpha),
+        )
+        Icon(
+            Icons.Outlined.AutoAwesome,
+            contentDescription = null,
+            tint = Color(0xFFA78BFA),
+            modifier = Modifier
+                .offset(x = 80.dp, y = (-30 - floatOffset).dp)
+                .size(18.dp)
+                .alpha(1.45f - sparkleAlpha),
+        )
+        Icon(
+            Icons.Outlined.Shield,
+            contentDescription = null,
+            tint = Color(0xFF10B981),
+            modifier = Modifier
+                .offset(x = 74.dp, y = (24 + floatOffset * 0.6f).dp)
+                .size(16.dp),
+        )
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier.offset(y = floatOffset.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Outlined.Cloud,
+                    contentDescription = null,
+                    tint = if (c.isDark) Color.White.copy(alpha = 0.16f) else c.accent.copy(alpha = 0.20f),
+                    modifier = Modifier.size(78.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(Color.White)
+                        .border(1.dp, c.border, RoundedCornerShape(13.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PiksLogo(modifier = Modifier.size(30.dp))
+                }
+            }
+            Text(
+                text = "Private Zero-Knowledge Cloud",
+                style = MaterialTheme.typography.titleSmall,
+                color = c.ink,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+}
+
+/** Celebration Thank You dialog shown after activating a Piks Cloud subscription. */
+@Composable
+fun SubscriptionThankYouDialog(
+    planName: String,
+    storageLabel: String,
+    priceLabel: String,
+    accentColor: Color,
+    onDismiss: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surfaceRaised,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(listOf(accentColor, accentColor.copy(alpha = 0.72f)))),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+                }
+                Text(
+                    "Thank You for Subscribing!",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = c.ink,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Your encrypted cloud storage is active right away.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.surfaceSubtle)
+                        .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Plan", style = MaterialTheme.typography.bodySmall, color = c.muted)
+                        Text(planName, style = MaterialTheme.typography.titleSmall, color = c.ink)
+                    }
+                    HorizontalDivider(color = c.border)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Storage Unlocked", style = MaterialTheme.typography.bodySmall, color = c.muted)
+                        Text("$storageLabel Encrypted", style = MaterialTheme.typography.titleSmall, color = accentColor)
+                    }
+                    if (priceLabel.isNotBlank()) {
+                        HorizontalDivider(color = c.border)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Billing", style = MaterialTheme.typography.bodySmall, color = c.muted)
+                            Text(priceLabel, style = MaterialTheme.typography.bodyMedium, color = c.ink, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            PiksPrimaryButton(
+                text = "Start Using My Storage",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onDismiss,
+            )
+        },
+    )
 }
