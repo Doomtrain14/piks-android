@@ -46,6 +46,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Check
@@ -129,6 +130,8 @@ import com.piks.android.data.upload.ReclaimableLocalItem
 import com.piks.android.data.upload.UploadNotifications
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.piks.android.media.MediaCacheStats
+import com.piks.android.media.SmartSearchModelState
+import com.piks.android.media.SmartSearchUiState
 import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksIconDriveStorage
@@ -215,6 +218,14 @@ fun SettingsScreen(
     onToggleBgKeyPersistence: (Boolean) -> Unit,
     onOpenBackupSettings: () -> Unit,
     onRunSetupWizardAgain: () -> Unit = {},
+    smartSearchEnabled: Boolean = false,
+    smartSearchWifiOnly: Boolean = true,
+    smartSearchUiState: SmartSearchUiState = SmartSearchUiState(),
+    onSetSmartSearchEnabled: (Boolean) -> Unit = {},
+    onSetSmartSearchWifiOnly: (Boolean) -> Unit = {},
+    onDownloadSmartSearchModel: (forceOnCellular: Boolean) -> Unit = {},
+    onIndexSmartSearchNow: () -> Unit = {},
+    onDeleteSmartSearchModelAndIndex: () -> Unit = {},
     instantMessagesEnabled: Boolean = true,
     realtimeConnected: Boolean = false,
     onSetInstantMessages: (Boolean) -> Unit = {},
@@ -246,6 +257,7 @@ fun SettingsScreen(
     var showCloudPlansSheet by remember { mutableStateOf(false) }
     var showVaultSheet by remember { mutableStateOf(false) }
     var showAppLockSheet by remember { mutableStateOf(false) }
+    var showSmartSearchSheet by remember { mutableStateOf(false) }
     var showFreeUpSpaceSheet by remember { mutableStateOf(false) }
     var showDiagnosticsSheet by remember { mutableStateOf(false) }
     var showGridSheet by remember { mutableStateOf(false) }
@@ -741,6 +753,46 @@ fun SettingsScreen(
                         showAppLockSheet = true
                     }
                 },
+            )
+
+            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+            val ssSubtitle = if (!smartSearchEnabled) {
+                "Opt-in on-device AI & text search (uncensored)"
+            } else {
+                when (val ms = smartSearchUiState.modelState) {
+                    is SmartSearchModelState.Downloading -> "Downloading model · ${(ms.progress * 100f).toInt()}%"
+                    is SmartSearchModelState.Ready -> if (smartSearchUiState.indexingActive) {
+                        "Indexing photos (${smartSearchUiState.indexingCompleted}/${smartSearchUiState.indexingTotal})…"
+                    } else {
+                        "Ready · ${smartSearchUiState.indexedCount} photos indexed privately"
+                    }
+                    is SmartSearchModelState.Failed -> ms.message
+                    is SmartSearchModelState.NotDownloaded -> "Model not downloaded yet (~57 MB)"
+                }
+            }
+            val ssBadge = if (!smartSearchEnabled) {
+                Triple("OFF", c.subtle, c.surfaceSubtle)
+            } else {
+                when (val ms = smartSearchUiState.modelState) {
+                    is SmartSearchModelState.Ready -> Triple("ON", c.success, c.successSoft)
+                    is SmartSearchModelState.Downloading -> Triple("${(ms.progress * 100f).toInt()}%", c.accentInk, c.accentSoft)
+                    is SmartSearchModelState.Failed -> Triple("WAIT", c.warning, c.warningSoft)
+                    is SmartSearchModelState.NotDownloaded -> Triple("GET", c.accentInk, c.accentSoft)
+                }
+            }
+            SettingsNavRow(
+                title = "Smart Private Search",
+                subtitle = ssSubtitle,
+                badge = ssBadge,
+                leading = {
+                    SettingsIconBadge(
+                        icon = Icons.Outlined.AutoAwesome,
+                        tint = c.accent,
+                        containerColor = c.accentSoft,
+                    )
+                },
+                onClick = { showSmartSearchSheet = true },
             )
 
             HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
@@ -1483,6 +1535,136 @@ fun SettingsScreen(
                         pinDialogMode = PinDialogMode.DISABLE_VERIFY
                     },
                 )
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+    }
+
+    if (showSmartSearchSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSmartSearchSheet = false },
+            containerColor = c.surface,
+            contentColor = c.ink,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("Smart Private Search", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                Text(
+                    text = "Search your photos by objects, scenes, or words inside screenshots & documents. Powered by MobileCLIP-S0 INT8 + offline ML Kit OCR running 100% locally with zero cloud AI and zero censorship. Embeddings are end-to-end encrypted with your Vault key before syncing across your devices.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Enable Smart Private Search", style = MaterialTheme.typography.bodyMedium, color = c.ink, fontWeight = FontWeight.SemiBold)
+                        Text("Opt-in local semantic & OCR search", style = MaterialTheme.typography.bodySmall, color = c.subtle)
+                    }
+                    Switch(
+                        checked = smartSearchEnabled,
+                        onCheckedChange = onSetSmartSearchEnabled,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Download model on Wi-Fi only", style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                        Text("Avoids mobile data for the one-time ~57 MB download", style = MaterialTheme.typography.bodySmall, color = c.subtle)
+                    }
+                    Switch(
+                        checked = smartSearchWifiOnly,
+                        onCheckedChange = onSetSmartSearchWifiOnly,
+                    )
+                }
+
+                HorizontalDivider(color = c.border)
+
+                when (val ms = smartSearchUiState.modelState) {
+                    is SmartSearchModelState.Downloading -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(ms.stage, style = MaterialTheme.typography.bodySmall, color = c.muted)
+                            LinearProgressIndicator(
+                                progress = { ms.progress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = c.accent,
+                                trackColor = c.surfaceSubtle,
+                            )
+                        }
+                    }
+                    is SmartSearchModelState.Ready -> {
+                        Text(
+                            text = "MobileCLIP-S0 ready · ${FormatUtils.formatBytes(smartSearchUiState.diskUsageBytes)} on device · ${smartSearchUiState.indexedCount} photos indexed",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.success,
+                        )
+                    }
+                    is SmartSearchModelState.Failed -> {
+                        Text(ms.message, style = MaterialTheme.typography.bodySmall, color = c.warning)
+                        PiksSecondaryButton(
+                            text = "Download Now",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onDownloadSmartSearchModel(true) },
+                        )
+                    }
+                    is SmartSearchModelState.NotDownloaded -> {
+                        Text(
+                            text = "Downloads once (~57 MB). Never sends photos to any AI API.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.muted,
+                        )
+                        PiksPrimaryButton(
+                            text = "Download Model (~57 MB)",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onDownloadSmartSearchModel(!smartSearchWifiOnly) },
+                        )
+                    }
+                }
+
+                if (smartSearchUiState.indexingActive) {
+                    val total = smartSearchUiState.indexingTotal.coerceAtLeast(1)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(
+                            progress = { (smartSearchUiState.indexingCompleted.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = c.accent,
+                            trackColor = c.surfaceSubtle,
+                        )
+                        Text(
+                            text = "Indexing privately on device: ${smartSearchUiState.indexingCompleted} / ${smartSearchUiState.indexingTotal} photos",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.muted,
+                        )
+                    }
+                } else if (smartSearchEnabled) {
+                    PiksSecondaryButton(
+                        text = "Index Library Now",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onIndexSmartSearchNow,
+                    )
+                }
+
+                if (smartSearchUiState.indexedCount > 0 || smartSearchUiState.diskUsageBytes > 0L) {
+                    PiksPrimaryButton(
+                        text = "Delete Model & Search Index",
+                        danger = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onDeleteSmartSearchModelAndIndex,
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
             }
         }

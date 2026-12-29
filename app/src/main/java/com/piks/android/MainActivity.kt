@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AlbumSummary
+import com.piks.android.data.api.MediaItem
 import com.piks.android.data.db.UploadOrigin
 import com.piks.android.data.db.UploadTaskStatus
 import com.piks.android.data.prefs.StorageSaverTarget
@@ -233,6 +234,9 @@ private fun PiksRootApp(
     val maxThumbCacheSizeMb by viewModel.maxThumbCacheSizeMb.collectAsState()
     val cacheStats by viewModel.cacheStats.collectAsState()
     val appLockSettings by viewModel.appLockSettings.collectAsState()
+    val smartSearchEnabled by viewModel.smartSearchEnabled.collectAsState()
+    val smartSearchWifiOnly by viewModel.smartSearchWifiOnly.collectAsState()
+    val smartSearchUiState by viewModel.smartSearchUiState.collectAsState()
     val isAppLocked by viewModel.isAppLocked.collectAsState()
     val vaultStatus by viewModel.vaultStatus.collectAsState()
     val vaultAutoLockDeadlineMs by viewModel.vaultAutoLockDeadlineMs.collectAsState()
@@ -462,18 +466,34 @@ private fun PiksRootApp(
         }
     }
 
-    // Apply client-side search filtering for encrypted items (albums, place names, filenames, EXIF, tags)
-    val visibleItems = remember(state.items, state.searchQuery, vaultStatus, metaVersion, placeNameVersion, albumMap) {
+    // Apply client-side search filtering for encrypted items and merge on-device Smart Search hits
+    val visibleItems = remember(
+        state.items,
+        state.searchQuery,
+        state.smartSearchHits,
+        state.smartSearchExtraItems,
+        state.typeFilter,
+        state.encFilter,
+        state.section,
+        state.selectedAlbumId,
+        state.activeSmartAlbum,
+        vaultStatus,
+        metaVersion,
+        placeNameVersion,
+        albumMap,
+    ) {
         val q = state.searchQuery.trim().lowercase()
         if (q.isEmpty()) {
             state.items
         } else {
             val resolver = viewModel.container.placeNameResolver
-            state.items.filter { item ->
-                if (!item.isEncrypted) {
+            val hitIds = state.smartSearchHits.map { it.mediaId }.toHashSet()
+            val standardMatches = state.items.filter { item ->
+                if (item.id in hitIds) {
+                    true
+                } else if (!item.isEncrypted) {
                     true
                 } else {
-                    // Match album name/description first (works even before metadata decrypts)
                     val albumMatch = item.albumIds.orEmpty().any { id ->
                         val alb = albumMap[id]
                         alb != null && (alb.name.lowercase().contains(q) || alb.description.lowercase().contains(q))
@@ -499,6 +519,38 @@ private fun PiksRootApp(
                         }
                     }
                 }
+            }
+            if (state.smartSearchHits.isEmpty()) {
+                standardMatches
+            } else {
+                val itemsById = state.items.associateBy { it.id }
+                val merged = ArrayList<MediaItem>(standardMatches.size + state.smartSearchHits.size)
+                val seen = HashSet<String>()
+                fun matchesActiveFilters(item: MediaItem): Boolean {
+                    if (state.typeFilter == "photo" && item.isVideo) return false
+                    if (state.typeFilter == "video" && !item.isVideo) return false
+                    if (state.encFilter == "true" && !item.isEncrypted) return false
+                    if (state.encFilter == "false" && item.isEncrypted) return false
+                    if (state.section == NavSection.FAVORITES ||
+                        (state.section == NavSection.ALBUMS && state.activeSmartAlbum == SmartAlbumKind.FAVORITES)
+                    ) {
+                        if (!item.isFavorite) return false
+                    }
+                    if (state.section == NavSection.ALBUMS && state.activeSmartAlbum == null && state.selectedAlbumId != null) {
+                        if (item.albumIds?.contains(state.selectedAlbumId) != true) return false
+                    }
+                    return true
+                }
+                for (hit in state.smartSearchHits) {
+                    val found = itemsById[hit.mediaId] ?: state.smartSearchExtraItems[hit.mediaId] ?: continue
+                    if (matchesActiveFilters(found) && seen.add(found.id)) {
+                        merged.add(found)
+                    }
+                }
+                for (item in standardMatches) {
+                    if (seen.add(item.id)) merged.add(item)
+                }
+                merged
             }
         }
     }
@@ -547,6 +599,8 @@ private fun PiksRootApp(
                 loadingFolders = state.loadingFolders,
                 initialMaxCacheSizeMb = maxCacheSizeMb,
                 initialMaxThumbCacheSizeMb = maxThumbCacheSizeMb,
+                initialSmartSearchEnabled = smartSearchEnabled,
+                initialSmartSearchWifiOnly = smartSearchWifiOnly,
                 onLoadDeviceFolders = viewModel::loadDeviceFolders,
                 onOpenVaultSetup = viewModel::openVaultSetup,
                 onOpenVaultUnlock = viewModel::openVaultUnlock,
@@ -755,6 +809,7 @@ private fun PiksRootApp(
                             deletingIds = state.deletingIds,
                             memories = state.memories,
                             matchingAlbums = matchingAlbums,
+                            smartSearchHitCount = if (state.searchQuery.isNotBlank()) state.smartSearchHits.size else 0,
                             imageLoader = viewModel.container.imageLoader,
                             avatarUrlFor = { userId, updatedAt ->
                                 if (state.serverUrl.isNotBlank()) {
@@ -988,6 +1043,14 @@ private fun PiksRootApp(
                             onToggleBgKeyPersistence = viewModel::setBackgroundKeyPersistence,
                             onOpenBackupSettings = { viewModel.navigate(NavSection.BACKUP) },
                             onRunSetupWizardAgain = viewModel::reopenSetupWizard,
+                            smartSearchEnabled = smartSearchEnabled,
+                            smartSearchWifiOnly = smartSearchWifiOnly,
+                            smartSearchUiState = smartSearchUiState,
+                            onSetSmartSearchEnabled = viewModel::setSmartSearchEnabled,
+                            onSetSmartSearchWifiOnly = viewModel::setSmartSearchWifiOnly,
+                            onDownloadSmartSearchModel = viewModel::downloadSmartSearchModel,
+                            onIndexSmartSearchNow = viewModel::indexSmartSearchNow,
+                            onDeleteSmartSearchModelAndIndex = viewModel::deleteSmartSearchModelAndIndex,
                             instantMessagesEnabled = instantMessagesEnabled,
                             realtimeConnected = state.sseConnected,
                             onSetInstantMessages = viewModel::setInstantMessagesEnabled,

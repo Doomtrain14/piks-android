@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.AddToPhotos
 import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
@@ -240,6 +241,7 @@ fun GalleryScreen(
     deletingIds: Set<String> = emptySet(),
     memories: List<MemoryYearGroup> = emptyList(),
     matchingAlbums: List<AlbumSummary> = emptyList(),
+    smartSearchHitCount: Int = 0,
     imageLoader: ImageLoader,
     avatarUrlFor: (userId: String, avatarUpdatedAt: String?) -> String? = { _, _ -> null },
     onBackFromAlbum: () -> Unit,
@@ -1179,6 +1181,29 @@ fun GalleryScreen(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = c.subtle,
                                 )
+                                if (smartSearchHitCount > 0) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(c.successSoft)
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = c.success,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                        Text(
+                                            text = "Smart · $smartSearchHitCount",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.success,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
                                 if (activeFilterCount > 0) {
                                     Text(
                                         text = "Reset",

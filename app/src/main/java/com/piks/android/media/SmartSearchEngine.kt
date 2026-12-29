@@ -1,0 +1,643 @@
+package com.piks.android.media
+
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.piks.android.crypto.PiksCryptoEngine
+import com.piks.android.crypto.VaultManager
+import com.piks.android.data.api.DecryptedSearchPayload
+import com.piks.android.data.api.EncryptedSearchIndexEntry
+import com.piks.android.data.api.MediaItem
+import com.piks.android.data.api.PiksApiClient
+import com.piks.android.data.db.LocalSearchIndexEntity
+import com.piks.android.data.db.PiksDatabase
+import com.piks.android.data.prefs.SettingsStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.FloatBuffer
+import java.nio.LongBuffer
+import java.time.Instant
+import kotlin.coroutines.resume
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+sealed class SmartSearchModelState {
+    data object NotDownloaded : SmartSearchModelState()
+    data class Downloading(val progress: Float, val stage: String) : SmartSearchModelState()
+    data object Ready : SmartSearchModelState()
+    data class Failed(val message: String) : SmartSearchModelState()
+}
+
+data class SmartSearchHit(
+    val mediaId: String,
+    val score: Float,
+    val matchedOcr: Boolean,
+)
+
+data class SmartSearchUiState(
+    val modelState: SmartSearchModelState = SmartSearchModelState.NotDownloaded,
+    val indexedCount: Int = 0,
+    val indexingActive: Boolean = false,
+    val indexingCompleted: Int = 0,
+    val indexingTotal: Int = 0,
+    val diskUsageBytes: Long = 0L,
+)
+
+/**
+ * On-device uncensored Smart Search engine powered by MobileCLIP-S0 INT8 ONNX Runtime
+ * + offline ML Kit Text Recognition OCR + zero-knowledge AES-256-GCM cross-device encrypted
+ * embedding sync (`SearchKey = HKDF(MK, "piks-search-index-v1")`).
+ */
+class SmartSearchEngine(
+    private val context: Context,
+    private val okHttpClient: OkHttpClient,
+    private val api: PiksApiClient,
+    private val vaultManager: VaultManager,
+    private val mediaCache: PiksMediaCache,
+    private val db: PiksDatabase,
+    private val settings: SettingsStore,
+    private val scope: CoroutineScope,
+) {
+    private val modelDir = File(context.filesDir, "smart_search/mobileclip-s0")
+    private val visionFile = File(modelDir, "vision_model_int8.onnx")
+    private val textFile = File(modelDir, "text_model_int8.onnx")
+    private val tokenizerFile = File(modelDir, "tokenizer.json")
+
+    private val _uiState = MutableStateFlow(SmartSearchUiState())
+    val uiState: StateFlow<SmartSearchUiState> = _uiState.asStateFlow()
+
+    @Volatile private var ortEnv: OrtEnvironment? = null
+    @Volatile private var visionSession: OrtSession? = null
+    @Volatile private var textSession: OrtSession? = null
+    @Volatile private var tokenizer: ClipBpeTokenizer? = null
+    @Volatile private var cachedEntries: List<LocalSearchIndexEntity>? = null
+
+    private val lock = Any()
+    private var downloadJob: Job? = null
+    private var indexingJob: Job? = null
+
+    private val textRecognizer by lazy {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            val count = runCatching { db.searchIndexDao().count() }.getOrDefault(0)
+            val ready = areModelsPresent()
+            _uiState.value = _uiState.value.copy(
+                modelState = if (ready) SmartSearchModelState.Ready else SmartSearchModelState.NotDownloaded,
+                indexedCount = count,
+                diskUsageBytes = computeDiskUsageBytes(),
+            )
+        }
+    }
+
+    fun areModelsPresent(): Boolean =
+        visionFile.exists() && visionFile.length() > 1_000_000L &&
+            textFile.exists() && textFile.length() > 1_000_000L &&
+            tokenizerFile.exists() && tokenizerFile.length() > 100_000L
+
+    fun computeDiskUsageBytes(): Long {
+        if (!modelDir.exists()) return 0L
+        return modelDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    fun startModelDownloadIfNeeded(forceOnCellular: Boolean = false) {
+        if (areModelsPresent()) {
+            _uiState.value = _uiState.value.copy(
+                modelState = SmartSearchModelState.Ready,
+                diskUsageBytes = computeDiskUsageBytes(),
+            )
+            return
+        }
+        synchronized(lock) {
+            if (downloadJob?.isActive == true) return
+            downloadJob = scope.launch(Dispatchers.IO) {
+                downloadModelsInternal(forceOnCellular)
+            }
+        }
+    }
+
+    private suspend fun downloadModelsInternal(forceOnCellular: Boolean) {
+        val wifiOnly = settings.getSmartSearchWifiOnly()
+        if (wifiOnly && !forceOnCellular && !isOnWifi()) {
+            _uiState.value = _uiState.value.copy(
+                modelState = SmartSearchModelState.Failed("Waiting for Wi-Fi (or disable Wi-Fi only)"),
+            )
+            return
+        }
+
+        val specs = listOf(
+            Triple(VISION_URL, visionFile, 12_420_000L),
+            Triple(TEXT_URL, textFile, 44_880_000L),
+            Triple(TOKENIZER_URL, tokenizerFile, 2_330_000L),
+        )
+        val totalApprox = specs.sumOf { it.third }
+        var completedBytes = 0L
+
+        try {
+            modelDir.mkdirs()
+            for ((idx, spec) in specs.withIndex()) {
+                val (url, target, approxSize) = spec
+                if (target.exists() && target.length() > 100_000L) {
+                    completedBytes += approxSize
+                    val p = (completedBytes.toFloat() / totalApprox.toFloat()).coerceIn(0f, 0.98f)
+                    _uiState.value = _uiState.value.copy(
+                        modelState = SmartSearchModelState.Downloading(p, "Downloading model (${idx + 1}/${specs.size})…"),
+                    )
+                    continue
+                }
+
+                val tmp = File(modelDir, "${target.name}.part")
+                val req = Request.Builder().url(url).get().build()
+                okHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("Download failed (HTTP ${resp.code})")
+                    }
+                    val body = resp.body ?: throw IllegalStateException("Empty download response")
+                    val contentLen = body.contentLength().takeIf { it > 0L } ?: approxSize
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmp).use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            var fileRead = 0L
+                            var lastEmit = 0L
+                            while (true) {
+                                val r = input.read(buf)
+                                if (r < 0) break
+                                output.write(buf, 0, r)
+                                fileRead += r
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmit > 160L) {
+                                    lastEmit = now
+                                    val p = ((completedBytes + min(fileRead, contentLen)).toFloat() / totalApprox.toFloat())
+                                        .coerceIn(0f, 0.99f)
+                                    _uiState.value = _uiState.value.copy(
+                                        modelState = SmartSearchModelState.Downloading(
+                                            p,
+                                            "Downloading model (${idx + 1}/${specs.size})…",
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+                completedBytes += approxSize
+            }
+
+            _uiState.value = _uiState.value.copy(
+                modelState = SmartSearchModelState.Ready,
+                diskUsageBytes = computeDiskUsageBytes(),
+            )
+        } catch (t: Throwable) {
+            _uiState.value = _uiState.value.copy(
+                modelState = SmartSearchModelState.Failed(t.message ?: "Model download failed"),
+                diskUsageBytes = computeDiskUsageBytes(),
+            )
+        }
+    }
+
+    private fun ensureSessionsLoaded(): Triple<OrtEnvironment, OrtSession, OrtSession> {
+        val env = ortEnv ?: OrtEnvironment.getEnvironment().also { ortEnv = it }
+        val vs = visionSession
+        val ts = textSession
+        if (vs != null && ts != null && tokenizer != null) {
+            return Triple(env, vs, ts)
+        }
+        synchronized(lock) {
+            val existingVs = visionSession
+            val existingTs = textSession
+            if (existingVs != null && existingTs != null && tokenizer != null) {
+                return Triple(env, existingVs, existingTs)
+            }
+            if (!areModelsPresent()) {
+                throw IllegalStateException("Smart Search model is not downloaded")
+            }
+            val opts = OrtSession.SessionOptions().apply {
+                setIntraOpNumThreads(max(1, min(4, Runtime.getRuntime().availableProcessors() / 2)))
+                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            }
+            val newVs = env.createSession(visionFile.absolutePath, opts)
+            val newTs = env.createSession(textFile.absolutePath, opts)
+            val newTok = ClipBpeTokenizer(tokenizerFile)
+            visionSession = newVs
+            textSession = newTs
+            tokenizer = newTok
+            return Triple(env, newVs, newTs)
+        }
+    }
+
+    fun indexLibrary(items: List<MediaItem>) {
+        if (items.isEmpty()) return
+        synchronized(lock) {
+            if (indexingJob?.isActive == true) return
+            indexingJob = scope.launch(Dispatchers.IO) {
+                try {
+                    if (!settings.getSmartSearchEnabled()) return@launch
+                    syncEncryptedIndexFromServer()
+
+                    val useClip = areModelsPresent()
+                    val alreadyIndexed = db.searchIndexDao().getIndexedMediaIdsForModel(MODEL_ID).toHashSet()
+                    val pending = items.filter { !it.isVideo && it.id !in alreadyIndexed }
+                    if (pending.isEmpty()) {
+                        pushUnsyncedEntriesToServer()
+                        return@launch
+                    }
+
+                    _uiState.value = _uiState.value.copy(
+                        indexingActive = true,
+                        indexingTotal = pending.size,
+                        indexingCompleted = 0,
+                    )
+
+                    val sessions = if (useClip) runCatching { ensureSessionsLoaded() }.getOrNull() else null
+                    var done = 0
+                    for (item in pending) {
+                        if (!isActive || !settings.getSmartSearchEnabled()) break
+                        if (item.isEncrypted && !vaultManager.isUnlocked()) break
+
+                        val bmp = loadThumbnailBitmap(item)
+                        if (bmp != null) {
+                            try {
+                                val vec = sessions?.let { (env, vs, _) ->
+                                    runCatching { encodeImage(bmp, env, vs) }.getOrNull()
+                                }
+                                val ocr = runCatching { extractOcrText(bmp) }.getOrDefault("")
+                                val entry = LocalSearchIndexEntity(
+                                    mediaId = item.id,
+                                    modelId = if (vec != null) MODEL_ID else OCR_ONLY_MODEL_ID,
+                                    embeddingInt8 = vec,
+                                    ocrText = ocr,
+                                    updatedAt = Instant.now().toString(),
+                                    syncedToServer = false,
+                                )
+                                db.searchIndexDao().upsert(entry)
+                                cachedEntries = null
+                            } finally {
+                                bmp.recycle()
+                            }
+                        }
+
+                        done++
+                        val totalCount = db.searchIndexDao().count()
+                        _uiState.value = _uiState.value.copy(
+                            indexingCompleted = done,
+                            indexedCount = totalCount,
+                        )
+                        if (done % 25 == 0) {
+                            pushUnsyncedEntriesToServer()
+                        }
+                    }
+                    pushUnsyncedEntriesToServer()
+                } finally {
+                    _uiState.value = _uiState.value.copy(indexingActive = false)
+                }
+            }
+        }
+    }
+
+    fun stopIndexing() {
+        synchronized(lock) {
+            indexingJob?.cancel()
+            indexingJob = null
+        }
+        _uiState.value = _uiState.value.copy(indexingActive = false)
+    }
+
+    suspend fun syncEncryptedIndexFromServer() = withContext(Dispatchers.IO) {
+        if (!settings.getSmartSearchEnabled()) return@withContext
+        val mk = vaultManager.getMasterKeyCopy() ?: return@withContext
+        val searchKey = PiksCryptoEngine.deriveSearchSubkey(mk)
+        mk.fill(0)
+        try {
+            var cursor = settings.getSmartSearchLastSyncIso()
+            var pages = 0
+            while (pages < 10) {
+                pages++
+                val resp = runCatching {
+                    api.getSearchIndex(since = cursor.ifBlank { null }, limit = 500)
+                }.getOrNull() ?: break
+                if (resp.entries.isEmpty()) {
+                    if (resp.serverTime.isNotBlank()) settings.setSmartSearchLastSyncIso(resp.serverTime)
+                    break
+                }
+                for (enc in resp.entries) {
+                    val dec = runCatching {
+                        PiksCryptoEngine.decryptSearchPayload(searchKey, enc.encryptedBlobB64, enc.ivB64)
+                    }.getOrNull() ?: continue
+                    val vec = dec.vecB64?.let { runCatching { PiksCryptoEngine.fromBase64(it) }.getOrNull() }
+                    db.searchIndexDao().upsert(
+                        LocalSearchIndexEntity(
+                            mediaId = enc.mediaId,
+                            modelId = dec.model,
+                            embeddingInt8 = vec,
+                            ocrText = dec.ocr.orEmpty(),
+                            updatedAt = enc.updatedAt,
+                            syncedToServer = true,
+                        ),
+                    )
+                    if (enc.updatedAt.isNotBlank()) cursor = enc.updatedAt
+                }
+                cachedEntries = null
+                _uiState.value = _uiState.value.copy(indexedCount = db.searchIndexDao().count())
+                settings.setSmartSearchLastSyncIso(if (resp.hasMore) cursor else resp.serverTime)
+                if (!resp.hasMore) break
+            }
+        } finally {
+            searchKey.fill(0)
+        }
+    }
+
+    suspend fun pushUnsyncedEntriesToServer() = withContext(Dispatchers.IO) {
+        if (!settings.getSmartSearchEnabled()) return@withContext
+        val mk = vaultManager.getMasterKeyCopy() ?: return@withContext
+        val searchKey = PiksCryptoEngine.deriveSearchSubkey(mk)
+        mk.fill(0)
+        try {
+            while (true) {
+                val batch = db.searchIndexDao().getUnsynced(limit = 50)
+                if (batch.isEmpty()) break
+                val encrypted = ArrayList<EncryptedSearchIndexEntry>(batch.size)
+                for (row in batch) {
+                    val payload = DecryptedSearchPayload(
+                        v = 1,
+                        model = row.modelId,
+                        vecB64 = row.embeddingInt8?.let { PiksCryptoEngine.toBase64(it) },
+                        ocr = row.ocrText.ifBlank { null },
+                    )
+                    val pair = runCatching {
+                        PiksCryptoEngine.encryptSearchPayload(searchKey, payload)
+                    }.getOrNull() ?: continue
+                    encrypted.add(
+                        EncryptedSearchIndexEntry(
+                            mediaId = row.mediaId,
+                            modelId = row.modelId,
+                            encryptedBlobB64 = pair.first,
+                            ivB64 = pair.second,
+                            updatedAt = row.updatedAt,
+                        ),
+                    )
+                }
+                if (encrypted.isEmpty()) break
+                try {
+                    api.putSearchIndexBatch(encrypted)
+                    db.searchIndexDao().markSynced(batch.map { it.mediaId })
+                } catch (_: Throwable) {
+                    break
+                }
+            }
+        } finally {
+            searchKey.fill(0)
+        }
+    }
+
+    suspend fun search(query: String, limit: Int = 80): List<SmartSearchHit> = withContext(Dispatchers.Default) {
+        val trimmed = query.trim()
+        if (!settings.getSmartSearchEnabled() || trimmed.isEmpty()) return@withContext emptyList()
+
+        val entries = cachedEntries ?: withContext(Dispatchers.IO) {
+            db.searchIndexDao().getAll().also { cachedEntries = it }
+        }
+        if (entries.isEmpty()) return@withContext emptyList()
+
+        val queryUnit: FloatArray? = if (areModelsPresent()) {
+            runCatching {
+                val (env, _, ts) = ensureSessionsLoaded()
+                val tok = tokenizer ?: return@runCatching null
+                encodeText(trimmed, env, ts, tok)
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        val lowerQuery = trimmed.lowercase()
+        val queryWords = lowerQuery.split(' ').filter { it.length >= 2 }
+
+        val hits = ArrayList<SmartSearchHit>()
+        for (entry in entries) {
+            var score = 0f
+            var matchedOcr = false
+
+            val emb = entry.embeddingInt8
+            if (queryUnit != null && emb != null && emb.size == 512) {
+                val sim = PiksCryptoEngine.cosineSimilarityInt8(queryUnit, emb)
+                if (sim >= 0.21f) {
+                    score = sim
+                }
+            }
+
+            if (entry.ocrText.isNotBlank()) {
+                val lowerOcr = entry.ocrText.lowercase()
+                if (lowerOcr.contains(lowerQuery)) {
+                    matchedOcr = true
+                    score = max(score, 0.25f) + 0.55f
+                } else if (queryWords.isNotEmpty() && queryWords.all { lowerOcr.contains(it) }) {
+                    matchedOcr = true
+                    score = max(score, 0.22f) + 0.35f
+                }
+            }
+
+            if (score > 0f) {
+                hits.add(SmartSearchHit(entry.mediaId, score, matchedOcr))
+            }
+        }
+        hits.sortByDescending { it.score }
+        hits.take(limit)
+    }
+
+    suspend fun deleteModelAndIndex(alsoClearServer: Boolean = true) = withContext(Dispatchers.IO) {
+        stopIndexing()
+        synchronized(lock) {
+            downloadJob?.cancel()
+            downloadJob = null
+            runCatching { visionSession?.close() }
+            runCatching { textSession?.close() }
+            visionSession = null
+            textSession = null
+            tokenizer = null
+            cachedEntries = null
+        }
+        runCatching { modelDir.deleteRecursively() }
+        db.searchIndexDao().clearAll()
+        settings.setSmartSearchLastSyncIso("")
+        if (alsoClearServer) {
+            runCatching { api.deleteSearchIndex() }
+        }
+        _uiState.value = SmartSearchUiState(
+            modelState = SmartSearchModelState.NotDownloaded,
+            indexedCount = 0,
+            indexingActive = false,
+            indexingCompleted = 0,
+            indexingTotal = 0,
+            diskUsageBytes = 0L,
+        )
+    }
+
+    // --- Inference & Thumbnail Helpers ---
+
+    private suspend fun loadThumbnailBitmap(item: MediaItem): Bitmap? {
+        val useThumb = item.hasThumb || item.isVideo
+        val diskKey = if (useThumb) PiksMediaCache.thumbKey(item.id) else PiksMediaCache.photoKey(item.id)
+        val url = if (useThumb) api.mediaThumbUrl(item.id) else api.mediaBlobUrl(item.id)
+
+        val imageBytes: ByteArray = if (!item.isEncrypted) {
+            mediaCache.get(diskKey, vault = false)
+                ?: runCatching { api.fetchBytes(url) }.getOrNull()?.also {
+                    mediaCache.putAsync(diskKey, it, vault = false)
+                }
+                ?: return null
+        } else {
+            vaultManager.getCachedDecryptedThumb(item.id)
+                ?: mediaCache.get(diskKey, vault = true)
+                ?: run {
+                    val cipher = mediaCache.getThumbCipher(item.id)
+                        ?: runCatching { api.fetchBytes(url) }.getOrNull()
+                        ?: return null
+                    val fk = vaultManager.unwrapItemFileKey(item) ?: return null
+                    try {
+                        PiksCryptoEngine.decryptBufferPiks1(cipher, fk).also {
+                            mediaCache.putAsync(diskKey, it, vault = true)
+                        }
+                    } catch (_: Throwable) {
+                        return null
+                    } finally {
+                        fk.fill(0)
+                    }
+                }
+        }
+
+        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        return BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
+    }
+
+    private fun encodeImage(bitmap: Bitmap, env: OrtEnvironment, session: OrtSession): ByteArray {
+        val side = min(bitmap.width, bitmap.height)
+        val x = (bitmap.width - side) / 2
+        val y = (bitmap.height - side) / 2
+        val cropped = if (bitmap.width == bitmap.height) bitmap else Bitmap.createBitmap(bitmap, x, y, side, side)
+        val scaled = if (cropped.width == 256 && cropped.height == 256) {
+            cropped
+        } else {
+            Bitmap.createScaledBitmap(cropped, 256, 256, true)
+        }
+        val pixels = IntArray(256 * 256)
+        scaled.getPixels(pixels, 0, 256, 0, 0, 256, 256)
+        if (scaled !== cropped) scaled.recycle()
+        if (cropped !== bitmap) cropped.recycle()
+
+        // NCHW float32 [1, 3, 256, 256], RGB in [0.0, 1.0], do_normalize = false per MobileCLIP-S0 config
+        val planeSize = 256 * 256
+        val nchw = FloatArray(3 * planeSize)
+        val inv255 = 1f / 255f
+        for (i in 0 until planeSize) {
+            val px = pixels[i]
+            nchw[i] = ((px shr 16) and 0xFF) * inv255
+            nchw[planeSize + i] = ((px shr 8) and 0xFF) * inv255
+            nchw[2 * planeSize + i] = (px and 0xFF) * inv255
+        }
+
+        val inputName = session.inputNames.firstOrNull { it == "pixel_values" } ?: session.inputNames.first()
+        OnnxTensor.createTensor(env, FloatBuffer.wrap(nchw), longArrayOf(1, 3, 256, 256)).use { tensor ->
+            session.run(mapOf(inputName to tensor)).use { result ->
+                val outVal = (result.get("image_embeds").orElse(null) ?: result[0]).value
+                val floats = flattenEmbedding(outVal)
+                return PiksCryptoEngine.quantizeEmbeddingToInt8(floats)
+            }
+        }
+    }
+
+    private fun encodeText(
+        query: String,
+        env: OrtEnvironment,
+        session: OrtSession,
+        tok: ClipBpeTokenizer,
+    ): FloatArray {
+        val (ids, mask) = tok.tokenize(query)
+        val shape = longArrayOf(1, ClipBpeTokenizer.CONTEXT_LENGTH.toLong())
+        val inputs = HashMap<String, OnnxTensor>(2)
+        val idName = session.inputNames.firstOrNull { it == "input_ids" } ?: session.inputNames.first()
+        val idTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(ids), shape)
+        inputs[idName] = idTensor
+        var maskTensor: OnnxTensor? = null
+        if ("attention_mask" in session.inputNames) {
+            maskTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(mask), shape)
+            inputs["attention_mask"] = maskTensor
+        }
+        try {
+            session.run(inputs).use { result ->
+                val outVal = (result.get("text_embeds").orElse(null) ?: result[0]).value
+                val floats = flattenEmbedding(outVal)
+                var sumSq = 0.0
+                for (v in floats) sumSq += v.toDouble() * v.toDouble()
+                val norm = max(sqrt(sumSq), 1e-8).toFloat()
+                return FloatArray(floats.size) { i -> floats[i] / norm }
+            }
+        } finally {
+            idTensor.close()
+            maskTensor?.close()
+        }
+    }
+
+    private fun flattenEmbedding(raw: Any?): FloatArray = when (raw) {
+        is FloatArray -> raw
+        is Array<*> -> (raw.firstOrNull() as? FloatArray)
+            ?: throw IllegalStateException("Unexpected ONNX embedding output shape")
+        else -> throw IllegalStateException("Unexpected ONNX embedding output type")
+    }
+
+    private suspend fun extractOcrText(bitmap: Bitmap): String = suspendCancellableCoroutine { cont ->
+        val input = InputImage.fromBitmap(bitmap, 0)
+        textRecognizer.process(input)
+            .addOnSuccessListener { result ->
+                val text = result.text.replace(Regex("\\s+"), " ").trim()
+                if (cont.isActive) cont.resume(text.take(1500))
+            }
+            .addOnFailureListener {
+                if (cont.isActive) cont.resume("")
+            }
+    }
+
+    private fun isOnWifi(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    companion object {
+        const val MODEL_ID = "mobileclip-s0-v1"
+        const val OCR_ONLY_MODEL_ID = "ocr-only-v1"
+
+        private const val HF_BASE = "https://huggingface.co/Xenova/mobileclip_s0/resolve/main"
+        private const val VISION_URL = "$HF_BASE/onnx/vision_model_int8.onnx"
+        private const val TEXT_URL = "$HF_BASE/onnx/text_model_int8.onnx"
+        private const val TOKENIZER_URL = "$HF_BASE/tokenizer.json"
+    }
+}

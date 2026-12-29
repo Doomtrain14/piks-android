@@ -116,6 +116,37 @@ data class LocalFavoriteEntity(
     val addedAtMs: Long = System.currentTimeMillis(),
 )
 
+@Entity(tableName = "search_index")
+data class LocalSearchIndexEntity(
+    @PrimaryKey val mediaId: String,
+    val modelId: String,
+    val embeddingInt8: ByteArray? = null,
+    val ocrText: String = "",
+    val updatedAt: String = "",
+    val syncedToServer: Boolean = false,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is LocalSearchIndexEntity) return false
+        return mediaId == other.mediaId &&
+            modelId == other.modelId &&
+            embeddingInt8.contentEquals(other.embeddingInt8) &&
+            ocrText == other.ocrText &&
+            updatedAt == other.updatedAt &&
+            syncedToServer == other.syncedToServer
+    }
+
+    override fun hashCode(): Int {
+        var r = mediaId.hashCode()
+        r = 31 * r + modelId.hashCode()
+        r = 31 * r + (embeddingInt8?.contentHashCode() ?: 0)
+        r = 31 * r + ocrText.hashCode()
+        r = 31 * r + updatedAt.hashCode()
+        r = 31 * r + syncedToServer.hashCode()
+        return r
+    }
+}
+
 @Dao
 interface UploadQueueDao {
     @Query(
@@ -274,6 +305,36 @@ interface LocalFavoriteDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface SearchIndexDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: LocalSearchIndexEntity)
+
+    @Query("SELECT * FROM search_index")
+    suspend fun getAll(): List<LocalSearchIndexEntity>
+
+    @Query("SELECT mediaId FROM search_index WHERE modelId = :modelId AND embeddingInt8 IS NOT NULL")
+    suspend fun getIndexedMediaIdsForModel(modelId: String): List<String>
+
+    @Query("SELECT COUNT(*) FROM search_index")
+    suspend fun count(): Int
+
+    @Query("SELECT COUNT(*) FROM search_index")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT * FROM search_index WHERE syncedToServer = 0 LIMIT :limit")
+    suspend fun getUnsynced(limit: Int = 50): List<LocalSearchIndexEntity>
+
+    @Query("UPDATE search_index SET syncedToServer = 1 WHERE mediaId IN (:mediaIds)")
+    suspend fun markSynced(mediaIds: List<String>)
+
+    @Query("DELETE FROM search_index WHERE mediaId IN (:mediaIds)")
+    suspend fun deleteByMediaIds(mediaIds: List<String>)
+
+    @Query("DELETE FROM search_index")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         UploadTaskEntity::class,
@@ -281,8 +342,9 @@ interface LocalFavoriteDao {
         BackupFolderEntity::class,
         MediaUploadMetaEntity::class,
         LocalFavoriteEntity::class,
+        LocalSearchIndexEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class PiksDatabase : RoomDatabase() {
@@ -291,6 +353,7 @@ abstract class PiksDatabase : RoomDatabase() {
     abstract fun backupFolderDao(): BackupFolderDao
     abstract fun mediaUploadMetaDao(): MediaUploadMetaDao
     abstract fun localFavoriteDao(): LocalFavoriteDao
+    abstract fun searchIndexDao(): SearchIndexDao
 
     companion object {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -328,13 +391,30 @@ abstract class PiksDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS search_index (
+                        mediaId TEXT NOT NULL PRIMARY KEY,
+                        modelId TEXT NOT NULL,
+                        embeddingInt8 BLOB,
+                        ocrText TEXT NOT NULL DEFAULT '',
+                        updatedAt TEXT NOT NULL DEFAULT '',
+                        syncedToServer INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun build(context: Context): PiksDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 PiksDatabase::class.java,
                 "piks_android.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .fallbackToDestructiveMigration()
                 .build()
     }

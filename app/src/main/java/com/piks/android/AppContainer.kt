@@ -24,6 +24,7 @@ import com.piks.android.media.MediaDownloader
 import com.piks.android.media.MediaPrefetcher
 import com.piks.android.media.PiksMediaCache
 import com.piks.android.media.PlaceNameResolver
+import com.piks.android.media.SmartSearchEngine
 import com.piks.android.media.buildPiksImageLoader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -187,6 +188,16 @@ class AppContainer(context: Context) {
     val mediaDownloader = MediaDownloader(appContext, api, vaultManager, mediaCache, diagnostics)
     val mediaPrefetcher = MediaPrefetcher(api, vaultManager, mediaCache, hdBitmapCache)
     val placeNameResolver = PlaceNameResolver(appContext, api)
+    val smartSearch = SmartSearchEngine(
+        context = appContext,
+        okHttpClient = okHttpClient,
+        api = api,
+        vaultManager = vaultManager,
+        mediaCache = mediaCache,
+        db = database,
+        settings = settingsStore,
+        scope = appScope,
+    )
     val imageLoader: ImageLoader = buildPiksImageLoader(appContext, api, vaultManager, mediaCache, diagnostics)
 
     private val _libraryRefreshEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)

@@ -465,6 +465,45 @@ class PiksApiClient(
             .toSet()
     }
 
+    // --- Zero-Knowledge Encrypted Smart Search Index Sync ---
+
+    suspend fun putSearchIndexBatch(entries: List<EncryptedSearchIndexEntry>): SearchIndexBatchResponse {
+        if (entries.isEmpty()) return SearchIndexBatchResponse(ok = true, saved = 0, skipped = 0)
+        val body = buildJsonObject {
+            put(
+                "entries",
+                buildJsonArray {
+                    entries.forEach { e ->
+                        add(
+                            buildJsonObject {
+                                put("mediaId", e.mediaId)
+                                put("modelId", e.modelId)
+                                put("encryptedBlobB64", e.encryptedBlobB64)
+                                put("ivB64", e.ivB64)
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        return requestJson("PUT", "/api/media/search-index/batch", body, SearchIndexBatchResponse.serializer())
+    }
+
+    suspend fun getSearchIndex(since: String? = null, limit: Int = 500): SearchIndexSyncResponse {
+        val base = "${baseUrl()}/api/media/search-index".toHttpUrlOrNull()
+            ?: throw ApiException(0, "Invalid server URL")
+        val urlBuilder = base.newBuilder().addQueryParameter("limit", limit.coerceIn(1, 1000).toString())
+        if (!since.isNullOrBlank()) {
+            urlBuilder.addQueryParameter("since", since)
+        }
+        val req = Request.Builder().url(urlBuilder.build()).get().build()
+        return withContext(Dispatchers.IO) { executeAndParse(req, SearchIndexSyncResponse.serializer()) }
+    }
+
+    suspend fun deleteSearchIndex() {
+        requestJson("DELETE", "/api/media/search-index", serializer = OkResponse.serializer())
+    }
+
     // --- Raw binary fetches (used for decryption, downloads & ExoPlayer streaming) ---
 
     suspend fun fetchBytes(url: String): ByteArray = withContext(Dispatchers.IO) {

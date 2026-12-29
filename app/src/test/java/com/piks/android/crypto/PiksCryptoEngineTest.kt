@@ -371,4 +371,40 @@ class PiksCryptoEngineTest {
         derived.wipe()
         nextDerived.wipe()
     }
+
+    @Test
+    fun searchSubkeyEncryptionAndInt8CosineSimilarityRoundTrip() {
+        val mk = PiksCryptoEngine.randomBytes(32)
+        val searchKey = PiksCryptoEngine.deriveSearchSubkey(mk)
+        assertEquals(32, searchKey.size)
+        assertNotEquals(
+            PiksCryptoEngine.bytesToHex(searchKey),
+            PiksCryptoEngine.bytesToHex(PiksCryptoEngine.deriveDedupSubkey(mk)),
+        )
+
+        val vecA = FloatArray(512) { i -> if (i % 2 == 0) 1.0f else 0.25f }
+        val vecB = FloatArray(512) { i -> if (i % 2 == 0) -1.0f else 0.25f }
+        val qA = PiksCryptoEngine.quantizeEmbeddingToInt8(vecA)
+        assertEquals(512, qA.size)
+
+        val normA = kotlin.math.sqrt(vecA.sumOf { (it * it).toDouble() }).toFloat()
+        val unitA = FloatArray(512) { i -> vecA[i] / normA }
+        val normB = kotlin.math.sqrt(vecB.sumOf { (it * it).toDouble() }).toFloat()
+        val unitB = FloatArray(512) { i -> vecB[i] / normB }
+
+        val simSame = PiksCryptoEngine.cosineSimilarityInt8(unitA, qA)
+        val simDiff = PiksCryptoEngine.cosineSimilarityInt8(unitB, qA)
+        assertTrue("Expected high similarity for same vector, got $simSame", simSame > 0.99f)
+        assertTrue("Expected negative similarity for opposite vector, got $simDiff", simDiff < 0f)
+
+        val payload = com.piks.android.data.api.DecryptedSearchPayload(
+            v = 1,
+            model = "mobileclip-s0-v1",
+            vecB64 = PiksCryptoEngine.toBase64(qA),
+            ocr = "Coffee Shop Receipt $4.50",
+        )
+        val (blob, iv) = PiksCryptoEngine.encryptSearchPayload(searchKey, payload)
+        val dec = PiksCryptoEngine.decryptSearchPayload(searchKey, blob, iv)
+        assertEquals(payload, dec)
+    }
 }

@@ -506,6 +506,37 @@ data class CheckMediaExistsResponse(
 )
 
 @Serializable
+data class EncryptedSearchIndexEntry(
+    val mediaId: String,
+    val modelId: String,
+    val encryptedBlobB64: String,
+    val ivB64: String,
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class DecryptedSearchPayload(
+    val v: Int = 1,
+    val model: String,
+    val vecB64: String? = null,
+    val ocr: String? = null,
+)
+
+@Serializable
+data class SearchIndexBatchResponse(
+    val ok: Boolean = true,
+    val saved: Int = 0,
+    val skipped: Int = 0,
+)
+
+@Serializable
+data class SearchIndexSyncResponse(
+    val entries: List<EncryptedSearchIndexEntry> = emptyList(),
+    val hasMore: Boolean = false,
+    val serverTime: String = "",
+)
+
+@Serializable
 data class CloudSubscriptionPlan(
     val tier: String,
     val name: String,

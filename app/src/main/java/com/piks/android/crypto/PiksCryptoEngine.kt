@@ -1,5 +1,6 @@
 package com.piks.android.crypto
 
+import com.piks.android.data.api.DecryptedSearchPayload
 import com.piks.android.data.api.EncryptedMediaMetadata
 import com.piks.android.data.api.VaultKdfParams
 import com.piks.android.data.api.VaultKeyBundle
@@ -202,6 +203,54 @@ object PiksCryptoEngine {
      * RFC 5869 HKDF-SHA256 with empty/zero salt, matching @noble/hashes/hkdf(sha256, mk, undefined, 'piks-dedup-v1', 32).
      */
     fun deriveDedupSubkey(masterKey: ByteArray): ByteArray = hkdfSha256(masterKey, "piks-dedup-v1")
+
+    /**
+     * RFC 5869 HKDF-SHA256 with zero salt and info "piks-search-index-v1" for zero-knowledge
+     * cross-device encrypted Smart Search embeddings + OCR.
+     */
+    fun deriveSearchSubkey(masterKey: ByteArray): ByteArray = hkdfSha256(masterKey, "piks-search-index-v1")
+
+    fun encryptSearchPayload(searchKey: ByteArray, payload: DecryptedSearchPayload): Pair<String, String> {
+        val iv = randomBytes(12)
+        val encoded = json.encodeToString(DecryptedSearchPayload.serializer(), payload).toByteArray(Charsets.UTF_8)
+        val cipher = aesGcmEncrypt(searchKey, iv, encoded, "piks-search-v1".toByteArray(Charsets.UTF_8))
+        return toBase64(cipher) to toBase64(iv)
+    }
+
+    fun decryptSearchPayload(searchKey: ByteArray, encryptedBlobB64: String, ivB64: String): DecryptedSearchPayload {
+        val plain = aesGcmDecrypt(
+            searchKey,
+            fromBase64(ivB64),
+            fromBase64(encryptedBlobB64),
+            "piks-search-v1".toByteArray(Charsets.UTF_8),
+        )
+        return json.decodeFromString(DecryptedSearchPayload.serializer(), plain.toString(Charsets.UTF_8))
+    }
+
+    /** L2-normalizes a float embedding vector to unit norm and quantizes to signed int8 [-127, 127]. */
+    fun quantizeEmbeddingToInt8(floats: FloatArray): ByteArray {
+        if (floats.isEmpty()) return ByteArray(0)
+        var sumSq = 0.0
+        for (v in floats) sumSq += v.toDouble() * v.toDouble()
+        val norm = kotlin.math.max(kotlin.math.sqrt(sumSq), 1e-8)
+        val out = ByteArray(floats.size)
+        for (i in floats.indices) {
+            val scaled = kotlin.math.round((floats[i] / norm) * 127.0).toInt().coerceIn(-127, 127)
+            out[i] = scaled.toByte()
+        }
+        return out
+    }
+
+    /** Fast cosine similarity between a L2-normalized float query vector and a quantized int8 embedding. */
+    fun cosineSimilarityInt8(queryUnit: FloatArray, quantizedInt8: ByteArray): Float {
+        val n = queryUnit.size
+        if (n == 0 || quantizedInt8.size != n) return -1f
+        var dot = 0f
+        for (i in 0 until n) {
+            dot += queryUnit[i] * quantizedInt8[i].toFloat()
+        }
+        return dot / 127f
+    }
 
     data class SplitKeyDerivation(
         val mpk: ByteArray,

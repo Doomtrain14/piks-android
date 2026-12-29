@@ -172,6 +172,10 @@ dependencies {
     // Vector Places map powered by MapLibre Native + OpenFreeMap (zero API key, zero Google Play Services)
     implementation("org.maplibre.gl:android-sdk:13.8.0")
 
+    // On-device uncensored Smart Search (MobileCLIP-S0 ONNX Runtime + offline ML Kit OCR)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+
     // Unit testing
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")

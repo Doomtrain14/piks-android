@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storage
@@ -105,6 +106,8 @@ fun InitialSetupWizardScreen(
     loadingFolders: Boolean,
     initialMaxCacheSizeMb: Int = SettingsStore.DEFAULT_MAX_CACHE_MB,
     initialMaxThumbCacheSizeMb: Int = SettingsStore.DEFAULT_MAX_THUMB_CACHE_MB,
+    initialSmartSearchEnabled: Boolean = false,
+    initialSmartSearchWifiOnly: Boolean = true,
     onLoadDeviceFolders: () -> Unit,
     onOpenVaultSetup: () -> Unit,
     onOpenVaultUnlock: () -> Unit,
@@ -115,7 +118,7 @@ fun InitialSetupWizardScreen(
     val context = LocalContext.current
 
     var step by remember { mutableIntStateOf(0) }
-    val totalSteps = 5
+    val totalSteps = 6
 
     // Step 1: Encryption — ALWAYS defaults to ON (even on rerun of the wizard)
     var encryptByDefault by remember { mutableStateOf(true) }
@@ -139,6 +142,9 @@ fun InitialSetupWizardScreen(
     var biometricEnabled by remember(canUseBiometrics) { mutableStateOf(canUseBiometrics) }
     var linkVaultUnlock by remember { mutableStateOf(true) }
     var biometricVaultUnlock by remember(canUseBiometrics) { mutableStateOf(canUseBiometrics) }
+    // Step 6: Optional On-Device Smart Private Search (default OFF)
+    var smartSearchEnabled by remember { mutableStateOf(initialSmartSearchEnabled) }
+    var smartSearchWifiOnly by remember { mutableStateOf(initialSmartSearchWifiOnly) }
 
     var stepError by remember { mutableStateOf<String?>(null) }
     var showNoEncryptionConfirm by remember { mutableStateOf(false) }
@@ -377,7 +383,7 @@ fun InitialSetupWizardScreen(
                                 onSelectMaxThumbCache = { maxThumbCacheSizeMb = it },
                             )
 
-                            else -> AppLockStep(
+                            4 -> AppLockStep(
                                 appLockEnabled = appLockEnabled,
                                 hasExistingPin = hasExistingPin,
                                 pin = pin,
@@ -407,6 +413,13 @@ fun InitialSetupWizardScreen(
                                 onToggleBiometric = { biometricEnabled = it },
                                 onToggleLinkVault = { linkVaultUnlock = it },
                                 onToggleBiometricVault = { biometricVaultUnlock = it },
+                            )
+
+                            else -> SmartSearchStep(
+                                enabled = smartSearchEnabled,
+                                wifiOnly = smartSearchWifiOnly,
+                                onToggleEnabled = { smartSearchEnabled = it },
+                                onToggleWifiOnly = { smartSearchWifiOnly = it },
                             )
                         }
 
@@ -470,6 +483,27 @@ fun InitialSetupWizardScreen(
                             stepError = "Select at least one folder to back up before continuing."
                             return@PiksPrimaryButton
                         }
+                        if (step == 4) {
+                            if (appLockEnabled && !hasExistingPin) {
+                                if (pin.length !in 4..6) {
+                                    stepError = "Enter a 4 to 6 digit PIN to enable App Lock."
+                                    return@PiksPrimaryButton
+                                }
+                                if (pin != confirmPin) {
+                                    stepError = "PINs do not match."
+                                    return@PiksPrimaryButton
+                                }
+                            } else if (appLockEnabled && pin.isNotEmpty()) {
+                                if (pin.length !in 4..6) {
+                                    stepError = "New PIN must be 4 to 6 digits."
+                                    return@PiksPrimaryButton
+                                }
+                                if (pin != confirmPin) {
+                                    stepError = "PINs do not match."
+                                    return@PiksPrimaryButton
+                                }
+                            }
+                        }
                         if (!isLastStep) {
                             step += 1
                             return@PiksPrimaryButton
@@ -519,6 +553,8 @@ fun InitialSetupWizardScreen(
                                 biometricEnabled = appLockEnabled && canUseBiometrics && biometricEnabled,
                                 linkVaultUnlock = appLockEnabled && vaultRelevant && linkVaultUnlock,
                                 biometricVaultUnlock = !appLockEnabled && canUseBiometrics && vaultRelevant && biometricVaultUnlock,
+                                smartSearchEnabled = smartSearchEnabled,
+                                smartSearchWifiOnly = smartSearchWifiOnly,
                             ),
                         )
                     },
@@ -1223,6 +1259,64 @@ private fun AppLockStep(
                         onCheckedChange = onToggleBiometric,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartSearchStep(
+    enabled: Boolean,
+    wifiOnly: Boolean,
+    onToggleEnabled: (Boolean) -> Unit,
+    onToggleWifiOnly: (Boolean) -> Unit,
+) {
+    val c = PiksThemeColors.current
+
+    WizardStepHeader(
+        icon = Icons.Outlined.AutoAwesome,
+        secondaryIcon = Icons.Outlined.Search,
+        accentIcon = Icons.Outlined.Shield,
+        title = "Smart Private Search (Optional)",
+        subtitle = "Find photos by what's inside them — like \"sunset\", \"receipt\", \"cat\", or text inside screenshots. Runs 100% locally with zero cloud AI and zero censorship.",
+    )
+
+    PiksSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            WizardToggleRow(
+                title = "Enable On-Device Smart Search",
+                description = "Indexes photos privately on your phone using MobileCLIP-S0 + offline text OCR.",
+                checked = enabled,
+                onCheckedChange = onToggleEnabled,
+            )
+
+            if (enabled) {
+                HorizontalDivider(color = c.border)
+                WizardToggleRow(
+                    title = "Download AI model on Wi-Fi only",
+                    description = "One-time ~57 MB model download; avoids mobile data.",
+                    checked = wifiOnly,
+                    onCheckedChange = onToggleWifiOnly,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.surfaceSubtle)
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = "Your search index is end-to-end encrypted with your Vault key so it syncs privately across your Android and iOS devices.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                }
+            } else {
+                Text(
+                    text = "You can turn Smart Private Search on or delete its model anytime in Settings → Security & Privacy.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.muted,
+                )
             }
         }
     }

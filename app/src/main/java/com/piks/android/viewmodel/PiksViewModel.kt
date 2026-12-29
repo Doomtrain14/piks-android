@@ -57,6 +57,7 @@ import com.piks.android.data.upload.LocalCleanupSummary
 import com.piks.android.data.upload.ReclaimableLocalItem
 import com.piks.android.data.upload.UploadWorkerDiagnostic
 import com.piks.android.media.MediaCacheStats
+import com.piks.android.media.SmartSearchHit
 import com.piks.android.media.MemoriesHelper
 import com.piks.android.media.PreparedShareFile
 import com.piks.android.ui.components.FormatUtils
@@ -182,6 +183,8 @@ data class InitialSetupConfig(
     val biometricEnabled: Boolean,
     val linkVaultUnlock: Boolean,
     val biometricVaultUnlock: Boolean,
+    val smartSearchEnabled: Boolean = false,
+    val smartSearchWifiOnly: Boolean = true,
 )
 
 data class MainUiState(
@@ -205,6 +208,8 @@ data class MainUiState(
     val dateTo: String = "",
 
     val items: List<MediaItem> = emptyList(),
+    val smartSearchHits: List<SmartSearchHit> = emptyList(),
+    val smartSearchExtraItems: Map<String, MediaItem> = emptyMap(),
     val nextCursor: String? = null,
     val totalCount: Int = 0,
     val loadingMedia: Boolean = false,
@@ -331,6 +336,17 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     val appLockSettings = container.settingsStore.appLockSettingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppLockSettings())
+
+    val smartSearchEnabled = container.settingsStore.smartSearchEnabledFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val smartSearchWifiOnly = container.settingsStore.smartSearchWifiOnlyFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val smartSearchUiState = container.smartSearch.uiState
+
+    private val smartSearchItemCache = LinkedHashMap<String, MediaItem>()
+    private var smartSearchJob: Job? = null
 
     private val _cacheStats = MutableStateFlow(MediaCacheStats(0L, 0L, 0))
     val cacheStats: StateFlow<MediaCacheStats> = _cacheStats.asStateFlow()
@@ -1046,6 +1062,13 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 container.uploadScheduler.syncAutoBackupSchedules(updatedBk, resetContentObserver = false)
             }
 
+            // 4. Optional On-Device Smart Search
+            container.settingsStore.setSmartSearchWifiOnly(config.smartSearchWifiOnly)
+            container.settingsStore.setSmartSearchEnabled(config.smartSearchEnabled)
+            if (config.smartSearchEnabled) {
+                container.smartSearch.startModelDownloadIfNeeded()
+            }
+
             // 3. App Lock, Biometrics & Vault unlock link
             if (config.appLockEnabled) {
                 val pinToSave = config.appLockPin
@@ -1114,6 +1137,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             container.cookieJar.clear()
             container.settingsStore.saveCachedUserProfile(null, container.api.baseUrl())
             container.vaultManager.resetOnLogout()
+            container.smartSearch.stopIndexing()
+            smartSearchJob?.cancel()
+            smartSearchItemCache.clear()
             stopNotificationPolling()
             container.uploadScheduler.cancelActiveUploads()
             container.syncLiveBackupMonitors(
@@ -1123,6 +1149,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             )
             withContext(Dispatchers.IO) {
                 container.database.uploadQueueDao().clearAll()
+                container.database.searchIndexDao().clearAll()
+                container.settingsStore.setSmartSearchLastSyncIso("")
                 container.mediaCache.clearAll()
                 container.hdBitmapCache.evictAll()
                 container.imageLoader.memoryCache?.clear()
@@ -1845,15 +1873,109 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun setSearchQuery(q: String) {
-        _state.update { it.copy(searchQuery = q) }
+        val clean = q.trim()
+        _state.update {
+            it.copy(
+                searchQuery = q,
+                smartSearchHits = if (clean.isEmpty()) emptyList() else it.smartSearchHits,
+            )
+        }
         fetchMediaPage(null, debounceMs = 220L)
         searchRecordJob?.cancel()
-        val clean = q.trim()
+        smartSearchJob?.cancel()
+        if (clean.isNotEmpty() && smartSearchEnabled.value) {
+            smartSearchJob = viewModelScope.launch {
+                delay(240L)
+                val hits = container.smartSearch.search(clean)
+                val knownIds = _state.value.items.map { it.id }.toHashSet().apply { addAll(smartSearchItemCache.keys) }
+                val missing = hits.map { it.mediaId }.filter { it !in knownIds }.take(24)
+                val fetched = LinkedHashMap<String, MediaItem>(smartSearchItemCache)
+                for (mid in missing) {
+                    val item = runCatching { container.api.getMedia(mid) }.getOrNull() ?: continue
+                    smartSearchItemCache[item.id] = item
+                    fetched[item.id] = item
+                    if (item.isEncrypted && container.vaultManager.isUnlocked()) {
+                        container.vaultManager.warmDecryptedMetadata(listOf(item))
+                    }
+                }
+                if (_state.value.searchQuery.trim() == clean) {
+                    _state.update { cur ->
+                        cur.copy(
+                            smartSearchHits = hits,
+                            smartSearchExtraItems = fetched,
+                        )
+                    }
+                }
+            }
+        }
         if (clean.length >= 2) {
             searchRecordJob = viewModelScope.launch {
                 delay(900L)
                 container.settingsStore.recordRecentSearch(clean)
             }
+        }
+    }
+
+    fun setSmartSearchEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setSmartSearchEnabled(enabled)
+            if (enabled) {
+                container.smartSearch.startModelDownloadIfNeeded()
+                val pool = _state.value.items.ifEmpty { smartSearchItemCache.values.toList() }
+                if (pool.isNotEmpty()) {
+                    container.smartSearch.indexLibrary(pool)
+                }
+                showToast("Smart Private Search enabled")
+            } else {
+                container.smartSearch.stopIndexing()
+                smartSearchJob?.cancel()
+                _state.update { it.copy(smartSearchHits = emptyList()) }
+                showToast("Smart Private Search paused")
+            }
+        }
+    }
+
+    fun setSmartSearchWifiOnly(wifiOnly: Boolean) {
+        viewModelScope.launch { container.settingsStore.setSmartSearchWifiOnly(wifiOnly) }
+    }
+
+    fun downloadSmartSearchModel(forceOnCellular: Boolean = false) {
+        viewModelScope.launch {
+            if (!smartSearchEnabled.value) {
+                container.settingsStore.setSmartSearchEnabled(true)
+            }
+            container.smartSearch.startModelDownloadIfNeeded(forceOnCellular = forceOnCellular)
+        }
+    }
+
+    fun indexSmartSearchNow() {
+        viewModelScope.launch {
+            if (!smartSearchEnabled.value) {
+                container.settingsStore.setSmartSearchEnabled(true)
+            }
+            if (!container.smartSearch.areModelsPresent()) {
+                container.smartSearch.startModelDownloadIfNeeded()
+            }
+            var pool = smartSearchItemCache.values.toList()
+            if (pool.isEmpty()) {
+                val res = runCatching { container.api.listMedia(cursor = null, limit = 250) }.getOrNull()
+                if (res != null) {
+                    res.items.forEach { smartSearchItemCache[it.id] = it }
+                    pool = res.items
+                }
+            }
+            container.smartSearch.indexLibrary(pool)
+            showToast("Indexing library on device…")
+        }
+    }
+
+    fun deleteSmartSearchModelAndIndex() {
+        viewModelScope.launch {
+            container.settingsStore.setSmartSearchEnabled(false)
+            smartSearchJob?.cancel()
+            _state.update { it.copy(smartSearchHits = emptyList()) }
+            container.smartSearch.deleteModelAndIndex(alsoClearServer = true)
+            showToast("Smart Search model and index deleted")
         }
     }
 
@@ -2061,6 +2183,13 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 if (encItems.isNotEmpty()) {
                     viewModelScope.launch { container.vaultManager.warmDecryptedMetadata(encItems) }
                 }
+            }
+            res.items.forEach { smartSearchItemCache[it.id] = it }
+            if (cursor == null && s.searchQuery.isBlank() && smartSearchEnabled.value && s.section == NavSection.PHOTOS) {
+                if (!container.smartSearch.areModelsPresent()) {
+                    container.smartSearch.startModelDownloadIfNeeded()
+                }
+                container.smartSearch.indexLibrary(res.items)
             }
             container.diagnostics.log(
                 "Media",

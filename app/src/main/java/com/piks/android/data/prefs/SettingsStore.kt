@@ -156,6 +156,33 @@ class SettingsStore(private val context: Context) {
         AlbumSortMode.fromKey(prefs[KEY_ALBUM_SORT])
     }
 
+    val smartSearchEnabledFlow: Flow<Boolean> = context.piksDataStore.data.map { prefs ->
+        prefs[KEY_SMART_SEARCH_ENABLED] ?: false
+    }
+
+    val smartSearchWifiOnlyFlow: Flow<Boolean> = context.piksDataStore.data.map { prefs ->
+        prefs[KEY_SMART_SEARCH_WIFI_ONLY] ?: true
+    }
+
+    suspend fun getSmartSearchEnabled(): Boolean = smartSearchEnabledFlow.first()
+
+    suspend fun getSmartSearchWifiOnly(): Boolean = smartSearchWifiOnlyFlow.first()
+
+    suspend fun getSmartSearchLastSyncIso(): String =
+        context.piksDataStore.data.map { it[KEY_SMART_SEARCH_LAST_SYNC].orEmpty() }.first()
+
+    suspend fun setSmartSearchEnabled(enabled: Boolean) {
+        context.piksDataStore.edit { it[KEY_SMART_SEARCH_ENABLED] = enabled }
+    }
+
+    suspend fun setSmartSearchWifiOnly(wifiOnly: Boolean) {
+        context.piksDataStore.edit { it[KEY_SMART_SEARCH_WIFI_ONLY] = wifiOnly }
+    }
+
+    suspend fun setSmartSearchLastSyncIso(iso: String) {
+        context.piksDataStore.edit { it[KEY_SMART_SEARCH_LAST_SYNC] = iso }
+    }
+
     val gridDensityFlow: Flow<GridDensity> = context.piksDataStore.data.map { prefs ->
         GridDensity.fromKey(prefs[KEY_GRID_DENSITY])
     }
@@ -473,6 +500,9 @@ class SettingsStore(private val context: Context) {
         private val KEY_RECENT_TAGS = stringPreferencesKey("recent_tags")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         private val KEY_ALBUM_SORT = stringPreferencesKey("album_sort")
+        private val KEY_SMART_SEARCH_ENABLED = booleanPreferencesKey("smart_search_enabled")
+        private val KEY_SMART_SEARCH_WIFI_ONLY = booleanPreferencesKey("smart_search_wifi_only")
+        private val KEY_SMART_SEARCH_LAST_SYNC = stringPreferencesKey("smart_search_last_sync_iso")
 
         const val DEFAULT_MAX_CACHE_MB = 2048
         const val DEFAULT_MAX_THUMB_CACHE_MB = 500
