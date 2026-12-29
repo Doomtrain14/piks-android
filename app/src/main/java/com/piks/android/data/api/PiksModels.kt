@@ -32,6 +32,7 @@ data class UserProfile(
     val hideFromShareSearch: Boolean = false,
     val setupWizardCompleted: Boolean? = null,
     val subscriptionTier: String = "free",
+    val adminGrantedQuotaBytes: Long? = null,
     val createdAt: String = "",
     val trashCount: Int = 0,
     val trashSizeBytes: Long = 0L,

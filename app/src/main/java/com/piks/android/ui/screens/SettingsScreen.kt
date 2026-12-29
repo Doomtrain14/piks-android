@@ -155,6 +155,7 @@ fun SettingsScreen(
     uploadingAvatar: Boolean,
     imageLoader: ImageLoader,
     serverUrl: String,
+    defaultFreeQuotaBytes: Long = 1_073_741_824L,
     themeMode: ThemeMode,
     mapTheme: ThemeMode = ThemeMode.SYSTEM,
     accentColorHex: String,
@@ -258,6 +259,7 @@ fun SettingsScreen(
     var showCacheSheet by remember { mutableStateOf(false) }
     var showThumbCacheSheet by remember { mutableStateOf(false) }
     var showCloudPlansSheet by remember { mutableStateOf(false) }
+    var cloudBillingYearly by remember { mutableStateOf(false) }
     var showVaultSheet by remember { mutableStateOf(false) }
     var showAppLockSheet by remember { mutableStateOf(false) }
     var showSmartSearchSheet by remember { mutableStateOf(false) }
@@ -814,21 +816,55 @@ fun SettingsScreen(
         SettingsSectionGroup(title = "ABOUT") {
             val isPiksCloud = SettingsStore.isCloudServerUrl(serverUrl)
             val displayServer = SettingsStore.displayServerLabel(serverUrl)
-            if (isPiksCloud) {
+            val currentTier = user.subscriptionTier.lowercase()
+            val effectiveGrantedBytes: Long? = when {
+                user.isAdmin -> null
+                user.adminGrantedQuotaBytes != null -> user.adminGrantedQuotaBytes
+                currentTier == "free" && (user.quotaBytes == 0L || (defaultFreeQuotaBytes > 0L && user.quotaBytes > defaultFreeQuotaBytes)) ->
+                    user.quotaBytes
+                else -> null
+            }
+            if (isPiksCloud || user.isAdmin) {
                 val freeQuotaLabel = if (user.quotaBytes > 0L) {
                     com.piks.android.data.api.SetupStatusResponse.formatCompactQuota(user.quotaBytes)
                 } else {
                     "Unlimited"
                 }
-                val tierLabel = when (user.subscriptionTier.lowercase()) {
-                    "plus" -> "Plus · 100 GB"
-                    "pro" -> "Pro · 250 GB"
-                    "max" -> "Max · 500 GB"
-                    else -> "Free · $freeQuotaLabel"
+                val tierLabel = if (user.isAdmin) {
+                    val adminCap = if (user.quotaBytes > 0L) {
+                        com.piks.android.data.api.SetupStatusResponse.formatCompactQuota(user.quotaBytes)
+                    } else {
+                        "Unlimited"
+                    }
+                    "Admin · $adminCap"
+                } else {
+                    when (currentTier) {
+                        "starter" -> "Starter · 50 GB"
+                        "plus" -> "Plus · 100 GB"
+                        "pro" -> "Pro · 250 GB"
+                        "proplus" -> "Pro+ · 500 GB"
+                        "max" -> "Max · 1 TB"
+                        else -> if (effectiveGrantedBytes != null) {
+                            val lbl = if (effectiveGrantedBytes == 0L) {
+                                "Unlimited"
+                            } else {
+                                com.piks.android.data.api.SetupStatusResponse.formatCompactQuota(effectiveGrantedBytes)
+                            }
+                            "Granted · $lbl free"
+                        } else {
+                            "Free · $freeQuotaLabel"
+                        }
+                    }
+                }
+                val planBadge: Triple<String, Color, Color>? = when {
+                    user.isAdmin -> Triple("ADMIN", c.accentInk, c.accentSoft)
+                    effectiveGrantedBytes != null && currentTier == "free" -> Triple("GRANTED", c.success, c.successSoft)
+                    else -> null
                 }
                 SettingsNavRow(
                     title = "Piks Cloud Plan",
                     subtitle = "$tierLabel · View storage tiers",
+                    badge = planBadge,
                     leading = {
                         SettingsIconBadge(icon = Icons.Outlined.CloudUpload, tint = c.accent, containerColor = c.accentSoft)
                     },
@@ -1288,16 +1324,28 @@ fun SettingsScreen(
 
     if (showCloudPlansSheet) {
         val currentTier = user.subscriptionTier.lowercase()
-        val freeQuotaLabel = if (currentTier == "free" && user.quotaBytes > 0L) {
-            com.piks.android.data.api.SetupStatusResponse.formatCompactQuota(user.quotaBytes)
-        } else {
-            "1 GB"
+        val effectiveGrantedBytes: Long? = when {
+            user.isAdmin -> null
+            user.adminGrantedQuotaBytes != null -> user.adminGrantedQuotaBytes
+            currentTier == "free" && (user.quotaBytes == 0L || (defaultFreeQuotaBytes > 0L && user.quotaBytes > defaultFreeQuotaBytes)) ->
+                user.quotaBytes
+            else -> null
         }
-        val tiers = listOf(
-            Triple("free", "Free · $freeQuotaLabel", "$0 / mo · Included with Piks Cloud sign-up"),
-            Triple("plus", "Plus · 100 GB", "$1.99 / mo · $19.99 / yr · Personal photo libraries"),
-            Triple("pro", "Pro · 250 GB", "$2.99 / mo · $29.99 / yr · Best value for photos & videos"),
-            Triple("max", "Max · 500 GB", "$5.99 / mo · $59.99 / yr · 4K videos & family archives"),
+        val freeQuotaLabel = com.piks.android.data.api.SetupStatusResponse.formatCompactQuota(defaultFreeQuotaBytes)
+        data class PaidTierRow(
+            val id: String,
+            val title: String,
+            val tagline: String,
+            val monthly: String,
+            val yearly: String,
+            val recommended: Boolean = false,
+        )
+        val paidTiers = listOf(
+            PaidTierRow("starter", "Starter · 50 GB", "Everyday backup for your favorite moments", "$1.99 / mo", "$19.90 / yr"),
+            PaidTierRow("plus", "Plus · 100 GB", "For growing personal photo libraries", "$2.99 / mo", "$29.90 / yr"),
+            PaidTierRow("pro", "Pro · 250 GB", "Best value for photos & videos", "$5.49 / mo", "$54.90 / yr", recommended = true),
+            PaidTierRow("proplus", "Pro+ · 500 GB", "For heavy photo & 4K video libraries", "$7.99 / mo", "$79.90 / yr"),
+            PaidTierRow("max", "Max · 1 TB", "Massive encrypted archive for everything", "$10.99 / mo", "$109.90 / yr"),
         )
         ModalBottomSheet(
             onDismissRequest = { showCloudPlansSheet = false },
@@ -1307,6 +1355,7 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1317,16 +1366,89 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = c.muted,
                 )
-                tiers.forEach { (id, title, desc) ->
-                    val isCurrent = currentTier == id
+
+                PiksSegmentedBar(
+                    options = listOf(false to "Monthly", true to "Yearly · 2 mos free"),
+                    selected = cloudBillingYearly,
+                    onSelect = { cloudBillingYearly = it },
+                    equalWidth = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (user.isAdmin) {
+                    val adminCap = if (user.quotaBytes > 0L) {
+                        com.piks.android.data.api.SetupStatusResponse.formatCompactQuota(user.quotaBytes)
+                    } else {
+                        "Unlimited Storage"
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (isCurrent) c.accentSoft else c.surfaceSubtle)
+                            .background(c.accentSoft)
+                            .border(1.5.dp, c.accent, RoundedCornerShape(10.dp))
+                            .padding(12.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Admin · $adminCap", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                                Text("ADMIN", style = MaterialTheme.typography.labelSmall, color = c.accentInk, fontWeight = FontWeight.Bold)
+                            }
+                            Text(
+                                "Administrator account — full cloud storage managed directly on your server.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.muted,
+                            )
+                        }
+                    }
+                } else if (effectiveGrantedBytes != null) {
+                    val grantLabel = if (effectiveGrantedBytes == 0L) {
+                        "Unlimited"
+                    } else {
+                        com.piks.android.data.api.SetupStatusResponse.formatCompactQuota(effectiveGrantedBytes)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.successSoft)
+                            .border(1.5.dp, c.success.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .padding(12.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Free Grant · $grantLabel", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                                Text("GRANTED", style = MaterialTheme.typography.labelSmall, color = c.success, fontWeight = FontWeight.Bold)
+                            }
+                            Text(
+                                text = if (effectiveGrantedBytes == 0L) {
+                                    "You were granted unlimited storage for free. You can still upgrade to a paid plan anytime."
+                                } else {
+                                    "You were granted $grantLabel for free. You can still upgrade to a paid plan anytime."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.muted,
+                            )
+                        }
+                    }
+                } else {
+                    val isFreeCurrent = currentTier == "free"
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isFreeCurrent) c.accentSoft else c.surfaceSubtle)
                             .border(
-                                width = if (isCurrent) 1.5.dp else 1.dp,
-                                color = if (isCurrent) c.accent else c.border,
+                                width = if (isFreeCurrent) 1.5.dp else 1.dp,
+                                color = if (isFreeCurrent) c.accent else c.border,
                                 shape = RoundedCornerShape(10.dp),
                             )
                             .padding(12.dp),
@@ -1337,22 +1459,63 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink)
-                                if (isCurrent) {
-                                    Text(
-                                        "CURRENT",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = c.accent,
-                                        fontWeight = FontWeight.Bold,
-                                    )
+                                Text("Free · $freeQuotaLabel", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                                if (isFreeCurrent) {
+                                    Text("CURRENT", style = MaterialTheme.typography.labelSmall, color = c.accent, fontWeight = FontWeight.Bold)
                                 }
                             }
-                            Text(desc, style = MaterialTheme.typography.bodySmall, color = c.muted)
+                            Text("$0 · Included with Piks Cloud sign-up", style = MaterialTheme.typography.bodySmall, color = c.muted)
+                        }
+                    }
+                }
+
+                paidTiers.forEach { tier ->
+                    val isCurrent = !user.isAdmin && currentTier == tier.id
+                    val priceText = if (cloudBillingYearly) tier.yearly else tier.monthly
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isCurrent) c.accentSoft else c.surfaceSubtle)
+                            .border(
+                                width = if (isCurrent) 1.5.dp else 1.dp,
+                                color = if (isCurrent || tier.recommended) c.accent else c.border,
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            .padding(12.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(tier.title, style = MaterialTheme.typography.titleSmall, color = c.ink)
+                                    if (tier.recommended && !isCurrent) {
+                                        Text(
+                                            "BEST VALUE",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.accentInk,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                                if (isCurrent) {
+                                    Text("CURRENT", style = MaterialTheme.typography.labelSmall, color = c.accent, fontWeight = FontWeight.Bold)
+                                } else {
+                                    Text(priceText, style = MaterialTheme.typography.labelLarge, color = c.ink, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Text(tier.tagline, style = MaterialTheme.typography.bodySmall, color = c.muted)
                         }
                     }
                 }
                 Text(
-                    text = "In-app subscription upgrades coming soon via App Store & Google Play.",
+                    text = "In-app subscription upgrades are live on iOS App Store; Google Play Billing coming soon.",
                     style = MaterialTheme.typography.labelSmall,
                     color = c.subtle,
                 )

@@ -972,6 +972,7 @@ private fun PiksRootApp(
                             uploadingAvatar = state.uploadingAvatar,
                             imageLoader = viewModel.container.imageLoader,
                             serverUrl = state.serverUrl,
+                            defaultFreeQuotaBytes = state.setupStatus?.effectiveFreeQuotaBytes() ?: 1_073_741_824L,
                             themeMode = themeMode,
                             mapTheme = mapTheme,
                             accentColorHex = accentColorHex,
