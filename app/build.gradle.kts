@@ -178,6 +178,8 @@ dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    // On-device AI Face Detection for Library -> People (100% private, zero cloud calls)
+    implementation("com.google.mlkit:face-detection:16.1.7")
 
     // Unit testing
     testImplementation("junit:junit:4.13.2")

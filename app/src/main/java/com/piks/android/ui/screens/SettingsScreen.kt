@@ -115,6 +115,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -312,6 +313,14 @@ fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    0.0f to c.accent.copy(alpha = if (c.isDark) 0.14f else 0.09f).compositeOver(c.canvas),
+                    0.26f to c.accent.copy(alpha = 0.025f).compositeOver(c.canvas),
+                    0.52f to c.canvas,
+                    1.0f to c.canvas,
+                ),
+            )
             .verticalScroll(rememberScrollState())
             // Readable column on tablets instead of edge-to-edge rows
             .wrapContentWidth(Alignment.CenterHorizontally)
@@ -330,9 +339,20 @@ fun SettingsScreen(
             color = c.ink,
         )
 
-        // 1. Account Card
-        PiksSurfaceCard(modifier = Modifier.fillMaxWidth(), padding = 16.dp) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 1. Account Card (with Sanka-style top accent gradient wash)
+        PiksSurfaceCard(modifier = Modifier.fillMaxWidth(), padding = 0.dp) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(72.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(c.accent.copy(alpha = if (c.isDark) 0.16f else 0.10f), Color.Transparent),
+                            ),
+                        ),
+                )
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -464,6 +484,7 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
             }
         }
 
@@ -2548,8 +2569,24 @@ private fun SettingsSectionGroup(
             modifier = Modifier.padding(start = 4.dp),
         )
         PiksSurfaceCard(modifier = Modifier.fillMaxWidth(), padding = 0.dp) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                content()
+            Box(modifier = Modifier.fillMaxWidth()) {
+                // Sanka-style top accent gradient wash that adapts live to the selected accent color
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    c.accent.copy(alpha = if (c.isDark) 0.14f else 0.085f),
+                                    Color.Transparent,
+                                ),
+                            ),
+                        ),
+                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    content()
+                }
             }
         }
     }

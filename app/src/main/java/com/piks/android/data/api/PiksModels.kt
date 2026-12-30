@@ -8,9 +8,13 @@ data class UserProfile(
     val id: String,
     val username: String,
     val displayName: String,
+    val email: String? = null,
     val role: String, // "admin" | "user"
     val quotaBytes: Long = 0L,
     val usedBytes: Long = 0L,
+    val photoBytes: Long = 0L,
+    val videoBytes: Long = 0L,
+    val serverVersion: String? = null,
     val encryptByDefault: Boolean = false,
     val autoLockMinutes: Int = 30,
     val themePreference: String = "system",
@@ -40,6 +44,19 @@ data class UserProfile(
 ) {
     val isAdmin: Boolean get() = role == "admin"
 }
+
+@Serializable
+data class ExactDuplicateGroupDto(
+    val id: String,
+    val reason: String = "exact",
+    val similarity: Float = 1f,
+    val items: List<MediaItem> = emptyList(),
+)
+
+@Serializable
+data class DuplicatesResponse(
+    val groups: List<ExactDuplicateGroupDto> = emptyList(),
+)
 
 @Serializable
 data class VaultKdfParams(
@@ -150,6 +167,7 @@ data class MediaItem(
     val ownerUsername: String? = null,
 ) {
     val isVideo: Boolean get() = mediaType == "video"
+    val effectiveSizeBytes: Long get() = encryptedSizeBytes ?: sizeBytes
 }
 
 @Serializable

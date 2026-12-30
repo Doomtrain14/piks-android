@@ -20,6 +20,7 @@ import com.piks.android.data.upload.DeviceMediaScanner
 import com.piks.android.data.upload.LiveMediaObserver
 import com.piks.android.data.upload.LocalSpaceCleaner
 import com.piks.android.data.upload.UploadPipeline
+import com.piks.android.media.FaceClusteringEngine
 import com.piks.android.media.MediaDownloader
 import com.piks.android.media.MediaPrefetcher
 import com.piks.android.media.PiksMediaCache
@@ -197,6 +198,12 @@ class AppContainer(context: Context) {
         db = database,
         settings = settingsStore,
         diagnostics = diagnostics,
+        scope = appScope,
+    )
+    val faceClustering = FaceClusteringEngine(
+        context = appContext,
+        api = api,
+        smartSearch = smartSearch,
         scope = appScope,
     )
     val imageLoader: ImageLoader = buildPiksImageLoader(appContext, api, vaultManager, mediaCache, diagnostics)

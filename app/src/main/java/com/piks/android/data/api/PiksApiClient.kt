@@ -336,6 +336,9 @@ class PiksApiClient(
         return withContext(Dispatchers.IO) { executeAndParse(req, MediaListResponse.serializer()) }
     }
 
+    suspend fun getDuplicates(): DuplicatesResponse =
+        requestJson("GET", "/api/media/duplicates", serializer = DuplicatesResponse.serializer())
+
     suspend fun getTimelineBuckets(): List<TimelineBucket> =
         requestJson("GET", "/api/media/timeline-buckets", serializer = TimelineBucketsResponse.serializer()).buckets
 

@@ -1777,9 +1777,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
         val nextAlbumId = if (section == NavSection.ALBUMS) _state.value.selectedAlbumId else null
         val nextSmartAlbum = if (section == NavSection.ALBUMS) _state.value.activeSmartAlbum else null
-        val nextDeviceFolder = if (section == NavSection.ALBUMS) _state.value.selectedOnDeviceFolder else null
+        val nextDeviceFolder = if (section == NavSection.LIBRARY) _state.value.selectedOnDeviceFolder else null
         val clearForNewGallery = sectionChanged && (
             section == NavSection.PHOTOS ||
+                section == NavSection.RECENT ||
                 section == NavSection.FAVORITES ||
                 section == NavSection.TRASH ||
                 section == NavSection.ALBUMS
@@ -1808,7 +1809,12 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 fetchMediaPage(null)
                 loadMemories()
             }
+            NavSection.RECENT -> fetchMediaPage(null)
             NavSection.FAVORITES -> fetchMediaPage(null)
+            NavSection.LIBRARY -> {
+                loadPlaces()
+                loadDeviceFolders()
+            }
             NavSection.SEARCH -> {
                 if (_state.value.searchQuery.isNotBlank()) {
                     triggerImmediateSmartSearch()
@@ -2230,6 +2236,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     private suspend fun fetchMediaPageSuspend(cursor: String?) {
         val s = _state.value
         val isGallery = s.section == NavSection.PHOTOS ||
+            s.section == NavSection.RECENT ||
             s.section == NavSection.FAVORITES ||
             s.section == NavSection.SEARCH ||
             s.section == NavSection.TRASH ||
@@ -2238,7 +2245,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
         val isFavoritesQuery = s.section == NavSection.FAVORITES ||
             (s.section == NavSection.ALBUMS && s.activeSmartAlbum == SmartAlbumKind.FAVORITES)
-        val isRecentUploadsQuery = s.section == NavSection.ALBUMS && s.activeSmartAlbum == SmartAlbumKind.RECENTLY_UPLOADED
+        val isRecentUploadsQuery = s.section == NavSection.RECENT ||
+            (s.section == NavSection.ALBUMS && s.activeSmartAlbum == SmartAlbumKind.RECENTLY_UPLOADED)
 
         _state.update { it.copy(loadingMedia = true) }
         try {
@@ -4284,7 +4292,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     fun openOnDeviceFolder(folder: DeviceMediaFolder) {
         _state.update {
             it.copy(
-                section = NavSection.ALBUMS,
+                section = NavSection.LIBRARY,
                 selectedAlbumId = null,
                 activeSmartAlbum = null,
                 selectedOnDeviceFolder = folder,
@@ -4314,6 +4322,41 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     fun closeOnDeviceFolder() {
         _state.update { it.copy(selectedOnDeviceFolder = null, onDeviceFolderItems = emptyList()) }
         loadDeviceFolders()
+    }
+
+    suspend fun loadLargestFiles(): List<MediaItem> = runCatching {
+        val resp = container.api.listMedia(limit = 20, sort = "largest")
+        if (container.vaultManager.isUnlocked()) {
+            container.vaultManager.warmDecryptedMetadata(resp.items)
+        }
+        resp.items
+    }.getOrElse {
+        showToast("Failed to load largest files")
+        emptyList()
+    }
+
+    suspend fun trashMediaIdsFromLibrary(ids: List<String>): Boolean {
+        if (ids.isEmpty()) return false
+        return try {
+            container.api.bulkMediaAction(
+                ids = ids,
+                action = "trash",
+                vaultUnlocked = container.vaultManager.isUnlocked(),
+            )
+            val idSet = ids.toSet()
+            _state.update {
+                it.copy(
+                    items = it.items.filterNot { m -> m.id in idSet },
+                    placesItems = it.placesItems.filterNot { m -> m.id in idSet },
+                )
+            }
+            showToast("Moved ${ids.size} ${if (ids.size == 1) "item" else "items"} to Trash")
+            refreshUserProfile()
+            true
+        } catch (e: Exception) {
+            showToast(e.message ?: "Failed to move items to Trash")
+            false
+        }
     }
 
     fun toggleLocalFavorite(entry: DeviceMediaEntry) {

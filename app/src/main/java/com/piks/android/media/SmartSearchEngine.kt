@@ -644,6 +644,83 @@ class SmartSearchEngine(
         )
     }
 
+    // --- Public Helpers for People (Face Clustering) & ML Duplicate Detection ---
+
+    suspend fun loadDecryptedThumbnail(item: MediaItem): Bitmap? = loadThumbnailBitmap(item)
+
+    /** Encodes a face crop bitmap via the local MobileCLIP-S0 vision model if downloaded; returns L2-normalized vector. */
+    suspend fun encodeFaceCropEmbedding(bitmap: Bitmap): FloatArray? = withContext(Dispatchers.Default) {
+        if (!areModelsPresent()) return@withContext null
+        visionInferenceMutex.withLock {
+            runCatching {
+                val (env, session, _) = ensureSessionsLoaded()
+                val sq = makeCenterCropBitmap(bitmap, 256)
+                try {
+                    val pixels = IntArray(256 * 256)
+                    sq.getPixels(pixels, 0, 256, 0, 0, 256, 256)
+                    val planeSize = 256 * 256
+                    val nchw = FloatArray(3 * planeSize)
+                    val inv255 = 1f / 255f
+                    for (i in 0 until planeSize) {
+                        val px = pixels[i]
+                        nchw[i] = ((px shr 16) and 0xFF) * inv255
+                        nchw[planeSize + i] = ((px shr 8) and 0xFF) * inv255
+                        nchw[2 * planeSize + i] = (px and 0xFF) * inv255
+                    }
+                    val inputName = session.inputNames.firstOrNull { it == "pixel_values" } ?: session.inputNames.first()
+                    OnnxTensor.createTensor(env, FloatBuffer.wrap(nchw), longArrayOf(1, 3, 256, 256)).use { tensor ->
+                        session.run(mapOf(inputName to tensor)).use { result ->
+                            val outVal = (result.get("image_embeds").orElse(null) ?: result[0]).value
+                            val raw = flattenEmbedding(outVal)
+                            if (raw.size != 512) return@runCatching null
+                            var sumSq = 0.0
+                            for (v in raw) sumSq += v.toDouble() * v.toDouble()
+                            val norm = max(sqrt(sumSq), 1e-8).toFloat()
+                            FloatArray(512) { i -> raw[i] / norm }
+                        }
+                    }
+                } finally {
+                    if (sq !== bitmap) sq.recycle()
+                }
+            }.getOrNull()
+        }
+    }
+
+    /** Finds visually near-duplicate photo pairs using MobileCLIP-S0 embeddings in local search_index. */
+    suspend fun findMlDuplicatePairs(minCosine: Float = 0.945f): List<Triple<String, String, Float>> =
+        withContext(Dispatchers.Default) {
+            val entries = (cachedEntries ?: db.searchIndexDao().getAll().also { cachedEntries = it })
+                .filter { it.modelId == MODEL_ID && it.embeddingInt8 != null && it.embeddingInt8.size == 512 }
+            if (entries.size < 2) return@withContext emptyList()
+            val floatVecs = entries.map { e ->
+                val b = e.embeddingInt8!!
+                val f = FloatArray(512)
+                var sumSq = 0f
+                for (i in 0 until 512) {
+                    val v = b[i].toFloat()
+                    f[i] = v
+                    sumSq += v * v
+                }
+                val inv = if (sumSq > 1e-6f) 1f / sqrt(sumSq.toDouble()).toFloat() else 0f
+                for (i in 0 until 512) f[i] *= inv
+                e.mediaId to f
+            }
+            val pairs = ArrayList<Triple<String, String, Float>>()
+            for (i in floatVecs.indices) {
+                val (idA, vecA) = floatVecs[i]
+                for (j in i + 1 until floatVecs.size) {
+                    val (idB, vecB) = floatVecs[j]
+                    var dot = 0f
+                    for (k in 0 until 512) dot += vecA[k] * vecB[k]
+                    if (dot >= minCosine) {
+                        pairs += Triple(idA, idB, dot.coerceAtMost(1f))
+                        if (pairs.size >= 200) return@withContext pairs
+                    }
+                }
+            }
+            pairs
+        }
+
     // --- Inference & Thumbnail Helpers ---
 
     private suspend fun loadThumbnailBitmap(item: MediaItem): Bitmap? {

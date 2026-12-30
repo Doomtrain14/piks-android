@@ -89,6 +89,7 @@ import com.piks.android.ui.screens.AuthScreen
 import com.piks.android.ui.screens.BackupSettingsScreen
 import com.piks.android.ui.screens.GalleryScreen
 import com.piks.android.ui.screens.InitialSetupWizardScreen
+import com.piks.android.ui.screens.LibraryScreen
 import com.piks.android.ui.screens.LightboxScreen
 import com.piks.android.ui.screens.OnDeviceFolderDetailView
 import com.piks.android.viewmodel.SmartAlbumKind
@@ -719,10 +720,12 @@ private fun PiksRootApp(
                     val toSec = targetState.first
                     val tabOrder = listOf(
                         NavSection.PHOTOS,
-                        NavSection.FAVORITES,
                         NavSection.ALBUMS,
-                        NavSection.PLACES,
+                        NavSection.LIBRARY,
                         NavSection.SEARCH,
+                        NavSection.RECENT,
+                        NavSection.FAVORITES,
+                        NavSection.PLACES,
                         NavSection.TRASH,
                         NavSection.SETTINGS,
                         NavSection.BACKUP,
@@ -751,7 +754,8 @@ private fun PiksRootApp(
                 },
                 label = "mainTabTransition",
             ) { (targetSection, targetSubKey) ->
-                val isDeviceFolderSub = targetSection == NavSection.ALBUMS && targetSubKey?.startsWith("device_") == true
+                val isDeviceFolderSub = (targetSection == NavSection.LIBRARY || targetSection == NavSection.ALBUMS) &&
+                    targetSubKey?.startsWith("device_") == true
                 val isSmartAlbumSub = targetSection == NavSection.ALBUMS && targetSubKey?.startsWith("smart_") == true
                 val targetAlbumId = if (targetSection == NavSection.ALBUMS && !isDeviceFolderSub && !isSmartAlbumSub) targetSubKey else null
                 val targetAlbum = remember(state.albums, state.sharedAlbums, targetAlbumId) {
@@ -799,7 +803,40 @@ private fun PiksRootApp(
                         }
                     }
 
+                    targetSection == NavSection.LIBRARY -> {
+                        val knownMediaForLibrary = remember(state.items, state.placesItems) {
+                            (state.items + state.placesItems).distinctBy { it.id }
+                        }
+                        LibraryScreen(
+                            allKnownItems = knownMediaForLibrary,
+                            placesItems = state.placesItems,
+                            trashCount = user.trashCount,
+                            roundedGridCorners = roundedGridCorners,
+                            vaultStatus = vaultStatus,
+                            metaVersion = metaVersion,
+                            vaultManager = viewModel.container.vaultManager,
+                            faceClustering = viewModel.container.faceClustering,
+                            imageLoader = viewModel.container.imageLoader,
+                            deviceFolders = state.deviceFolders,
+                            deviceFolderItemIds = state.onDeviceFolderItemIds,
+                            savedBackupFolders = savedBackupFolders,
+                            backedUpIds = backedUpMediaStoreIds,
+                            onRefreshDeviceFolders = viewModel::loadDeviceFolders,
+                            onOpenDeviceFolder = viewModel::openOnDeviceFolder,
+                            onToggleDeviceFolderAutoSync = viewModel::setOnDeviceFolderAutoSync,
+                            onSyncDeviceFolderNow = viewModel::syncOnDeviceFolderToPiks,
+                            onOpenRecent = { viewModel.navigate(NavSection.RECENT) },
+                            onOpenFavorites = { viewModel.navigate(NavSection.FAVORITES) },
+                            onOpenTrash = { viewModel.navigate(NavSection.TRASH) },
+                            onOpenPlaces = { viewModel.navigate(NavSection.PLACES) },
+                            onLoadLargestFiles = viewModel::loadLargestFiles,
+                            onTrashMediaIds = viewModel::trashMediaIdsFromLibrary,
+                            onOpenLightbox = { list, idx -> viewModel.openCustomLightbox(list, idx) },
+                        )
+                    }
+
                     targetSection == NavSection.PHOTOS ||
+                        targetSection == NavSection.RECENT ||
                         targetSection == NavSection.FAVORITES ||
                         targetSection == NavSection.TRASH ||
                         (targetSection == NavSection.ALBUMS && (targetAlbumId != null || isSmartAlbumSub)) -> {

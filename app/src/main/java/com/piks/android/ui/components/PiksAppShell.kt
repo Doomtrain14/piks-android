@@ -70,6 +70,7 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LightMode
@@ -90,12 +91,15 @@ import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -163,8 +167,10 @@ import kotlinx.coroutines.launch
 
 enum class NavSection {
     PHOTOS,
-    FAVORITES,
     ALBUMS,
+    LIBRARY,
+    RECENT,
+    FAVORITES,
     PLACES,
     SEARCH,
     TRASH,
@@ -172,6 +178,13 @@ enum class NavSection {
     BACKUP,
     ADMIN,
 }
+
+private fun isLibraryTabActive(section: NavSection): Boolean =
+    section == NavSection.LIBRARY ||
+        section == NavSection.RECENT ||
+        section == NavSection.FAVORITES ||
+        section == NavSection.PLACES ||
+        section == NavSection.TRASH
 
 @Composable
 fun PiksAppShell(
@@ -220,6 +233,8 @@ fun PiksAppShell(
     val scope = rememberCoroutineScope()
     val shellFocusManager = LocalFocusManager.current
     var searchFocused by remember { mutableStateOf(false) }
+    var showProfileSheet by remember { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(section) {
         if (searchFocused) {
@@ -236,9 +251,9 @@ fun PiksAppShell(
     }
 
     val shellLayout = currentPiksShellLayout()
-    // A resize into the permanent-drawer layout must not leave the modal drawer's scrim behind
+    // Phones never have a sidebar/drawer; tablets & desktop keep rail/permanent drawer
     LaunchedEffect(shellLayout) {
-        if (shellLayout == PiksShellLayout.PERMANENT_DRAWER) drawerState.snapTo(DrawerValue.Closed)
+        if (shellLayout != PiksShellLayout.RAIL) drawerState.snapTo(DrawerValue.Closed)
     }
     val hasActiveBackgroundTask = pendingUploadCount > 0 ||
         activeDownloadCount > 0 ||
@@ -260,19 +275,19 @@ fun PiksAppShell(
             onToggleTheme = onToggleTheme,
             onLogout = {
                 scope.launch { drawerState.close() }
-                onLogout()
+                showSignOutConfirm = true
             },
         )
     }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        // Disable edge-swipe opening while panning the interactive Places map (still allow closing when open)
-        gesturesEnabled = shellLayout != PiksShellLayout.PERMANENT_DRAWER &&
+        // Only tablets with NavigationRail use the slide-over drawer; phones have NO sidebar at all
+        gesturesEnabled = shellLayout == PiksShellLayout.RAIL &&
             !mainOverlayActive &&
             (section != NavSection.PLACES || drawerState.isOpen),
         drawerContent = {
-            if (shellLayout != PiksShellLayout.PERMANENT_DRAWER) {
+            if (shellLayout == PiksShellLayout.RAIL) {
                 ModalDrawerSheet(
                     drawerContainerColor = c.surface,
                     drawerContentColor = c.ink,
@@ -392,6 +407,9 @@ fun PiksAppShell(
                     .onSizeChanged { if (it.height > 0) topBarHeightPx = it.height },
             ) {
                 PiksTopBar(
+                    user = user,
+                    avatarUrl = avatarUrl,
+                    imageLoader = imageLoader,
                     section = section,
                     hazeState = shellHaze,
                     searchQuery = searchQuery,
@@ -425,12 +443,17 @@ fun PiksAppShell(
                         searchFocused = false
                         scope.launch { drawerState.open() }
                     },
-                    showMenuButton = shellLayout == PiksShellLayout.BOTTOM_BAR,
+                    showMenuButton = false,
                     tabletChrome = shellLayout != PiksShellLayout.BOTTOM_BAR,
                     onLogoClick = {
                         shellFocusManager.clearFocus()
                         searchFocused = false
                         onNavigate(NavSection.PHOTOS)
+                    },
+                    onOpenProfile = {
+                        shellFocusManager.clearFocus()
+                        searchFocused = false
+                        showProfileSheet = true
                     },
                     onOpenUpload = {
                         shellFocusManager.clearFocus()
@@ -542,11 +565,366 @@ fun PiksAppShell(
         }
         }
     }
+
+    if (showProfileSheet) {
+        PiksProfileMenuSheet(
+            user = user,
+            avatarUrl = avatarUrl,
+            imageLoader = imageLoader,
+            pendingUploadCount = pendingUploadCount,
+            onDismiss = { showProfileSheet = false },
+            onOpenUpload = {
+                showProfileSheet = false
+                onOpenUpload()
+            },
+            onOpenSettings = {
+                showProfileSheet = false
+                onNavigate(NavSection.SETTINGS)
+            },
+            onOpenAdmin = {
+                showProfileSheet = false
+                onNavigate(NavSection.ADMIN)
+            },
+            onRequestSignOut = {
+                showProfileSheet = false
+                showSignOutConfirm = true
+            },
+        )
+    }
+
+    if (showSignOutConfirm) {
+        PiksConfirmDialog(
+            title = "Sign out of Piks?",
+            description = "You will need to sign in again to access your encrypted library on this device.",
+            confirmLabel = "Sign out",
+            danger = true,
+            onConfirm = {
+                showSignOutConfirm = false
+                onLogout()
+            },
+            onDismiss = { showSignOutConfirm = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PiksProfileMenuSheet(
+    user: UserProfile,
+    avatarUrl: String?,
+    imageLoader: ImageLoader,
+    pendingUploadCount: Int,
+    onDismiss: () -> Unit,
+    onOpenUpload: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenAdmin: () -> Unit,
+    onRequestSignOut: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val emailOrHandle = user.email?.takeIf { it.isNotBlank() } ?: "@${user.username}"
+    val photoBytes = user.photoBytes.coerceAtLeast(0L)
+    val videoBytes = user.videoBytes.coerceAtLeast(0L)
+    val denom = if (user.quotaBytes > 0L) {
+        user.quotaBytes.toFloat()
+    } else {
+        maxOf(1L, photoBytes + videoBytes, user.usedBytes).toFloat()
+    }
+    val photoFrac = (photoBytes / denom).coerceIn(0f, 1f)
+    val videoFrac = (videoBytes / denom).coerceIn(0f, (1f - photoFrac).coerceAtLeast(0f))
+    val serverVer = user.serverVersion?.takeIf { it.isNotBlank() } ?: BuildConfig.VERSION_NAME
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = c.surface,
+        contentColor = c.ink,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // User Card with Sanka-style top accent gradient wash
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.surfaceRaised)
+                    .border(1.dp, c.border, RoundedCornerShape(16.dp)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(c.accent.copy(alpha = if (c.isDark) 0.18f else 0.11f), Color.Transparent),
+                            ),
+                        ),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        PiksUserAvatarCircle(
+                            displayName = user.displayName.ifBlank { user.username },
+                            avatarUrl = avatarUrl,
+                            imageLoader = imageLoader,
+                            size = 50.dp,
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = user.displayName.ifBlank { user.username },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = c.ink,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = emailOrHandle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    // Segmented Storage Usage Bar (Photos vs Videos portions)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.surfaceSubtle.copy(alpha = 0.85f))
+                            .border(1.dp, c.border, RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Outlined.Storage, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                                Text("Storage", style = MaterialTheme.typography.labelLarge, color = c.ink)
+                            }
+                            Text(
+                                text = if (user.quotaBytes > 0L) {
+                                    "${FormatUtils.formatBytes(user.usedBytes)} / ${FormatUtils.formatBytes(user.quotaBytes)}"
+                                } else {
+                                    "${FormatUtils.formatBytes(user.usedBytes)} · Unlimited"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.ink,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+
+                        // Multi-segment Photos (blue accent) + Videos (violet) stacked progress bar
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(CircleShape)
+                                .background(c.border),
+                        ) {
+                            if (photoFrac > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .weight(photoFrac.coerceAtLeast(0.02f))
+                                        .background(c.accent),
+                                )
+                            }
+                            if (videoFrac > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .weight(videoFrac.coerceAtLeast(0.02f))
+                                        .background(Color(0xFF8B5CF6)),
+                                )
+                            }
+                            val rem = (1f - photoFrac - videoFrac).coerceAtLeast(0f)
+                            if (rem > 0.005f) {
+                                Spacer(modifier = Modifier.weight(rem))
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(c.accent))
+                                Text(
+                                    text = "Photos ${FormatUtils.formatBytes(photoBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.muted,
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF8B5CF6)))
+                                Text(
+                                    text = "Videos ${FormatUtils.formatBytes(videoBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.muted,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Action Rows
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(c.surfaceRaised)
+                    .border(1.dp, c.border, RoundedCornerShape(14.dp)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenUpload)
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(Icons.Outlined.Upload, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
+                    Text("Upload Photos & Videos", style = MaterialTheme.typography.bodyMedium, color = c.ink, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    if (pendingUploadCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(c.accentSoft)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("$pendingUploadCount active", style = MaterialTheme.typography.labelSmall, color = c.accentInk, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 14.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenSettings)
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(Icons.Outlined.Settings, contentDescription = null, tint = c.muted, modifier = Modifier.size(20.dp))
+                    Text("Settings", style = MaterialTheme.typography.bodyMedium, color = c.ink, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                }
+                if (user.isAdmin) {
+                    HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 14.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenAdmin)
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(Icons.Outlined.AdminPanelSettings, contentDescription = null, tint = c.muted, modifier = Modifier.size(20.dp))
+                        Text("Administration", style = MaterialTheme.typography.bodyMedium, color = c.ink, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    }
+                }
+                HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 14.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onRequestSignOut)
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = c.danger, modifier = Modifier.size(20.dp))
+                    Text("Sign out", style = MaterialTheme.typography.bodyMedium, color = c.danger, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                }
+            }
+
+            Text(
+                text = "App v${BuildConfig.VERSION_NAME} · Server v$serverVer",
+                style = MaterialTheme.typography.labelSmall,
+                color = c.subtle,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PiksUserAvatarCircle(
+    displayName: String,
+    avatarUrl: String?,
+    imageLoader: ImageLoader,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val c = PiksThemeColors.current
+    val initials = remember(displayName) {
+        val parts = displayName.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        when {
+            parts.isEmpty() -> "P"
+            parts.size == 1 -> parts[0].take(2).uppercase()
+            else -> "${parts.first().first()}${parts.last().first()}".uppercase()
+        }
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(c.accent)
+            .border(1.5.dp, c.borderStrong, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (!avatarUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = avatarUrl,
+                imageLoader = imageLoader,
+                contentDescription = displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                text = initials,
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PiksTopBar(
+    user: UserProfile,
+    avatarUrl: String?,
+    imageLoader: ImageLoader,
     section: NavSection,
     hazeState: HazeState?,
     searchQuery: String,
@@ -568,6 +946,7 @@ private fun PiksTopBar(
     showMenuButton: Boolean,
     tabletChrome: Boolean,
     onLogoClick: () -> Unit,
+    onOpenProfile: () -> Unit,
     onOpenUpload: () -> Unit,
     onOpenDownloads: () -> Unit,
     searchFocused: Boolean,
@@ -927,8 +1306,10 @@ private fun PiksTopBar(
 
         val sectionTitle = when (section) {
             NavSection.PHOTOS -> "Photos"
-            NavSection.FAVORITES -> "Favorites"
             NavSection.ALBUMS -> "Albums"
+            NavSection.LIBRARY -> "Library"
+            NavSection.RECENT -> "Recently Uploaded"
+            NavSection.FAVORITES -> "Favorites"
             NavSection.PLACES -> "Places"
             NavSection.SEARCH -> "Search"
             NavSection.TRASH -> "Trash"
@@ -937,8 +1318,36 @@ private fun PiksTopBar(
             NavSection.ADMIN -> "Administration"
         }
 
+        val profilePhotoButton: @Composable () -> Unit = {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clickable(onClick = onOpenProfile),
+                contentAlignment = Alignment.Center,
+            ) {
+                PiksUserAvatarCircle(
+                    displayName = user.displayName.ifBlank { user.username },
+                    avatarUrl = avatarUrl,
+                    imageLoader = imageLoader,
+                    size = 34.dp,
+                )
+                if (pendingUploadCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(c.surface)
+                            .padding(2.dp)
+                            .clip(CircleShape)
+                            .background(c.accent),
+                    )
+                }
+            }
+        }
+
         if (tabletChrome) {
-            // Tablets: clean minimal header with section title + live activity indicators
+            // Tablets: clean minimal header with section title + activity + Profile Photo
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -959,27 +1368,19 @@ private fun PiksTopBar(
                 ) {
                     if (hasActiveTask) activityAnchor()
                     downloadsPill()
+                    profilePhotoButton()
                 }
             }
         } else {
-        // Clean phone top bar: Search moved to its own dedicated Search page & bottom AI button
+        // Clean phone top bar (no sidebar hamburger; Profile Photo replaces Upload button on the right)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(PiksHeaderHeight)
-                .padding(horizontal = 10.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (showMenuButton) {
-                IconButton(onClick = onOpenDrawer, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        imageVector = Icons.Outlined.Menu,
-                        contentDescription = "Open menu",
-                        tint = c.muted,
-                    )
-                }
-            }
             activityAnchor()
             Text(
                 text = sectionTitle,
@@ -991,37 +1392,7 @@ private fun PiksTopBar(
                 modifier = Modifier.weight(1f),
             )
             downloadsPill()
-
-            // Upload button with live background count badge
-            Box(
-                modifier = Modifier
-                    .height(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.accent)
-                    .clickable(onClick = onOpenUpload)
-                    .padding(horizontal = if (pendingUploadCount > 0) 10.dp else 11.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Upload,
-                        contentDescription = "Upload",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    if (pendingUploadCount > 0) {
-                        Text(
-                            text = pendingUploadCount.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            }
+            profilePhotoButton()
         }
         }
 
@@ -1259,12 +1630,11 @@ private fun PiksLiquidGlassBottomBar(
     val tabs = listOf(
         NavSection.PHOTOS to "Photos",
         NavSection.ALBUMS to "Albums",
-        NavSection.PLACES to "Places",
-        NavSection.SETTINGS to "Settings",
+        NavSection.LIBRARY to "Library",
     )
     val searchActive = section == NavSection.SEARCH
     val activeTabIndex = tabs.indexOfFirst { (id, _) ->
-        section == id || (id == NavSection.SETTINGS && section == NavSection.BACKUP)
+        section == id || (id == NavSection.LIBRARY && isLibraryTabActive(section))
     }
     val activeTabEntry = if (activeTabIndex >= 0) tabs[activeTabIndex] else (NavSection.SEARCH to "Search")
     val searchScale by animateFloatAsState(
@@ -1314,21 +1684,25 @@ private fun PiksLiquidGlassBottomBar(
                                 .padding(start = 7.dp, end = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            // Exact Sanka collapsed pill style: crisp white icon inside solid accent circle
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(c.accentSoft)
-                                    .border(1.dp, activeTint.copy(alpha = 0.35f), CircleShape),
+                                    .background(c.accent),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                when (activeTabEntry.first) {
-                                    NavSection.PHOTOS -> PiksIconPhotos(active = true, inactiveTint = activeTint)
-                                    NavSection.ALBUMS -> PiksIconAlbums(active = true, inactiveTint = activeTint)
-                                    NavSection.PLACES -> PiksIconPlaces(active = true, inactiveTint = activeTint)
-                                    NavSection.SEARCH -> Icon(Icons.Outlined.Search, contentDescription = null, tint = activeTint, modifier = Modifier.size(19.dp))
-                                    else -> PiksIconSettings(active = true, inactiveTint = activeTint)
-                                }
+                                Icon(
+                                    imageVector = when (activeTabEntry.first) {
+                                        NavSection.PHOTOS -> Icons.Outlined.PhotoLibrary
+                                        NavSection.ALBUMS -> Icons.Outlined.Collections
+                                        NavSection.LIBRARY -> Icons.Outlined.FolderCopy
+                                        else -> Icons.Outlined.Search
+                                    },
+                                    contentDescription = activeTabEntry.second,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp),
+                                )
                             }
                             Spacer(Modifier.width(9.dp))
                             Text(
@@ -1419,8 +1793,12 @@ private fun PiksLiquidGlassBottomBar(
                                         when (id) {
                                             NavSection.PHOTOS -> PiksIconPhotos(active = active, inactiveTint = inactiveTint)
                                             NavSection.ALBUMS -> PiksIconAlbums(active = active, inactiveTint = inactiveTint)
-                                            NavSection.PLACES -> PiksIconPlaces(active = active, inactiveTint = inactiveTint)
-                                            else -> PiksIconSettings(active = active, inactiveTint = inactiveTint)
+                                            else -> Icon(
+                                                imageVector = Icons.Outlined.FolderCopy,
+                                                contentDescription = "Library",
+                                                tint = tint,
+                                                modifier = Modifier.size(20.dp),
+                                            )
                                         }
                                     }
                                     Spacer(Modifier.height(1.dp))
@@ -1513,8 +1891,7 @@ private fun PiksMaterial3BottomBar(
     val items = listOf(
         NavSection.PHOTOS to "Photos",
         NavSection.ALBUMS to "Albums",
-        NavSection.PLACES to "Places",
-        NavSection.SETTINGS to "Settings",
+        NavSection.LIBRARY to "Library",
         NavSection.SEARCH to "Search",
     )
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1525,7 +1902,7 @@ private fun PiksMaterial3BottomBar(
             windowInsets = NavigationBarDefaults.windowInsets,
         ) {
             items.forEach { (id, label) ->
-                val selected = section == id || (id == NavSection.SETTINGS && section == NavSection.BACKUP)
+                val selected = section == id || (id == NavSection.LIBRARY && isLibraryTabActive(section))
                 NavigationBarItem(
                     selected = selected,
                     onClick = { onSelect(id) },
@@ -1533,8 +1910,13 @@ private fun PiksMaterial3BottomBar(
                         when (id) {
                             NavSection.PHOTOS -> PiksIconPhotos(active = selected, inactiveTint = c.muted)
                             NavSection.ALBUMS -> PiksIconAlbums(active = selected, inactiveTint = c.muted)
-                            NavSection.PLACES -> PiksIconPlaces(active = selected, inactiveTint = c.muted)
-                            NavSection.SEARCH -> Box(contentAlignment = Alignment.TopEnd) {
+                            NavSection.LIBRARY -> Icon(
+                                imageVector = Icons.Outlined.FolderCopy,
+                                contentDescription = "Library",
+                                tint = if (selected) c.accent else c.muted,
+                                modifier = Modifier.size(21.dp),
+                            )
+                            else -> Box(contentAlignment = Alignment.TopEnd) {
                                 Icon(
                                     imageVector = Icons.Outlined.Search,
                                     contentDescription = "AI Search",
@@ -1553,7 +1935,6 @@ private fun PiksMaterial3BottomBar(
                                         },
                                 )
                             }
-                            else -> PiksIconSettings(active = selected, inactiveTint = c.muted)
                         }
                     },
                     label = {
@@ -1604,11 +1985,11 @@ private fun PiksNavigationRail(
         listOf(
             NavSection.PHOTOS to "Photos",
             NavSection.ALBUMS to "Albums",
-            NavSection.PLACES to "Places",
+            NavSection.LIBRARY to "Library",
             NavSection.SEARCH to "Search",
-            NavSection.TRASH to "Trash",
         ).forEach { (id, label) ->
-            PiksRailItem(id = id, label = label, active = section == id, onSelect = onSelect)
+            val active = section == id || (id == NavSection.LIBRARY && isLibraryTabActive(section))
+            PiksRailItem(id = id, label = label, active = active, onSelect = onSelect)
         }
         Spacer(Modifier.weight(1f))
         PiksRailItem(
@@ -1642,6 +2023,7 @@ private fun PiksRailItem(
                 NavSection.PHOTOS -> PiksIconPhotos(active = active, inactiveTint = c.subtle)
                 NavSection.FAVORITES -> PiksIconFavorites(active = active, inactiveTint = c.subtle)
                 NavSection.ALBUMS -> PiksIconAlbums(active = active, inactiveTint = c.subtle)
+                NavSection.LIBRARY -> Icon(Icons.Outlined.FolderCopy, contentDescription = "Library", tint = if (active) activeColor else c.subtle, modifier = Modifier.size(21.dp))
                 NavSection.PLACES -> PiksIconPlaces(active = active, inactiveTint = c.subtle)
                 NavSection.SEARCH -> Box(contentAlignment = Alignment.TopEnd) {
                     Icon(Icons.Outlined.Search, contentDescription = "AI Search", tint = if (active) activeColor else c.subtle, modifier = Modifier.size(22.dp))
