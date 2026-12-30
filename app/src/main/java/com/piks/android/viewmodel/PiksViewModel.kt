@@ -1227,6 +1227,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             container.settingsStore.saveCachedUserProfile(null, container.api.baseUrl())
             container.vaultManager.resetOnLogout()
             container.smartSearch.stopIndexing()
+            container.faceClustering.clearAll(alsoClearServer = false)
             smartSearchJob?.cancel()
             smartSearchItemCache.clear()
             stopNotificationPolling()
@@ -1375,14 +1376,20 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun regroupPeopleNow() {
+    fun regroupPeopleNow(preserveNamed: Boolean = true) {
         val known = (_state.value.items + _state.value.placesItems).distinctBy { it.id }
         if (known.isEmpty()) {
             showToast("Open Photos first so your library is loaded")
             return
         }
-        container.faceClustering.scanLibrary(known, forceRescan = true)
-        showToast("Re-grouping people with updated sensitivity…")
+        container.faceClustering.scanLibrary(known, forceRescan = true, preserveNamed = preserveNamed)
+        showToast(
+            if (preserveNamed) {
+                "Re-grouping unnamed faces while keeping your named people…"
+            } else {
+                "Starting fresh and re-detecting all faces…"
+            },
+        )
     }
 
     fun setRoundedGridCorners(rounded: Boolean) {

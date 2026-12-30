@@ -16,7 +16,9 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -372,11 +374,28 @@ fun LibraryScreen(
                 onSelectPerson = { selectedPerson = it },
                 onRenamePerson = { id, name ->
                     val beforeCount = peopleState.people.size
-                    val merged = faceClustering.renamePerson(id, name)
+                    val merged = faceClustering.renamePerson(id, name, knownLibraryItems = allKnownItems)
                     if (merged != null && name.isNotBlank() && faceClustering.state.value.people.size < beforeCount) {
-                        onShowToast("Merged into ${merged.name} (${merged.photoCount} photos)")
+                        onShowToast("Merged into ${merged.name} (${merged.photoCount} items)")
                     }
                     merged
+                },
+                onReassignMedia = { fromPersonId, item, targetPersonId, newPersonName ->
+                    val updated = faceClustering.reassignMediaFromPerson(
+                        fromPersonId = fromPersonId,
+                        item = item,
+                        targetPersonId = targetPersonId,
+                        newPersonName = newPersonName,
+                    )
+                    when {
+                        !newPersonName.isNullOrBlank() -> onShowToast("Assigned to ${newPersonName.trim()}")
+                        !targetPersonId.isNullOrBlank() -> {
+                            val targetName = faceClustering.state.value.people.firstOrNull { it.id == targetPersonId }?.name.orEmpty()
+                            onShowToast(if (targetName.isNotBlank()) "Moved to $targetName" else "Moved person")
+                        }
+                        else -> onShowToast("Removed from this person")
+                    }
+                    updated
                 },
                 onSetPersonCover = { personId, item ->
                     val updated = faceClustering.setPersonCoverFromMedia(personId, item)
@@ -937,6 +956,7 @@ private fun LibrarySubHeader(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LibraryPeopleSubView(
     peopleState: com.piks.android.media.PeopleUiState,
@@ -947,8 +967,9 @@ private fun LibraryPeopleSubView(
     vaultUnlocked: Boolean,
     imageLoader: ImageLoader,
     onGridDensityChange: (GridDensity) -> Unit,
-    onSelectPerson: (PersonCluster) -> Unit,
+    onSelectPerson: (PersonCluster?) -> Unit,
     onRenamePerson: (String, String) -> PersonCluster?,
+    onReassignMedia: suspend (fromPersonId: String, item: MediaItem, targetPersonId: String?, newPersonName: String?) -> PersonCluster?,
     onSetPersonCover: suspend (String, MediaItem) -> PersonCluster?,
     onOpenGroupingSettings: () -> Unit,
     onRescan: () -> Unit,
@@ -962,6 +983,9 @@ private fun LibraryPeopleSubView(
     var renaming by remember { mutableStateOf<PersonCluster?>(null) }
     var renameText by remember { mutableStateOf("") }
     var pickingCoverFor by remember { mutableStateOf<PersonCluster?>(null) }
+    var fixingItem by remember { mutableStateOf<Pair<PersonCluster, MediaItem>?>(null) }
+    var fixNewName by remember { mutableStateOf("") }
+    var fixMode by remember(selectedPerson?.id) { mutableStateOf(false) }
     var peopleGridCols by remember { mutableStateOf(3) }
     val densityCycleOrder = remember {
         listOf(
@@ -1044,40 +1068,70 @@ private fun LibraryPeopleSubView(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }, key = "person-hdr") {
-                    LibrarySubHeader(
-                        title = activePerson.name.ifBlank { "Unnamed Person" },
-                        subtitle = "${personPhotos.size} ${if (personPhotos.size == 1) "photo" else "photos"}",
-                        backLabel = "People",
-                        onBack = onBack,
-                        trailing = {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                IconButton(
-                                    onClick = {
-                                        val idx = densityCycleOrder.indexOf(gridDensity).coerceAtLeast(0)
-                                        onGridDensityChange(densityCycleOrder[(idx + 1) % densityCycleOrder.size])
-                                    },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(Icons.Outlined.GridView, contentDescription = "Change grid size", tint = c.muted, modifier = Modifier.size(19.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LibrarySubHeader(
+                            title = activePerson.name.ifBlank { "Unnamed Person" },
+                            subtitle = "${personPhotos.size} ${if (personPhotos.size == 1) "item" else "items"} · Long-press to fix",
+                            backLabel = "People",
+                            onBack = onBack,
+                            trailing = {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    IconButton(
+                                        onClick = {
+                                            val idx = densityCycleOrder.indexOf(gridDensity).coerceAtLeast(0)
+                                            onGridDensityChange(densityCycleOrder[(idx + 1) % densityCycleOrder.size])
+                                        },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.GridView, contentDescription = "Change grid size", tint = c.muted, modifier = Modifier.size(19.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { pickingCoverFor = activePerson },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.Portrait, contentDescription = "Choose cover photo", tint = c.accent, modifier = Modifier.size(19.dp))
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            renaming = activePerson
+                                            renameText = activePerson.name
+                                        },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(Icons.Outlined.Edit, contentDescription = "Rename", tint = c.accent, modifier = Modifier.size(19.dp))
+                                    }
                                 }
-                                IconButton(
-                                    onClick = { pickingCoverFor = activePerson },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(Icons.Outlined.Portrait, contentDescription = "Choose cover photo", tint = c.accent, modifier = Modifier.size(19.dp))
-                                }
-                                IconButton(
-                                    onClick = {
-                                        renaming = activePerson
-                                        renameText = activePerson.name
-                                    },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(Icons.Outlined.Edit, contentDescription = "Rename", tint = c.accent, modifier = Modifier.size(19.dp))
-                                }
+                            },
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (fixMode) c.accent else c.surface)
+                                    .border(1.dp, if (fixMode) c.accent else c.border, CircleShape)
+                                    .clickable { fixMode = !fixMode }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = if (fixMode) "Done Fixing" else "Fix Wrong Face",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (fixMode) Color.White else c.ink,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
-                        },
-                    )
+                            if (fixMode) {
+                                Text(
+                                    text = "Tap any item to move or remove it",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.accent,
+                                )
+                            }
+                        }
+                    }
                 }
                 itemsIndexed(personPhotos, key = { _, m -> "pp_${m.id}" }) { idx, item ->
                     Box(
@@ -1092,7 +1146,20 @@ private fun LibraryPeopleSubView(
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(tileRadius))
                             .background(c.surfaceSubtle)
-                            .clickable { onOpenLightbox(personPhotos, idx) },
+                            .combinedClickable(
+                                onClick = {
+                                    if (fixMode) {
+                                        fixNewName = ""
+                                        fixingItem = activePerson to item
+                                    } else {
+                                        onOpenLightbox(personPhotos, idx)
+                                    }
+                                },
+                                onLongClick = {
+                                    fixNewName = ""
+                                    fixingItem = activePerson to item
+                                },
+                            ),
                     ) {
                         AsyncImage(
                             model = PiksImageRequest(item = item, fullSize = false, vaultUnlocked = vaultUnlocked),
@@ -1101,6 +1168,18 @@ private fun LibraryPeopleSubView(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
+                        if (fixMode) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .clip(CircleShape)
+                                    .background(c.accent)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text("Fix", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
                         if (item.isVideo) {
                             Box(
                                 modifier = Modifier
@@ -1332,6 +1411,143 @@ private fun LibraryPeopleSubView(
                 }
             }
         }
+    }
+
+    // Fix Wrongly Detected Photo/Video Assignment Dialog
+    fixingItem?.let { (sourcePerson, item) ->
+        val otherNamed = remember(peopleState.people, sourcePerson.id) {
+            peopleState.people.filter { it.id != sourcePerson.id && it.name.isNotBlank() }
+        }
+        AlertDialog(
+            onDismissRequest = { fixingItem = null },
+            containerColor = c.surface,
+            title = { Text("Fix Person Assignment", style = MaterialTheme.typography.titleLarge, color = c.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        AsyncImage(
+                            model = PiksImageRequest(item = item, fullSize = false, vaultUnlocked = vaultUnlocked),
+                            imageLoader = imageLoader,
+                            contentDescription = item.filename,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .border(1.dp, c.border, RoundedCornerShape(8.dp)),
+                        )
+                        Text(
+                            text = "Move this item to the right person or remove it from ${sourcePerson.name.ifBlank { "this group" }}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.muted,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    PiksTextField(
+                        value = fixNewName,
+                        onValueChange = { fixNewName = it },
+                        label = "Assign to a new name",
+                        placeholder = "Type person's name",
+                    )
+                    if (fixNewName.isNotBlank()) {
+                        PiksPrimaryButton(
+                            text = "Assign to \"${fixNewName.trim()}\"",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                val chosenName = fixNewName.trim()
+                                fixingItem = null
+                                scope.launch {
+                                    val updated = onReassignMedia(sourcePerson.id, item, null, chosenName)
+                                    if (selectedPerson?.id == sourcePerson.id) onSelectPerson(updated)
+                                }
+                            },
+                        )
+                    }
+
+                    if (otherNamed.isNotEmpty()) {
+                        Text(
+                            text = "OR MOVE TO EXISTING PERSON",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.subtle,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 180.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            otherNamed.forEach { target ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(c.surfaceSubtle)
+                                        .border(1.dp, c.border, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            fixingItem = null
+                                            scope.launch {
+                                                val updated = onReassignMedia(sourcePerson.id, item, target.id, null)
+                                                if (selectedPerson?.id == sourcePerson.id) onSelectPerson(updated)
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    AsyncImage(
+                                        model = File(target.cropPath),
+                                        imageLoader = imageLoader,
+                                        contentDescription = target.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .border(1.dp, c.borderStrong, CircleShape),
+                                    )
+                                    Text(
+                                        text = target.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = c.ink,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text("Move", style = MaterialTheme.typography.labelSmall, color = c.accent, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = c.border)
+                    TextButton(
+                        onClick = {
+                            fixingItem = null
+                            scope.launch {
+                                val updated = onReassignMedia(sourcePerson.id, item, null, null)
+                                if (selectedPerson?.id == sourcePerson.id) onSelectPerson(updated)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Not ${sourcePerson.name.ifBlank { "this person" }} (Remove)",
+                            color = c.danger,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { fixingItem = null }) { Text("Cancel", color = c.muted) }
+            },
+        )
     }
 
     // Choose Custom Cover Photo Dialog for the selected person

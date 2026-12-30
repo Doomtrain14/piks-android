@@ -257,7 +257,7 @@ fun SettingsScreen(
     onSetMaxSearchIndexSizeMb: (Int) -> Unit = {},
     onSetFaceGroupingStrictness: (FaceGroupingStrictness) -> Unit = {},
     onSetFaceMatchAccessories: (Boolean) -> Unit = {},
-    onRegroupPeopleNow: () -> Unit = {},
+    onRegroupPeopleNow: (preserveNamed: Boolean) -> Unit = {},
     onDownloadSmartSearchModel: (forceOnCellular: Boolean) -> Unit = {},
     onIndexSmartSearchNow: () -> Unit = {},
     onRebuildSmartSearchIndex: () -> Unit = {},
@@ -1913,9 +1913,11 @@ fun SettingsScreen(
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                var showRegroupDialog by remember { mutableStateOf(false) }
+
                 Text("Smart Search & People", style = MaterialTheme.typography.titleLarge, color = c.ink)
                 Text(
-                    text = "Search your photos and videos by objects, scenes, or words inside screenshots & documents. Powered by MobileCLIP-S0 + offline ML Kit OCR running 100% locally with zero cloud AI and zero keyword blocks. Embeddings are end-to-end encrypted with your Vault key before syncing across your devices.",
+                    text = "Search your photos and videos by objects, scenes, or text inside them. Everything runs privately on your device.",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.muted,
                 )
@@ -1927,26 +1929,11 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Enable Smart Private Search", style = MaterialTheme.typography.bodyMedium, color = c.ink, fontWeight = FontWeight.SemiBold)
-                        Text("Opt-in local semantic, OCR & video thumbnail search", style = MaterialTheme.typography.bodySmall, color = c.subtle)
+                        Text("Private on-device search for photos & videos", style = MaterialTheme.typography.bodySmall, color = c.subtle)
                     }
                     Switch(
                         checked = smartSearchEnabled,
                         onCheckedChange = onSetSmartSearchEnabled,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Download model on Wi-Fi only", style = MaterialTheme.typography.bodyMedium, color = c.ink)
-                        Text("Avoids mobile data for the one-time ~86 MB download", style = MaterialTheme.typography.bodySmall, color = c.subtle)
-                    }
-                    Switch(
-                        checked = smartSearchWifiOnly,
-                        onCheckedChange = onSetSmartSearchWifiOnly,
                     )
                 }
 
@@ -1966,7 +1953,7 @@ fun SettingsScreen(
                     }
                     is SmartSearchModelState.Ready -> {
                         Text(
-                            text = "Model on device: ${FormatUtils.formatBytes(smartSearchUiState.diskUsageBytes)} · ${smartSearchUiState.vectorIndexedCount} AI vectors (${smartSearchUiState.indexedCount} items)",
+                            text = "Ready · ${smartSearchUiState.indexedCount} items indexed (${FormatUtils.formatBytes(smartSearchUiState.diskUsageBytes)})",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.success,
                         )
@@ -1981,24 +1968,16 @@ fun SettingsScreen(
                     }
                     is SmartSearchModelState.NotDownloaded -> {
                         Text(
-                            text = "Downloads once (~86 MB). Never sends media to any AI API.",
+                            text = "One-time download (~86 MB) stored locally on your device.",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.muted,
                         )
                         PiksPrimaryButton(
-                            text = "Download Model (~86 MB)",
+                            text = "Download Search Model (~86 MB)",
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { onDownloadSmartSearchModel(!smartSearchWifiOnly) },
+                            onClick = { onDownloadSmartSearchModel(true) },
                         )
                     }
-                }
-
-                if (!smartSearchUiState.lastQuerySummary.isNullOrBlank()) {
-                    Text(
-                        text = "Last search: ${smartSearchUiState.lastQuerySummary}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.muted,
-                    )
                 }
 
                 if (!smartSearchUiState.lastError.isNullOrBlank()) {
@@ -2007,6 +1986,92 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = c.warning,
                     )
+                }
+
+                // Local Search Index Storage Size & Configurable Cap
+                val maxIdxBytes = maxSearchIndexSizeMb.toLong() * 1024L * 1024L
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Search Index Limit", style = MaterialTheme.typography.bodyMedium, color = c.ink, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (maxIdxBytes > 0L) {
+                                "${FormatUtils.formatBytes(smartSearchUiState.indexSizeBytes)} / ${FormatUtils.formatBytes(maxIdxBytes)}"
+                            } else {
+                                "${FormatUtils.formatBytes(smartSearchUiState.indexSizeBytes)} · Unlimited"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.ink,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (maxIdxBytes > 0L) {
+                        val frac = (smartSearchUiState.indexSizeBytes.toFloat() / maxIdxBytes.toFloat()).coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { if (smartSearchUiState.indexSizeBytes > 0L) maxOf(0.02f, frac) else 0f },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = if (frac > 0.9f) c.warning else c.accent,
+                            trackColor = c.surfaceSubtle,
+                        )
+                    }
+                    PiksSegmentedBar(
+                        options = listOf(
+                            10 to "10 MB",
+                            25 to "25 MB",
+                            50 to "50 MB",
+                            100 to "100 MB",
+                            0 to "Max",
+                        ),
+                        selected = maxSearchIndexSizeMb,
+                        onSelect = onSetMaxSearchIndexSizeMb,
+                        equalWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                if (smartSearchUiState.indexingActive) {
+                    val total = smartSearchUiState.indexingTotal.coerceAtLeast(1)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(
+                            progress = { (smartSearchUiState.indexingCompleted.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = c.accent,
+                            trackColor = c.surfaceSubtle,
+                        )
+                        Text(
+                            text = "Indexing on device: ${smartSearchUiState.indexingCompleted} / ${smartSearchUiState.indexingTotal} items",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.muted,
+                        )
+                    }
+                } else if (smartSearchEnabled) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PiksSecondaryButton(
+                                text = "Index New Items",
+                                modifier = Modifier.weight(1f),
+                                onClick = onIndexSmartSearchNow,
+                            )
+                            if (smartSearchUiState.indexedCount > 0) {
+                                PiksSecondaryButton(
+                                    text = "Full Rescan",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onRebuildSmartSearchIndex,
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Index New Items scans only new photos & videos. Full Rescan re-indexes your entire library.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.subtle,
+                        )
+                    }
                 }
 
                 HorizontalDivider(color = c.border)
@@ -2020,7 +2085,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Choose how strict face matching should be. Switch to Strict if different people were grouped together.",
+                        text = "Choose how strict face matching should be. Named people and their cover photos sync end-to-end encrypted with your account.",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.muted,
                     )
@@ -2058,104 +2123,61 @@ fun SettingsScreen(
                         )
                     }
                     PiksSecondaryButton(
-                        text = "Re-group People Now",
+                        text = "Re-group People…",
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = onRegroupPeopleNow,
+                        onClick = { showRegroupDialog = true },
                     )
-                }
-
-                HorizontalDivider(color = c.border)
-
-                // Local Search Index Storage Size & Configurable Cap
-                val maxIdxBytes = maxSearchIndexSizeMb.toLong() * 1024L * 1024L
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Search Index Storage", style = MaterialTheme.typography.bodyMedium, color = c.ink, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = if (maxIdxBytes > 0L) {
-                                "${FormatUtils.formatBytes(smartSearchUiState.indexSizeBytes)} / ${FormatUtils.formatBytes(maxIdxBytes)}"
-                            } else {
-                                "${FormatUtils.formatBytes(smartSearchUiState.indexSizeBytes)} · Unlimited"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.ink,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    if (maxIdxBytes > 0L) {
-                        val frac = (smartSearchUiState.indexSizeBytes.toFloat() / maxIdxBytes.toFloat()).coerceIn(0f, 1f)
-                        LinearProgressIndicator(
-                            progress = { if (smartSearchUiState.indexSizeBytes > 0L) maxOf(0.02f, frac) else 0f },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = if (frac > 0.9f) c.warning else c.accent,
-                            trackColor = c.surfaceSubtle,
-                        )
-                    }
                     Text(
-                        text = "Stored in local SQLite (~1 KB per photo or video) and synced encrypted to your server.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = c.muted,
-                    )
-                    PiksSegmentedBar(
-                        options = listOf(
-                            10 to "10 MB",
-                            25 to "25 MB",
-                            50 to "50 MB",
-                            100 to "100 MB",
-                            0 to "Max",
-                        ),
-                        selected = maxSearchIndexSizeMb,
-                        onSelect = onSetMaxSearchIndexSizeMb,
-                        equalWidth = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        text = "Keeps your existing named people by default, or lets you start fresh from scratch.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.subtle,
                     )
                 }
 
-                if (smartSearchUiState.indexingActive) {
-                    val total = smartSearchUiState.indexingTotal.coerceAtLeast(1)
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        LinearProgressIndicator(
-                            progress = { (smartSearchUiState.indexingCompleted.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = c.accent,
-                            trackColor = c.surfaceSubtle,
-                        )
-                        Text(
-                            text = "Indexing privately on device: ${smartSearchUiState.indexingCompleted} / ${smartSearchUiState.indexingTotal} items",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = c.muted,
-                        )
-                    }
-                } else if (smartSearchEnabled) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PiksSecondaryButton(
-                            text = "Index Library",
-                            modifier = Modifier.weight(1f),
-                            onClick = onIndexSmartSearchNow,
-                        )
-                        if (smartSearchUiState.indexedCount > 0) {
-                            PiksSecondaryButton(
-                                text = "Rebuild All",
-                                modifier = Modifier.weight(1f),
-                                onClick = onRebuildSmartSearchIndex,
-                            )
-                        }
-                    }
-                }
-
-                if (smartSearchUiState.indexedCount > 0 || smartSearchUiState.diskUsageBytes > 0L) {
-                    PiksPrimaryButton(
-                        text = "Delete Model & Search Index",
-                        danger = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = onDeleteSmartSearchModelAndIndex,
+                if (showRegroupDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showRegroupDialog = false },
+                        containerColor = c.surface,
+                        title = { Text("Re-group People", style = MaterialTheme.typography.titleLarge, color = c.ink) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "How would you like to re-group faces with your current settings?",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.muted,
+                                )
+                                PiksPrimaryButton(
+                                    text = "Keep Existing Names",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        showRegroupDialog = false
+                                        onRegroupPeopleNow(true)
+                                    },
+                                )
+                                Text(
+                                    text = "Keeps all named people, custom covers, and learned face profiles, and re-groups unnamed faces.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.subtle,
+                                )
+                                PiksSecondaryButton(
+                                    text = "Start Fresh (Clear All Names)",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        showRegroupDialog = false
+                                        onRegroupPeopleNow(false)
+                                    },
+                                )
+                                Text(
+                                    text = "Removes all existing names and groups, then re-detects every face from scratch.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.danger,
+                                )
+                            }
+                        },
+                        confirmButton = {},
+                        dismissButton = {
+                            TextButton(onClick = { showRegroupDialog = false }) { Text("Cancel", color = c.muted) }
+                        },
                     )
                 }
                 Spacer(Modifier.height(14.dp))

@@ -9,6 +9,8 @@ import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
+import com.piks.android.crypto.PiksCryptoEngine
+import com.piks.android.crypto.VaultManager
 import com.piks.android.data.api.MediaItem
 import com.piks.android.data.api.PiksApiClient
 import com.piks.android.data.prefs.FaceGroupingStrictness
@@ -49,9 +51,33 @@ data class PersonCluster(
     val customCover: Boolean = false,
     /** Spatial per-face identifiers ("<mediaId>@<cx20>_<cy20>") so multi-person photos keep distinct faces separate. */
     val faceKeys: List<String> = emptyList(),
+    /** Media IDs explicitly removed by the user ("Not this person") so they never re-attach wrongly. */
+    val rejectedMediaIds: List<String> = emptyList(),
 ) {
     val photoCount: Int get() = mediaIds.size
 }
+
+@Serializable
+private data class SyncedPersonRecord(
+    val id: String,
+    val name: String,
+    val mediaIds: List<String>,
+    val faceKeys: List<String> = emptyList(),
+    val rejectedMediaIds: List<String> = emptyList(),
+    val embedding: List<Float> = emptyList(),
+    val embeddingKind: String = "clip",
+    val exemplars: List<List<Float>> = emptyList(),
+    val upperEmbedding: List<Float> = emptyList(),
+    val customCover: Boolean = false,
+    val cropJpegB64: String? = null,
+)
+
+@Serializable
+private data class SyncedPeoplePayload(
+    val version: Int = 1,
+    val updatedAtMs: Long = 0L,
+    val people: List<SyncedPersonRecord> = emptyList(),
+)
 
 @Serializable
 private data class PersistedPeopleStore(
@@ -65,6 +91,7 @@ data class PeopleUiState(
     val scanning: Boolean = false,
     val scannedCount: Int = 0,
     val totalToScan: Int = 0,
+    val syncedWithAccount: Boolean = false,
 )
 
 data class DuplicateGroupUi(
@@ -75,12 +102,14 @@ data class DuplicateGroupUi(
 )
 
 /**
- * On-device ML Face Detection + Clustering (for Library -> People) and ML Duplicate Photo Detection.
- * 100% private: runs ML Kit Face Detection + MobileCLIP-S0 embeddings completely locally on device.
+ * On-device ML Face Detection + Clustering (for Library -> People) with Zero-Knowledge E2EE
+ * per-user cross-device sync (encrypted client-side with the user's Vault SearchKey) and
+ * ML Duplicate Photo Detection.
  */
 class FaceClusteringEngine(
     private val context: Context,
     private val api: PiksApiClient,
+    private val vaultManager: VaultManager,
     private val smartSearch: SmartSearchEngine,
     private val settingsStore: SettingsStore,
     private val scope: CoroutineScope,
@@ -287,7 +316,7 @@ class FaceClusteringEngine(
                     mediaIds = (named.mediaIds + u.mediaIds).distinct(),
                     faceKeys = (named.faceKeys + u.faceKeys).distinct(),
                     embedding = averageNormalized(named.embedding, u.embedding),
-                    exemplars = combineExemplars(exN, exU, sameKind = true, maxCount = 12),
+                    exemplars = combineExemplars(exN, exU, sameKind = true, maxCount = 16),
                     upperEmbedding = if (named.upperEmbedding.size == u.upperEmbedding.size && named.upperEmbedding.isNotEmpty()) {
                         averageNormalized(named.upperEmbedding, u.upperEmbedding)
                     } else {
@@ -312,7 +341,7 @@ class FaceClusteringEngine(
      * matching unnamed clusters using the newly named person's profile, and ensures none of
      * their photos remain listed under unnamed people.
      */
-    fun renamePerson(personId: String, newName: String): PersonCluster? {
+    fun renamePerson(personId: String, newName: String, knownLibraryItems: List<MediaItem> = emptyList()): PersonCluster? {
         val trimmed = newName.trim()
         var result: PersonCluster? = null
         val cropsToDelete = ArrayList<String>()
@@ -333,7 +362,7 @@ class FaceClusteringEngine(
                     target.exemplars.ifEmpty { listOf(target.embedding) },
                     current.exemplars.ifEmpty { listOf(current.embedding) },
                     sameKind = target.embeddingKind == current.embeddingKind,
-                    maxCount = 12,
+                    maxCount = 16,
                 )
                 val mergedUpper = if (target.upperEmbedding.size == current.upperEmbedding.size && target.upperEmbedding.isNotEmpty()) {
                     averageNormalized(target.upperEmbedding, current.upperEmbedding)
@@ -354,6 +383,9 @@ class FaceClusteringEngine(
                     customCover = target.customCover || current.customCover,
                     mediaIds = mergedMedia,
                     faceKeys = (target.faceKeys + current.faceKeys).distinct(),
+                    rejectedMediaIds = (target.rejectedMediaIds + current.rejectedMediaIds)
+                        .distinct()
+                        .filterNot { it in mergedMedia },
                     embedding = mergedCentroid,
                     exemplars = mergedExemplars,
                     upperEmbedding = mergedUpper,
@@ -376,7 +408,7 @@ class FaceClusteringEngine(
         }
         val namedIdForAsync = result?.id
         scope.launch(Dispatchers.IO) {
-            // Re-run guided pull with the user's exact persisted strictness & accessories setting
+            // Automatically enrich & re-match unnamed faces using the updated named person's profile
             if (trimmed.isNotEmpty() && namedIdForAsync != null) {
                 val userStrict = runCatching { settingsStore.faceGroupingStrictnessFlow.first() }.getOrDefault(FaceGroupingStrictness.BALANCED)
                 val userAcc = runCatching { settingsStore.faceMatchAccessoriesFlow.first() }.getOrDefault(false)
@@ -390,9 +422,296 @@ class FaceClusteringEngine(
             }
             cropsToDelete.forEach { runCatching { File(it).delete() } }
             savePersistedStore()
+            pushToServer()
+            // Automatically scan any remaining unscanned photos/videos with the newly named person as anchor
+            if (trimmed.isNotEmpty() && knownLibraryItems.isNotEmpty()) {
+                scanLibrary(knownLibraryItems, forceRescan = false, preserveNamed = true)
+            }
         }
         publishPeople()
         return result
+    }
+
+    /**
+     * Fixes a wrongly detected photo/video inside a person's gallery:
+     * - Moves it to an existing person (`targetPersonId`),
+     * - Splits it out into a new named person (`newPersonName`), or
+     * - Removes it from `fromPersonId` ("Not this person") and marks it rejected for that person so it won't re-attach.
+     * Also extracts the face embedding to train the destination person's profile and pushes E2EE sync.
+     */
+    suspend fun reassignMediaFromPerson(
+        fromPersonId: String,
+        item: MediaItem,
+        targetPersonId: String? = null,
+        newPersonName: String? = null,
+    ): PersonCluster? = withContext(Dispatchers.Default) {
+        val mediaId = item.id
+        val cleanNewName = newPersonName?.trim().orEmpty()
+        val hasTarget = !targetPersonId.isNullOrBlank() || cleanNewName.isNotEmpty()
+
+        // Extract face crop & embedding from the photo/video so the destination person learns from this correction
+        var extractedCropFile: File? = null
+        var extractedVec: List<Float>? = null
+        var extractedKind = "clip"
+        if (hasTarget) {
+            val bmp = smartSearch.loadDecryptedThumbnail(item)
+            if (bmp != null) {
+                try {
+                    val rects = detectFaceRects(bmp)
+                    val chosen = if (rects.isNotEmpty()) {
+                        cropFaceWithPadding(bmp, rects.maxBy { it.width() * it.height() }, padRatio = 0.28f)
+                    } else {
+                        null
+                    } ?: centerSquare160(bmp)
+                    try {
+                        val clipVec = smartSearch.encodeFaceCropEmbedding(chosen)
+                        extractedKind = if (clipVec != null) "clip" else "desc"
+                        extractedVec = (clipVec ?: computeColorStructureDescriptor(chosen)).toList()
+                        val f = File(cropsDir, "fix_${mediaId.take(12)}_${System.currentTimeMillis()}.jpg")
+                        FileOutputStream(f).use { out -> chosen.compress(Bitmap.CompressFormat.JPEG, 88, out) }
+                        extractedCropFile = f
+                    } finally {
+                        if (chosen !== bmp) chosen.recycle()
+                    }
+                } finally {
+                    bmp.recycle()
+                }
+            }
+        }
+
+        var updatedSource: PersonCluster? = null
+        var removedSourceCrop: String? = null
+        var usedCropFile = false
+
+        synchronized(this@FaceClusteringEngine) {
+            val srcIdx = clusters.indexOfFirst { it.id == fromPersonId }
+            if (srcIdx < 0) return@synchronized
+            val src = clusters[srcIdx]
+            val movedKeys = src.faceKeys.filter { it.substringBefore('@') == mediaId }
+            val remainingMedia = src.mediaIds.filterNot { it == mediaId }
+            val remainingKeys = src.faceKeys.filterNot { it.substringBefore('@') == mediaId }
+            val nextRejected = (src.rejectedMediaIds + mediaId).distinct()
+
+            if (remainingMedia.isEmpty() && src.name.isBlank()) {
+                removedSourceCrop = src.cropPath
+                clusters.removeAt(srcIdx)
+            } else {
+                val nextSrc = src.copy(
+                    mediaIds = remainingMedia,
+                    faceKeys = remainingKeys,
+                    rejectedMediaIds = nextRejected,
+                )
+                clusters[srcIdx] = nextSrc
+                updatedSource = nextSrc
+            }
+
+            if (hasTarget) {
+                val destIdx = when {
+                    !targetPersonId.isNullOrBlank() -> clusters.indexOfFirst { it.id == targetPersonId }
+                    cleanNewName.isNotEmpty() -> clusters.indexOfFirst { it.name.equals(cleanNewName, ignoreCase = true) }
+                    else -> -1
+                }
+                if (destIdx >= 0) {
+                    val dest = clusters[destIdx]
+                    val nextMedia = if (mediaId in dest.mediaIds) dest.mediaIds else dest.mediaIds + mediaId
+                    val nextKeys = (dest.faceKeys + movedKeys).distinct()
+                    val nextRej = dest.rejectedMediaIds.filterNot { it == mediaId }
+                    val vec = extractedVec
+                    val nextExemplars = if (vec != null && dest.embeddingKind == extractedKind && dest.embedding.size == vec.size) {
+                        combineExemplars(dest.exemplars.ifEmpty { listOf(dest.embedding) }, listOf(vec), sameKind = true, maxCount = 16)
+                    } else {
+                        dest.exemplars
+                    }
+                    val nextEmbedding = if (vec != null && dest.embeddingKind == extractedKind && dest.embedding.size == vec.size) {
+                        averageNormalized(dest.embedding, vec)
+                    } else {
+                        dest.embedding
+                    }
+                    clusters[destIdx] = dest.copy(
+                        mediaIds = nextMedia,
+                        faceKeys = nextKeys,
+                        rejectedMediaIds = nextRej,
+                        embedding = nextEmbedding,
+                        exemplars = nextExemplars,
+                    )
+                } else if (cleanNewName.isNotEmpty() && extractedCropFile != null) {
+                    usedCropFile = true
+                    val vec = extractedVec ?: src.embedding
+                    clusters += PersonCluster(
+                        id = "person_${UUID.randomUUID().toString().take(8)}",
+                        name = cleanNewName,
+                        cropPath = extractedCropFile!!.absolutePath,
+                        mediaIds = listOf(mediaId),
+                        faceKeys = movedKeys,
+                        embedding = vec,
+                        embeddingKind = if (extractedVec != null) extractedKind else src.embeddingKind,
+                        exemplars = listOf(vec),
+                    )
+                }
+            }
+        }
+
+        if (!usedCropFile) {
+            extractedCropFile?.let { runCatching { it.delete() } }
+        }
+        removedSourceCrop?.let { runCatching { File(it).delete() } }
+        savePersistedStore()
+        publishPeople()
+        pushToServer()
+        updatedSource
+    }
+
+    /**
+     * Zero-Knowledge E2EE People Sync (Pull): downloads the user's encrypted People blob from
+     * `/api/media/people-sync`, decrypts locally with SearchKey = HKDF(MasterKey, "piks-search-index-v1"),
+     * restores missing cover portrait JPEGs, and merges synced named people cleanly with local clusters.
+     */
+    suspend fun syncFromServer() = withContext(Dispatchers.IO) {
+        val mk = vaultManager.getMasterKeyCopy() ?: return@withContext
+        try {
+            val searchKey = PiksCryptoEngine.deriveSearchSubkey(mk)
+            val resp = runCatching { api.getPeopleSync() }.getOrNull() ?: return@withContext
+            if (!resp.synced || resp.encryptedBlobB64.isNullOrBlank() || resp.ivB64.isNullOrBlank()) {
+                // If this device already has named people, push them up so other devices get them
+                val hasLocalNamed = synchronized(this@FaceClusteringEngine) { clusters.any { it.name.isNotBlank() } }
+                if (hasLocalNamed) pushToServer()
+                return@withContext
+            }
+            val iv = PiksCryptoEngine.fromBase64(resp.ivB64)
+            val cipher = PiksCryptoEngine.fromBase64(resp.encryptedBlobB64)
+            val plainBytes = PiksCryptoEngine.aesGcmDecrypt(searchKey, iv, cipher)
+            val payload = json.decodeFromString(SyncedPeoplePayload.serializer(), plainBytes.toString(Charsets.UTF_8))
+            var mergedAny = false
+            synchronized(this@FaceClusteringEngine) {
+                for (rec in payload.people) {
+                    if (rec.name.isBlank() || rec.mediaIds.isEmpty()) continue
+                    val existingIdx = clusters.indexOfFirst {
+                        it.id == rec.id || (it.name.isNotBlank() && it.name.equals(rec.name, ignoreCase = true))
+                    }
+                    // Restore synced portrait JPEG locally if needed
+                    fun restoreCropFile(): String? {
+                        val b64 = rec.cropJpegB64 ?: return null
+                        return runCatching {
+                            val bytes = PiksCryptoEngine.fromBase64(b64)
+                            val f = File(cropsDir, "sync_${rec.id.take(12)}_${bytes.size}.jpg")
+                            if (!f.exists()) f.writeBytes(bytes)
+                            f.absolutePath
+                        }.getOrNull()
+                    }
+                    if (existingIdx >= 0) {
+                        val local = clusters[existingIdx]
+                        val mergedMedia = (local.mediaIds + rec.mediaIds).distinct()
+                            .filterNot { it in local.rejectedMediaIds || it in rec.rejectedMediaIds }
+                        val mergedKeys = (local.faceKeys + rec.faceKeys).distinct()
+                        val mergedRej = (local.rejectedMediaIds + rec.rejectedMediaIds).distinct()
+                        val sameKind = local.embeddingKind == rec.embeddingKind && local.embedding.size == rec.embedding.size && rec.embedding.isNotEmpty()
+                        val mergedEx = if (sameKind) {
+                            combineExemplars(
+                                local.exemplars.ifEmpty { listOf(local.embedding) },
+                                rec.exemplars.ifEmpty { listOf(rec.embedding) },
+                                sameKind = true,
+                                maxCount = 16,
+                            )
+                        } else {
+                            local.exemplars
+                        }
+                        val nextCrop = if (!local.customCover && rec.customCover) {
+                            restoreCropFile() ?: local.cropPath
+                        } else if (!File(local.cropPath).exists()) {
+                            restoreCropFile() ?: local.cropPath
+                        } else {
+                            local.cropPath
+                        }
+                        clusters[existingIdx] = local.copy(
+                            name = local.name.ifBlank { rec.name },
+                            cropPath = nextCrop,
+                            customCover = local.customCover || rec.customCover,
+                            mediaIds = mergedMedia,
+                            faceKeys = mergedKeys,
+                            rejectedMediaIds = mergedRej,
+                            exemplars = mergedEx,
+                        )
+                        mergedAny = true
+                    } else {
+                        val restored = restoreCropFile() ?: continue
+                        clusters += PersonCluster(
+                            id = rec.id,
+                            name = rec.name,
+                            cropPath = restored,
+                            mediaIds = rec.mediaIds,
+                            faceKeys = rec.faceKeys,
+                            rejectedMediaIds = rec.rejectedMediaIds,
+                            embedding = rec.embedding,
+                            embeddingKind = rec.embeddingKind,
+                            exemplars = rec.exemplars.ifEmpty { if (rec.embedding.isNotEmpty()) listOf(rec.embedding) else emptyList() },
+                            upperEmbedding = rec.upperEmbedding,
+                            customCover = rec.customCover,
+                        )
+                        mergedAny = true
+                    }
+                }
+                if (mergedAny) {
+                    enforceNamedFaceExclusivityLocked()
+                }
+            }
+            if (mergedAny) {
+                savePersistedStore()
+                publishPeople()
+            }
+            _state.update { it.copy(syncedWithAccount = true) }
+        } catch (_: Exception) {
+            // Non-fatal; stays local if offline or server predates people-sync
+        } finally {
+            mk.fill(0)
+        }
+    }
+
+    /** Zero-Knowledge E2EE People Sync (Push): encrypts all named people + 160px cover portraits with SearchKey. */
+    suspend fun pushToServer() = withContext(Dispatchers.IO) {
+        val mk = vaultManager.getMasterKeyCopy() ?: return@withContext
+        try {
+            val namedSnapshot = synchronized(this@FaceClusteringEngine) {
+                clusters.filter { it.name.isNotBlank() && it.mediaIds.isNotEmpty() }
+            }
+            val records = namedSnapshot.take(120).map { p ->
+                val cropB64 = runCatching {
+                    val f = File(p.cropPath)
+                    if (f.exists() && f.length() in 1..120_000L) {
+                        PiksCryptoEngine.toBase64(f.readBytes())
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+                SyncedPersonRecord(
+                    id = p.id,
+                    name = p.name,
+                    mediaIds = p.mediaIds,
+                    faceKeys = p.faceKeys,
+                    rejectedMediaIds = p.rejectedMediaIds,
+                    embedding = p.embedding,
+                    embeddingKind = p.embeddingKind,
+                    exemplars = p.exemplars.take(16),
+                    upperEmbedding = p.upperEmbedding,
+                    customCover = p.customCover,
+                    cropJpegB64 = cropB64,
+                )
+            }
+            val payload = SyncedPeoplePayload(
+                version = 1,
+                updatedAtMs = System.currentTimeMillis(),
+                people = records,
+            )
+            val plainBytes = json.encodeToString(payload).toByteArray(Charsets.UTF_8)
+            val searchKey = PiksCryptoEngine.deriveSearchSubkey(mk)
+            val iv = PiksCryptoEngine.randomBytes(12)
+            val cipher = PiksCryptoEngine.aesGcmEncrypt(searchKey, iv, plainBytes)
+            api.putPeopleSync(PiksCryptoEngine.toBase64(cipher), PiksCryptoEngine.toBase64(iv))
+            _state.update { it.copy(syncedWithAccount = true) }
+        } catch (_: Exception) {
+            // Non-fatal; retries on next edit or scan
+        } finally {
+            mk.fill(0)
+        }
     }
 
     /**
@@ -434,6 +753,7 @@ class FaceClusteringEngine(
             }
             savePersistedStore()
             publishPeople()
+            pushToServer()
             updated
         } finally {
             bmp.recycle()
@@ -450,7 +770,7 @@ class FaceClusteringEngine(
         return scaled
     }
 
-    fun clearAll() {
+    fun clearAll(alsoClearServer: Boolean = false) {
         scanJob?.cancel()
         scope.launch(Dispatchers.IO) {
             synchronized(this@FaceClusteringEngine) {
@@ -459,36 +779,53 @@ class FaceClusteringEngine(
             }
             runCatching { storeFile.delete() }
             runCatching { cropsDir.listFiles()?.forEach { it.delete() } }
+            if (alsoClearServer) {
+                runCatching { api.deletePeopleSync() }
+            }
             _state.value = PeopleUiState()
         }
     }
 
-    fun scanLibrary(items: List<MediaItem>, forceRescan: Boolean = false) {
+    fun scanLibrary(items: List<MediaItem>, forceRescan: Boolean = false, preserveNamed: Boolean = true) {
         if (items.isEmpty()) return
         if (scanJob?.isActive == true && !forceRescan) return
         scanJob?.cancel()
         scanJob = scope.launch(Dispatchers.Default) {
+            // Pull any encrypted named people synced from the user's other devices before scanning
+            if (!forceRescan || preserveNamed) {
+                syncFromServer()
+            }
             val strictness = runCatching { settingsStore.faceGroupingStrictnessFlow.first() }.getOrDefault(FaceGroupingStrictness.BALANCED)
             val matchAccessories = runCatching { settingsStore.faceMatchAccessoriesFlow.first() }.getOrDefault(false)
 
             if (forceRescan) {
-                // Preserve user-named people (names, custom covers, verified photos/faces, and learned exemplars)
-                // as guiding anchors; clear unnamed clusters & scannedIds so multi-person photos/videos still
-                // recognize all other distinct unnamed faces without duplicating the already-named person!
-                val keptCropPaths = HashSet<String>()
-                synchronized(this@FaceClusteringEngine) {
-                    val namedAnchors = clusters.filter { it.name.isNotBlank() }
-                    clusters.clear()
-                    clusters.addAll(namedAnchors)
-                    for (anchor in namedAnchors) {
-                        keptCropPaths.add(anchor.cropPath)
+                if (preserveNamed) {
+                    // Keep user-named people (names, custom covers, verified photos/faces, and learned exemplars)
+                    // as guiding anchors; clear unnamed clusters & scannedIds so multi-person photos/videos still
+                    // recognize all other distinct unnamed faces without duplicating the already-named person!
+                    val keptCropPaths = HashSet<String>()
+                    synchronized(this@FaceClusteringEngine) {
+                        val namedAnchors = clusters.filter { it.name.isNotBlank() }
+                        clusters.clear()
+                        clusters.addAll(namedAnchors)
+                        for (anchor in namedAnchors) {
+                            keptCropPaths.add(anchor.cropPath)
+                        }
+                        scannedIds.clear()
                     }
-                    scannedIds.clear()
-                }
-                runCatching {
-                    cropsDir.listFiles()?.forEach { f ->
-                        if (f.absolutePath !in keptCropPaths) f.delete()
+                    runCatching {
+                        cropsDir.listFiles()?.forEach { f ->
+                            if (f.absolutePath !in keptCropPaths) f.delete()
+                        }
                     }
+                } else {
+                    // Start Fresh: clear all names, groups, and server sync blob, then re-detect from scratch
+                    synchronized(this@FaceClusteringEngine) {
+                        clusters.clear()
+                        scannedIds.clear()
+                    }
+                    runCatching { cropsDir.listFiles()?.forEach { it.delete() } }
+                    runCatching { api.deletePeopleSync() }
                 }
             }
             // Include BOTH photos AND videos (video thumbnails are decrypted & decoded locally)
@@ -570,6 +907,7 @@ class FaceClusteringEngine(
                 val cleanupCrops = synchronized(this@FaceClusteringEngine) { enforceNamedFaceExclusivityLocked() }
                 cleanupCrops.forEach { runCatching { File(it).delete() } }
                 savePersistedStore()
+                pushToServer()
             } finally {
                 publishPeople()
                 _state.update { it.copy(scanning = false) }
@@ -615,6 +953,7 @@ class FaceClusteringEngine(
                 val c = clusters[i]
                 if (namedOnly && c.name.isBlank()) continue
                 if (!namedOnly && c.name.isNotBlank()) continue
+                if (mediaId in c.rejectedMediaIds) continue
                 if (c.embeddingKind != kind || c.embedding.size != vec.size) continue
                 val exList = c.exemplars.ifEmpty { listOf(c.embedding) }
                 var maxFull = cosine(vec, c.embedding)
@@ -660,7 +999,7 @@ class FaceClusteringEngine(
                 val n = existing.mediaIds.size.coerceAtLeast(1).toFloat()
                 val avg = FloatArray(vec.size) { k -> (existing.embedding[k] * n + vec[k]) / (n + 1f) }
                 normalizeInPlace(avg)
-                val maxEx = if (existing.name.isNotBlank()) 12 else 6
+                val maxEx = if (existing.name.isNotBlank()) 16 else 6
                 val nextExemplars = existing.exemplars.ifEmpty { listOf(existing.embedding) }.toMutableList()
                 if (nextExemplars.size < maxEx && nextExemplars.all { cosine(vec, it) < 0.90f }) {
                     nextExemplars.add(vec.toList())

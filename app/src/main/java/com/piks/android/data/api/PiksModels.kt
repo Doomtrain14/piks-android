@@ -556,6 +556,20 @@ data class SearchIndexSyncResponse(
 )
 
 @Serializable
+data class PeopleSyncResponse(
+    val synced: Boolean = false,
+    val encryptedBlobB64: String? = null,
+    val ivB64: String? = null,
+    val updatedAt: String? = null,
+)
+
+@Serializable
+data class PeopleSyncPutResponse(
+    val ok: Boolean = true,
+    val updatedAt: String = "",
+)
+
+@Serializable
 data class CloudSubscriptionPlan(
     val tier: String,
     val name: String,

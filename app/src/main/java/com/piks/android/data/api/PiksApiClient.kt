@@ -515,6 +515,23 @@ class PiksApiClient(
         requestJson("DELETE", "/api/media/search-index", serializer = OkResponse.serializer())
     }
 
+    // --- Zero-Knowledge Encrypted People Sync ---
+
+    suspend fun getPeopleSync(): PeopleSyncResponse =
+        requestJson("GET", "/api/media/people-sync", serializer = PeopleSyncResponse.serializer())
+
+    suspend fun putPeopleSync(encryptedBlobB64: String, ivB64: String): PeopleSyncPutResponse {
+        val body = buildJsonObject {
+            put("encryptedBlobB64", encryptedBlobB64)
+            put("ivB64", ivB64)
+        }
+        return requestJson("PUT", "/api/media/people-sync", body, PeopleSyncPutResponse.serializer())
+    }
+
+    suspend fun deletePeopleSync() {
+        requestJson("DELETE", "/api/media/people-sync", serializer = OkResponse.serializer())
+    }
+
     // --- Raw binary fetches (used for decryption, downloads & ExoPlayer streaming) ---
 
     suspend fun fetchBytes(url: String): ByteArray = withContext(Dispatchers.IO) {

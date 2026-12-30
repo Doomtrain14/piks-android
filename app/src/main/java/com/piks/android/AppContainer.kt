@@ -203,6 +203,7 @@ class AppContainer(context: Context) {
     val faceClustering = FaceClusteringEngine(
         context = appContext,
         api = api,
+        vaultManager = vaultManager,
         smartSearch = smartSearch,
         settingsStore = settingsStore,
         scope = appScope,
