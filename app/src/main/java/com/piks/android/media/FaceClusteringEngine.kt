@@ -36,6 +36,7 @@ import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 @Serializable
@@ -86,8 +87,16 @@ private data class PersistedPeopleStore(
     val clusters: List<PersonCluster> = emptyList(),
 )
 
+data class SuggestedPersonMatch(
+    val targetPersonId: String,
+    val name: String,
+    val cropPath: String,
+    val similarityPct: Int,
+)
+
 data class PeopleUiState(
     val people: List<PersonCluster> = emptyList(),
+    val suggestionsByUnnamedId: Map<String, SuggestedPersonMatch> = emptyMap(),
     val scanning: Boolean = false,
     val scannedCount: Int = 0,
     val totalToScan: Int = 0,
@@ -140,6 +149,15 @@ class FaceClusteringEngine(
         scope.launch(Dispatchers.IO) { loadPersistedStore() }
     }
 
+    /** Resolves a persisted crop path resiliently by filename inside `cropsDir` if the prefix changed. */
+    private fun resolveExistingCropPath(rawPath: String): String? {
+        val direct = File(rawPath)
+        if (direct.exists()) return direct.absolutePath
+        val byName = File(cropsDir, direct.name)
+        if (byName.exists()) return byName.absolutePath
+        return null
+    }
+
     private fun loadPersistedStore() {
         if (!storeFile.exists()) return
         runCatching {
@@ -149,11 +167,27 @@ class FaceClusteringEngine(
                 scannedIds.clear()
                 scannedIds.addAll(data.scannedMediaIds)
                 clusters.clear()
-                clusters.addAll(data.clusters.filter { File(it.cropPath).exists() && it.mediaIds.isNotEmpty() })
+                for (cl in data.clusters) {
+                    if (cl.mediaIds.isEmpty()) continue
+                    val resolved = resolveExistingCropPath(cl.cropPath) ?: continue
+                    clusters += if (resolved != cl.cropPath) cl.copy(cropPath = resolved) else cl
+                }
                 removedCrops = enforceNamedFaceExclusivityLocked()
             }
-            removedCrops.forEach { runCatching { File(it).delete() } }
+            removedCrops.forEach { safeDeleteUnusedCrop(it) }
             publishPeople()
+        }
+    }
+
+    private fun safeDeleteUnusedCrop(path: String) {
+        val targetName = File(path).name
+        if (targetName.isBlank()) return
+        val stillUsed = synchronized(this) {
+            clusters.any { File(it.cropPath).name == targetName }
+        }
+        if (!stillUsed) {
+            runCatching { File(path).delete() }
+            runCatching { File(cropsDir, targetName).delete() }
         }
     }
 
@@ -172,15 +206,78 @@ class FaceClusteringEngine(
         }
     }
 
+    private fun computeSuggestionsLocked(sorted: List<PersonCluster>): Map<String, SuggestedPersonMatch> {
+        val named = sorted.filter { it.name.isNotBlank() && it.embedding.isNotEmpty() }
+        if (named.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<String, SuggestedPersonMatch>()
+        for (u in sorted) {
+            if (u.name.isNotBlank() || u.embedding.isEmpty()) continue
+            val exU = u.exemplars.ifEmpty { listOf(u.embedding) }
+            val minThresh = if (u.embeddingKind == "clip") 0.56f else 0.72f
+            var bestTarget: PersonCluster? = null
+            var bestSim = -1f
+            for (n in named) {
+                if (n.embeddingKind != u.embeddingKind || n.embedding.size != u.embedding.size) continue
+                // Skip if user previously rejected all items of this unnamed cluster for this named person
+                if (u.mediaIds.isNotEmpty() && u.mediaIds.all { it in n.rejectedMediaIds }) continue
+                val exN = n.exemplars.ifEmpty { listOf(n.embedding) }
+                var maxSim = cosineLists(u.embedding, n.embedding)
+                for (vu in exU) {
+                    for (vn in exN) {
+                        if (vu.size == vn.size) {
+                            val s = cosineLists(vu, vn)
+                            if (s > maxSim) maxSim = s
+                        }
+                    }
+                }
+                if (u.upperEmbedding.isNotEmpty() && u.upperEmbedding.size == n.upperEmbedding.size) {
+                    val uSim = cosineLists(u.upperEmbedding, n.upperEmbedding) * 0.94f
+                    if (uSim > maxSim) maxSim = uSim
+                }
+                if (maxSim >= minThresh && maxSim > bestSim) {
+                    bestSim = maxSim
+                    bestTarget = n
+                }
+            }
+            if (bestTarget != null) {
+                val pct = (bestSim * 100f).roundToInt().coerceIn(50, 99)
+                result[u.id] = SuggestedPersonMatch(
+                    targetPersonId = bestTarget.id,
+                    name = bestTarget.name,
+                    cropPath = bestTarget.cropPath,
+                    similarityPct = pct,
+                )
+            }
+        }
+        return result
+    }
+
+    /** Dismisses a "Probably <Name>?" suggestion so it won't be suggested again for that unnamed person. */
+    fun dismissSuggestion(unnamedId: String, rejectedNamedId: String) {
+        synchronized(this) {
+            val u = clusters.firstOrNull { it.id == unnamedId } ?: return
+            val nIdx = clusters.indexOfFirst { it.id == rejectedNamedId }
+            if (nIdx < 0) return
+            val n = clusters[nIdx]
+            clusters[nIdx] = n.copy(rejectedMediaIds = (n.rejectedMediaIds + u.mediaIds).distinct())
+        }
+        scope.launch(Dispatchers.IO) {
+            savePersistedStore()
+            pushToServer()
+        }
+        publishPeople()
+    }
+
     private fun publishPeople() {
-        val sorted = synchronized(this) {
-            clusters.sortedWith(
+        val (sorted, suggestions) = synchronized(this) {
+            val s = clusters.sortedWith(
                 compareByDescending<PersonCluster> { it.name.isNotBlank() }
                     .thenByDescending { it.mediaIds.size }
                     .thenBy { it.name.lowercase() },
             )
+            s to computeSuggestionsLocked(s)
         }
-        _state.update { it.copy(people = sorted) }
+        _state.update { it.copy(people = sorted, suggestionsByUnnamedId = suggestions) }
     }
 
     /**
@@ -801,21 +898,23 @@ class FaceClusteringEngine(
             if (forceRescan) {
                 if (preserveNamed) {
                     // Keep user-named people (names, custom covers, verified photos/faces, and learned exemplars)
-                    // as guiding anchors; clear unnamed clusters & scannedIds so multi-person photos/videos still
-                    // recognize all other distinct unnamed faces without duplicating the already-named person!
-                    val keptCropPaths = HashSet<String>()
+                    // as guiding anchors; compare kept files strictly by FILENAME (never raw path strings!)
+                    // and NEVER delete custom `cover_*` portraits during a preserveNamed rescan!
+                    val keptCropNames = HashSet<String>()
                     synchronized(this@FaceClusteringEngine) {
                         val namedAnchors = clusters.filter { it.name.isNotBlank() }
                         clusters.clear()
                         clusters.addAll(namedAnchors)
                         for (anchor in namedAnchors) {
-                            keptCropPaths.add(anchor.cropPath)
+                            keptCropNames.add(File(anchor.cropPath).name)
                         }
                         scannedIds.clear()
                     }
                     runCatching {
                         cropsDir.listFiles()?.forEach { f ->
-                            if (f.absolutePath !in keptCropPaths) f.delete()
+                            if (f.name !in keptCropNames && !f.name.startsWith("cover_")) {
+                                f.delete()
+                            }
                         }
                     }
                 } else {
@@ -828,9 +927,9 @@ class FaceClusteringEngine(
                     runCatching { api.deletePeopleSync() }
                 }
             }
-            // Include BOTH photos AND videos (video thumbnails are decrypted & decoded locally)
+            // Include BOTH photos AND videos (excluding anything in Trash)
             val pending = synchronized(this@FaceClusteringEngine) {
-                items.filter { it.id !in scannedIds }.take(400)
+                items.filter { it.deletedAt.isNullOrBlank() && it.id !in scannedIds }.take(400)
             }
             if (pending.isEmpty()) {
                 val removed = synchronized(this@FaceClusteringEngine) { enforceNamedFaceExclusivityLocked() }
@@ -1248,19 +1347,29 @@ class FaceClusteringEngine(
         return vec
     }
 
-    // --- ML Duplicate Photo Detection ---
+    // --- ML Duplicate Photo Detection (excludes all items currently in Trash) ---
 
     suspend fun scanDuplicates(knownItems: List<MediaItem>): List<DuplicateGroupUi> = withContext(Dispatchers.Default) {
+        val trashedIds = HashSet<String>()
+        val activeKnown = ArrayList<MediaItem>()
         val itemMap = LinkedHashMap<String, MediaItem>()
-        for (it in knownItems) itemMap[it.id] = it
+        for (it in knownItems) {
+            if (!it.deletedAt.isNullOrBlank()) {
+                trashedIds.add(it.id)
+            } else {
+                activeKnown += it
+                itemMap[it.id] = it
+            }
+        }
 
         val groups = ArrayList<DuplicateGroupUi>()
         val usedIds = HashSet<String>()
 
-        // 1. Server exact blind-index hash duplicates
+        // 1. Server exact blind-index hash duplicates (server already filters deleted_at IS NULL; double-guard here)
         runCatching { api.getDuplicates().groups }.getOrDefault(emptyList()).forEach { dto ->
-            if (dto.items.size > 1) {
-                val sorted = dto.items.sortedByDescending { it.effectiveSizeBytes }
+            val liveItems = dto.items.filter { it.deletedAt.isNullOrBlank() }
+            if (liveItems.size > 1) {
+                val sorted = liveItems.sortedByDescending { it.effectiveSizeBytes }
                 sorted.forEach { itemMap[it.id] = it; usedIds.add(it.id) }
                 groups += DuplicateGroupUi(
                     id = dto.id,
@@ -1271,8 +1380,9 @@ class FaceClusteringEngine(
             }
         }
 
-        // 2. On-device MobileCLIP-S0 ML near-duplicate detection (cosine >= 0.945)
+        // 2. On-device MobileCLIP-S0 ML near-duplicate detection (cosine >= 0.945), strictly skipping trashed items
         val mlPairs = smartSearch.findMlDuplicatePairs(minCosine = 0.945f)
+            .filter { (a, b, _) -> a !in trashedIds && b !in trashedIds }
         if (mlPairs.isNotEmpty()) {
             val parent = HashMap<String, String>()
             val simMap = HashMap<String, Float>()
@@ -1299,7 +1409,15 @@ class FaceClusteringEngine(
             for ((root, ids) in buckets) {
                 if (ids.size < 2) continue
                 val resolved = ids.mapNotNull { id ->
-                    itemMap[id] ?: runCatching { api.getMedia(id) }.getOrNull()?.also { itemMap[id] = it }
+                    if (id in trashedIds) return@mapNotNull null
+                    val m = itemMap[id] ?: runCatching { api.getMedia(id) }.getOrNull()
+                    if (m == null || !m.deletedAt.isNullOrBlank()) {
+                        trashedIds.add(id)
+                        null
+                    } else {
+                        itemMap[id] = m
+                        m
+                    }
                 }.sortedByDescending { it.effectiveSizeBytes }
                 if (resolved.size > 1) {
                     resolved.forEach { usedIds.add(it.id) }
@@ -1313,8 +1431,8 @@ class FaceClusteringEngine(
             }
         }
 
-        // 3. Perceptual dHash fallback across photos not yet matched (catches near-duplicates even without CLIP!)
-        val remaining = knownItems.filter { !it.isVideo && it.id !in usedIds }.take(100)
+        // 3. Perceptual dHash fallback across active non-trashed photos not yet matched
+        val remaining = activeKnown.filter { !it.isVideo && it.id !in usedIds }.take(100)
         if (remaining.size >= 2) {
             val hashed = ArrayList<Pair<MediaItem, Long>>()
             for (item in remaining) {

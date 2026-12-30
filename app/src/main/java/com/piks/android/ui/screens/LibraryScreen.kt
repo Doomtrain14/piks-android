@@ -405,7 +405,10 @@ fun LibraryScreen(
                     updated
                 },
                 onOpenGroupingSettings = onOpenSettings,
-                onRescan = { faceClustering.scanLibrary(allKnownItems, forceRescan = true) },
+                onDismissSuggestion = { unnamedId, namedId ->
+                    faceClustering.dismissSuggestion(unnamedId, namedId)
+                },
+                onRescan = { faceClustering.scanLibrary(allKnownItems, forceRescan = true, preserveNamed = true) },
                 onOpenLightbox = onOpenLightbox,
                 onBack = {
                     if (selectedPerson != null) selectedPerson = null else subView = LibrarySubView.HOME
@@ -971,6 +974,7 @@ private fun LibraryPeopleSubView(
     onRenamePerson: (String, String) -> PersonCluster?,
     onReassignMedia: suspend (fromPersonId: String, item: MediaItem, targetPersonId: String?, newPersonName: String?) -> PersonCluster?,
     onSetPersonCover: suspend (String, MediaItem) -> PersonCluster?,
+    onDismissSuggestion: (unnamedId: String, rejectedNamedId: String) -> Unit = { _, _ -> },
     onOpenGroupingSettings: () -> Unit,
     onRescan: () -> Unit,
     onOpenLightbox: (List<MediaItem>, Int) -> Unit,
@@ -1129,6 +1133,76 @@ private fun LibraryPeopleSubView(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = c.accent,
                                 )
+                            }
+                        }
+
+                        // "Probably <Name>? · XX%" suggestion banner inside an unnamed person's detail view
+                        val activeSuggestion = if (activePerson.name.isBlank()) {
+                            peopleState.suggestionsByUnnamedId[activePerson.id]
+                        } else {
+                            null
+                        }
+                        if (activeSuggestion != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.accentSoft)
+                                    .border(1.dp, c.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                AsyncImage(
+                                    model = File(activeSuggestion.cropPath),
+                                    imageLoader = imageLoader,
+                                    contentDescription = activeSuggestion.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .border(1.5.dp, c.accent, CircleShape),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Probably ${activeSuggestion.name}?",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = c.ink,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${activeSuggestion.similarityPct}% similarity",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.accentInk,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(c.accent)
+                                        .clickable {
+                                            val merged = onRenamePerson(activePerson.id, activeSuggestion.name)
+                                            if (merged != null) onSelectPerson(merged)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Accept", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(c.surface)
+                                        .border(1.dp, c.border, CircleShape)
+                                        .clickable {
+                                            onDismissSuggestion(activePerson.id, activeSuggestion.targetPersonId)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text("No", style = MaterialTheme.typography.labelSmall, color = c.muted, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
@@ -1368,9 +1442,10 @@ private fun LibraryPeopleSubView(
                             }
                         }
                         itemsIndexed(unnamedPeople, key = { _, p -> "unnamed_${p.id}" }) { idx, person ->
+                            val suggestion = peopleState.suggestionsByUnnamedId[person.id]
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier
                                     .piksBubbleReveal(
                                         itemKey = "unnamed_${person.id}",
@@ -1384,27 +1459,66 @@ private fun LibraryPeopleSubView(
                                 AsyncImage(
                                     model = File(person.cropPath),
                                     imageLoader = imageLoader,
-                                    contentDescription = "Unnamed person",
+                                    contentDescription = suggestion?.let { "Probably ${it.name}" } ?: "Unnamed person",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(1f)
                                         .clip(CircleShape)
-                                        .border(1.5.dp, c.borderStrong, CircleShape),
+                                        .border(
+                                            1.5.dp,
+                                            if (suggestion != null) c.accent.copy(alpha = 0.65f) else c.borderStrong,
+                                            CircleShape,
+                                        ),
                                 )
-                                Text(
-                                    text = "Add name",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = c.muted,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${person.photoCount} ${if (person.photoCount == 1) "photo" else "photos"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.subtle,
-                                )
+                                if (suggestion != null) {
+                                    Text(
+                                        text = "Probably ${suggestion.name}?",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.accent,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Text(
+                                        text = "${suggestion.similarityPct}% · ${person.photoCount} ${if (person.photoCount == 1) "item" else "items"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.muted,
+                                        maxLines = 1,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(c.accentSoft)
+                                            .border(1.dp, c.accent.copy(alpha = 0.35f), CircleShape)
+                                            .clickable {
+                                                onRenamePerson(person.id, suggestion.name)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                                    ) {
+                                        Text(
+                                            text = "Accept",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.accentInk,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = "Add name",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = c.muted,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${person.photoCount} ${if (person.photoCount == 1) "item" else "items"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.subtle,
+                                    )
+                                }
                             }
                         }
                     }
