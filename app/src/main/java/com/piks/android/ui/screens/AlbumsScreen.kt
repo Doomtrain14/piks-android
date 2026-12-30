@@ -70,6 +70,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -106,6 +108,8 @@ import kotlinx.coroutines.launch
 import com.piks.android.ui.components.EmptyStateArtwork
 import com.piks.android.ui.components.EmptyStateKind
 import com.piks.android.ui.components.FormatUtils
+import com.piks.android.ui.components.LocalBottomBarClearance
+import com.piks.android.ui.components.LocalTopBarClearance
 import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksControlHeight
 import com.piks.android.ui.components.PiksPrimaryButton
@@ -216,15 +220,34 @@ fun AlbumsScreen(
     val cardShape = if (roundedGridCorners) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)
     val albumRevealKey = remember(sortMode, albumGridColumns) { "albums_${sortMode.name}_$albumGridColumns" }
 
+    val topClearance = LocalTopBarClearance.current
+    val bottomClearance = LocalBottomBarClearance.current
+    val refreshState = rememberPullToRefreshState()
+
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = onRefresh,
+        state = refreshState,
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = refreshState,
+                isRefreshing = refreshing,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = topClearance),
+            )
+        },
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyVerticalGrid(
             state = albumGridState,
             columns = PiksAdaptiveGridCells(baseColumns = albumGridColumns.coerceIn(1, 4)),
-            contentPadding = PaddingValues(14.dp),
+            contentPadding = PaddingValues(
+                start = 14.dp,
+                end = 14.dp,
+                top = 14.dp + topClearance,
+                bottom = 14.dp + bottomClearance,
+            ),
             horizontalArrangement = Arrangement.spacedBy(gridGap),
             verticalArrangement = Arrangement.spacedBy(gridGap),
             modifier = Modifier.fillMaxSize(),

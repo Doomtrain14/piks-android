@@ -313,6 +313,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     val roundedGridCorners = container.settingsStore.roundedGridCornersFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
+    val liquidGlassEnabled = container.settingsStore.liquidGlassEnabledFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     val instantMessagesEnabled = container.settingsStore.instantMessagesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
@@ -1273,6 +1276,12 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 } catch (_: Exception) {
                 }
             }
+        }
+    }
+
+    fun setLiquidGlassEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setLiquidGlassEnabled(enabled)
         }
     }
 

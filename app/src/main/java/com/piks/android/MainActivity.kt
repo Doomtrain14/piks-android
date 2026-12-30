@@ -70,6 +70,8 @@ import com.piks.android.data.upload.BackupConditionEvaluator
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import com.piks.android.ui.components.AnimatedPiksLogo
+import com.piks.android.ui.components.LocalBottomBarClearance
+import com.piks.android.ui.components.LocalTopBarClearance
 import com.piks.android.ui.components.NavSection
 import com.piks.android.ui.components.PiksAppShell
 import com.piks.android.ui.components.PiksPasswordConfirmDialog
@@ -227,6 +229,7 @@ private fun PiksRootApp(
     val gridDensity by viewModel.gridDensity.collectAsState()
     val albumGridColumns by viewModel.albumGridColumns.collectAsState()
     val roundedGridCorners by viewModel.roundedGridCorners.collectAsState()
+    val liquidGlassEnabled by viewModel.liquidGlassEnabled.collectAsState()
     val instantMessagesEnabled by viewModel.instantMessagesEnabled.collectAsState()
     val gridAspect by viewModel.gridAspect.collectAsState()
     val gridSpacing by viewModel.gridSpacing.collectAsState()
@@ -654,6 +657,7 @@ private fun PiksRootApp(
             onLogout = viewModel::logout,
             snackbarHostState = snackbarHostState,
             mainOverlayActive = state.chatTargetAlbum != null,
+            liquidGlassEnabled = liquidGlassEnabled,
             showUploadFab = state.selectedIds.isEmpty() &&
                 (state.section == NavSection.PHOTOS || state.section == NavSection.FAVORITES || state.section == NavSection.ALBUMS),
             mainOverlay = {
@@ -765,6 +769,14 @@ private fun PiksRootApp(
                 }
                 when {
                     isDeviceFolderSub && state.selectedOnDeviceFolder != null -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(
+                                    top = LocalTopBarClearance.current,
+                                    bottom = LocalBottomBarClearance.current,
+                                ),
+                        ) {
                         OnDeviceFolderDetailView(
                             folder = state.selectedOnDeviceFolder!!,
                             entries = state.onDeviceFolderItems,
@@ -784,6 +796,7 @@ private fun PiksRootApp(
                             onSyncEntriesToPiks = { entries -> viewModel.syncOnDeviceEntriesToPiks(entries) },
                             onToggleLocalFavorite = viewModel::toggleLocalFavorite,
                         )
+                        }
                     }
 
                     targetSection == NavSection.PHOTOS ||
@@ -944,6 +957,14 @@ private fun PiksRootApp(
                     }
 
                     targetSection == NavSection.BACKUP -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(
+                                    top = LocalTopBarClearance.current,
+                                    bottom = LocalBottomBarClearance.current,
+                                ),
+                        ) {
                         BackupSettingsScreen(
                             settings = backupSettings,
                             albums = uploadableAlbums,
@@ -965,6 +986,7 @@ private fun PiksRootApp(
                             onOpenUploadQueue = viewModel::openUploadSheet,
                             onBack = { viewModel.navigate(NavSection.SETTINGS) },
                         )
+                        }
                     }
 
                     targetSection == NavSection.SETTINGS -> {
@@ -977,6 +999,7 @@ private fun PiksRootApp(
                             defaultFreeQuotaBytes = state.setupStatus?.effectiveFreeQuotaBytes() ?: 1_073_741_824L,
                             themeMode = themeMode,
                             mapTheme = mapTheme,
+                            liquidGlassEnabled = liquidGlassEnabled,
                             accentColorHex = accentColorHex,
                             gridDensity = gridDensity,
                             albumGridColumns = albumGridColumns,
@@ -999,6 +1022,7 @@ private fun PiksRootApp(
                             canUseBiometrics = remember { viewModel.canUseBiometrics() },
                             onSetThemeMode = viewModel::setThemeMode,
                             onSetMapTheme = viewModel::setMapTheme,
+                            onSetLiquidGlassEnabled = viewModel::setLiquidGlassEnabled,
                             onSetAccentColorHex = viewModel::setAccentColorHex,
                             onResetAccentColor = viewModel::resetAccentColor,
                             onSetGridDensity = viewModel::setGridDensity,
@@ -1124,6 +1148,14 @@ private fun PiksRootApp(
                     }
 
                     targetSection == NavSection.ADMIN && user.isAdmin -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(
+                                    top = LocalTopBarClearance.current,
+                                    bottom = LocalBottomBarClearance.current,
+                                ),
+                        ) {
                         AdminScreen(
                             currentUserId = user.id,
                             overview = state.adminOverview,
@@ -1147,6 +1179,7 @@ private fun PiksRootApp(
                             onRevokeUserSessions = viewModel::adminRevokeUserSessions,
                             onDeleteUser = viewModel::adminDeleteUser,
                         )
+                        }
                     }
                 }
             }

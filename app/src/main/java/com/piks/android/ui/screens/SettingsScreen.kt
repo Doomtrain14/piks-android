@@ -151,6 +151,8 @@ import com.piks.android.media.MediaCacheStats
 import com.piks.android.media.SmartSearchModelState
 import com.piks.android.media.SmartSearchUiState
 import com.piks.android.ui.components.FormatUtils
+import com.piks.android.ui.components.LocalBottomBarClearance
+import com.piks.android.ui.components.LocalTopBarClearance
 import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksIconDriveStorage
 import com.piks.android.ui.components.PiksIconVaultLocked
@@ -176,6 +178,7 @@ fun SettingsScreen(
     defaultFreeQuotaBytes: Long = 1_073_741_824L,
     themeMode: ThemeMode,
     mapTheme: ThemeMode = ThemeMode.SYSTEM,
+    liquidGlassEnabled: Boolean = false,
     accentColorHex: String,
     gridDensity: GridDensity = GridDensity.CONDENSED,
     albumGridColumns: Int = 3,
@@ -198,6 +201,7 @@ fun SettingsScreen(
     canUseBiometrics: Boolean,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetMapTheme: (ThemeMode) -> Unit = {},
+    onSetLiquidGlassEnabled: (Boolean) -> Unit = {},
     onSetAccentColorHex: (String) -> Unit,
     onResetAccentColor: () -> Unit,
     onSetGridDensity: (GridDensity) -> Unit = {},
@@ -301,6 +305,8 @@ fun SettingsScreen(
     }
 
     val isCustomAccent = PIKS_ACCENT_PRESETS.none { it.hex.equals(accentColorHex, ignoreCase = true) }
+    val topClearance = LocalTopBarClearance.current
+    val bottomClearance = LocalBottomBarClearance.current
 
     Column(
         modifier = Modifier
@@ -309,7 +315,12 @@ fun SettingsScreen(
             // Readable column on tablets instead of edge-to-edge rows
             .wrapContentWidth(Alignment.CenterHorizontally)
             .widthIn(max = 720.dp)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = 14.dp + topClearance,
+                bottom = 24.dp + bottomClearance,
+            ),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         Text(
@@ -554,6 +565,64 @@ fun SettingsScreen(
                     }
                 }
 
+            }
+
+            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+
+            // Interface style switch: Material 3 (default) vs Liquid Glass (Sanka style + translucent header)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSetLiquidGlassEnabled(!liquidGlassEnabled) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Liquid Glass", style = MaterialTheme.typography.bodyMedium, color = c.ink, fontWeight = FontWeight.SemiBold)
+                        androidx.compose.animation.AnimatedContent(
+                            targetState = liquidGlassEnabled,
+                            label = "piksGlassModeBadge",
+                        ) { glassOn ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (glassOn) c.accentSoft else c.surfaceSubtle)
+                                    .border(1.dp, if (glassOn) c.accent.copy(alpha = 0.35f) else c.border, CircleShape)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = if (glassOn) "Glass" else "Material 3",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (glassOn) c.accentInk else c.muted,
+                                )
+                            }
+                        }
+                    }
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = liquidGlassEnabled,
+                        label = "piksGlassModeSubtitle",
+                    ) { glassOn ->
+                        Text(
+                            text = if (glassOn) {
+                                "Translucent frosted header & floating Liquid Glass bar"
+                            } else {
+                                "Pure Android Material 3 surfaces & navigation bar"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.muted,
+                        )
+                    }
+                }
+                Switch(
+                    checked = liquidGlassEnabled,
+                    onCheckedChange = onSetLiquidGlassEnabled,
+                )
             }
 
             HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))

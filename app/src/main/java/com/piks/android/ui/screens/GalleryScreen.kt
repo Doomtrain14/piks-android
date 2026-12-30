@@ -110,6 +110,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -175,6 +177,8 @@ import com.piks.android.media.PiksImageRequest
 import com.piks.android.ui.components.EmptyStateArtwork
 import com.piks.android.ui.components.EmptyStateKind
 import com.piks.android.ui.components.FormatUtils
+import com.piks.android.ui.components.LocalBottomBarClearance
+import com.piks.android.ui.components.LocalTopBarClearance
 import com.piks.android.ui.components.NavSection
 import com.piks.android.ui.components.PiksConfirmDialog
 import com.piks.android.ui.components.PiksPrimaryButton
@@ -471,9 +475,22 @@ fun GalleryScreen(
         // Tablets and landscape add columns so tiles stay about phone-sized (same width source as Settings)
         val paneWidth = LocalPiksContentWidth.current.takeIf { it.isSpecified } ?: maxWidth
         val gridColumns = adaptiveGridColumns(gridDensity.columns, paneWidth.value)
+        val topClearance = LocalTopBarClearance.current
+        val bottomClearance = LocalBottomBarClearance.current
+        val refreshState = rememberPullToRefreshState()
         PullToRefreshBox(
             isRefreshing = refreshing,
             onRefresh = onRefresh,
+            state = refreshState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = refreshState,
+                    isRefreshing = refreshing,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = topClearance),
+                )
+            },
             modifier = Modifier.fillMaxSize(),
         ) {
             val tileGap = when {
@@ -489,8 +506,8 @@ fun GalleryScreen(
                 contentPadding = PaddingValues(
                     start = tileGap,
                     end = tileGap,
-                    top = if (album != null) 0.dp else 8.dp,
-                    bottom = if (selectedIds.isNotEmpty()) 144.dp else 20.dp,
+                    top = (if (album != null) 0.dp else 8.dp) + topClearance,
+                    bottom = (if (selectedIds.isNotEmpty()) 144.dp else 20.dp) + bottomClearance,
                 ),
                 horizontalArrangement = Arrangement.spacedBy(tileGap),
                 verticalArrangement = Arrangement.spacedBy(tileGap),
@@ -1592,7 +1609,12 @@ fun GalleryScreen(
             exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(140)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .padding(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = 12.dp,
+                    bottom = 12.dp + LocalBottomBarClearance.current,
+                )
                 .fillMaxWidth(),
         ) {
             Surface(

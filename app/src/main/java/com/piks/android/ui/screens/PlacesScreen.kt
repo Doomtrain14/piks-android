@@ -94,6 +94,8 @@ import com.piks.android.media.PlaceClusterer
 import com.piks.android.media.PlaceNameResolver
 import com.piks.android.media.ResolvedPlaceInfo
 import com.piks.android.ui.components.FormatUtils
+import com.piks.android.ui.components.LocalBottomBarClearance
+import com.piks.android.ui.components.LocalTopBarClearance
 import com.piks.android.ui.components.PiksIconPlaces
 import com.piks.android.ui.components.PiksPrimaryButton
 import com.piks.android.ui.theme.PiksThemeColors
@@ -509,7 +511,12 @@ fun PlacesScreen(
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = 10.dp + LocalTopBarClearance.current,
+                    bottom = 10.dp,
+                )
                 .clip(RoundedCornerShape(999.dp))
                 .background(c.surface.copy(alpha = 0.92f))
                 .border(1.dp, c.border, RoundedCornerShape(999.dp))
@@ -549,7 +556,7 @@ fun PlacesScreen(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 12.dp, bottom = 16.dp),
+                .padding(end = 12.dp, bottom = 16.dp + LocalBottomBarClearance.current),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -626,7 +633,7 @@ fun PlacesScreen(
             color = c.subtle,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 10.dp, bottom = 10.dp)
+                .padding(start = 10.dp, bottom = 10.dp + LocalBottomBarClearance.current)
                 .clip(RoundedCornerShape(6.dp))
                 .background(c.surface.copy(alpha = 0.78f))
                 .padding(horizontal = 6.dp, vertical = 2.dp),

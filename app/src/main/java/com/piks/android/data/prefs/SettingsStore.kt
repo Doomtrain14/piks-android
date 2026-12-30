@@ -205,6 +205,11 @@ class SettingsStore(private val context: Context) {
         prefs[KEY_ROUNDED_GRID_CORNERS] ?: true
     }
 
+    /** iOS-style translucent Liquid Glass chrome; default false renders pure Android Material 3. */
+    val liquidGlassEnabledFlow: Flow<Boolean> = context.piksDataStore.data.map { prefs ->
+        prefs[KEY_LIQUID_GLASS_ENABLED] ?: false
+    }
+
     /** Keeps a background connection (foreground service) so shared album messages arrive instantly. */
     val instantMessagesFlow: Flow<Boolean> = context.piksDataStore.data.map { prefs ->
         prefs[KEY_INSTANT_MESSAGES] ?: true
@@ -337,6 +342,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setRoundedGridCorners(rounded: Boolean) {
         context.piksDataStore.edit { it[KEY_ROUNDED_GRID_CORNERS] = rounded }
+    }
+
+    suspend fun setLiquidGlassEnabled(enabled: Boolean) {
+        context.piksDataStore.edit { it[KEY_LIQUID_GLASS_ENABLED] = enabled }
     }
 
     suspend fun setGridAspect(aspect: GridAspect) {
@@ -486,6 +495,7 @@ class SettingsStore(private val context: Context) {
         private val KEY_GRID_DENSITY = stringPreferencesKey("grid_density")
         private val KEY_ALBUM_GRID_COLUMNS = intPreferencesKey("album_grid_columns")
         private val KEY_ROUNDED_GRID_CORNERS = booleanPreferencesKey("rounded_grid_corners")
+        private val KEY_LIQUID_GLASS_ENABLED = booleanPreferencesKey("liquid_glass_enabled")
         private val KEY_INSTANT_MESSAGES = booleanPreferencesKey("instant_message_notifications")
         private val KEY_GRID_ASPECT = stringPreferencesKey("grid_aspect")
         private val KEY_GRID_SPACING = stringPreferencesKey("grid_spacing")

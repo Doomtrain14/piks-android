@@ -4,8 +4,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -19,10 +21,18 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.shadow
+import androidx.compose.runtime.mutableIntStateOf
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.haze
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -197,6 +207,8 @@ fun PiksAppShell(
     mainOverlay: @Composable BoxScope.() -> Unit = {},
     /** Tablets show Upload as a lower-right FAB on library pages (hidden while selecting). */
     showUploadFab: Boolean = true,
+    /** iOS-style translucent Liquid Glass chrome & blur; default false uses Material 3. */
+    liquidGlassEnabled: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -296,37 +308,82 @@ fun PiksAppShell(
         }
         val density = LocalDensity.current
         var mainWidth by remember { mutableStateOf(Dp.Unspecified) }
+        val shellHaze = remember { HazeState() }
+        val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        var topBarHeightPx by remember { mutableIntStateOf(0) }
+        var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+        val topBarHeightDp = if (topBarHeightPx > 0) with(density) { topBarHeightPx.toDp() } else PiksHeaderHeight
+        val bottomBarHeightDp = if (bottomBarHeightPx > 0) with(density) { bottomBarHeightPx.toDp() } else 80.dp + navInset
+        val showingPhoneBottomBar = shellLayout == PiksShellLayout.BOTTOM_BAR && showBottomBar
+
+        val dockedTopPad by animateDpAsState(
+            targetValue = if (liquidGlassEnabled) 0.dp else topBarHeightDp,
+            animationSpec = tween(240, easing = FastOutSlowInEasing),
+            label = "dockedTopPad",
+        )
+        val dockedBottomPad by animateDpAsState(
+            targetValue = when {
+                liquidGlassEnabled -> 0.dp
+                showingPhoneBottomBar -> bottomBarHeightDp
+                else -> navInset
+            },
+            animationSpec = tween(240, easing = FastOutSlowInEasing),
+            label = "dockedBottomPad",
+        )
+        val topClearance by animateDpAsState(
+            targetValue = if (liquidGlassEnabled) topBarHeightDp else 0.dp,
+            animationSpec = tween(240, easing = FastOutSlowInEasing),
+            label = "glassTopClearance",
+        )
+        val bottomClearance by animateDpAsState(
+            targetValue = when {
+                !liquidGlassEnabled -> 0.dp
+                showingPhoneBottomBar -> bottomBarHeightDp
+                else -> navInset
+            },
+            animationSpec = tween(240, easing = FastOutSlowInEasing),
+            label = "glassBottomClearance",
+        )
+
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
+                .background(c.canvas)
                 .onSizeChanged { mainWidth = with(density) { it.width.toDp() } },
         ) {
-        CompositionLocalProvider(LocalPiksContentWidth provides mainWidth) {
-        Scaffold(
-            containerColor = c.canvas,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            // Tablets show snackbars at the top right of the main pane instead (see below)
-            snackbarHost = { if (shellLayout == PiksShellLayout.BOTTOM_BAR) SnackbarHost(snackbarHostState) },
-            floatingActionButton = {
-                // Tablets: Upload is the main pane's lower-right floating action (Material FAB placement)
-                if (shellLayout != PiksShellLayout.BOTTOM_BAR && showUploadFab && !mainOverlayActive) {
-                    ExtendedFloatingActionButton(
-                        onClick = {
-                            shellFocusManager.clearFocus()
-                            searchFocused = false
-                            onOpenUpload()
-                        },
-                        containerColor = c.accent,
-                        contentColor = Color.White,
-                        icon = { Icon(Icons.Outlined.Upload, contentDescription = null) },
-                        text = { Text(if (pendingUploadCount > 0) "Upload · $pendingUploadCount" else "Upload") },
+        CompositionLocalProvider(
+            LocalPiksContentWidth provides mainWidth,
+            LocalLiquidGlassEnabled provides liquidGlassEnabled,
+            LocalShellHaze provides if (liquidGlassEnabled) shellHaze else null,
+            LocalTopBarClearance provides topClearance.coerceAtLeast(0.dp),
+            LocalBottomBarClearance provides bottomClearance.coerceAtLeast(0.dp),
+        ) {
+            // Content surface: edge-to-edge under translucent glass chrome when Liquid Glass is active,
+            // or docked cleanly between solid Material 3 bars when Material 3 is active.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        top = dockedTopPad.coerceAtLeast(0.dp),
+                        bottom = dockedBottomPad.coerceAtLeast(0.dp),
                     )
-                }
-            },
-            topBar = {
+                    .then(if (liquidGlassEnabled) Modifier.haze(shellHaze) else Modifier),
+            ) {
+                content()
+            }
+
+            // Top bar (translucent frosted Liquid Glass when enabled; crisp solid Material 3 by default)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { if (it.height > 0) topBarHeightPx = it.height },
+            ) {
                 PiksTopBar(
                     section = section,
+                    liquidGlassEnabled = liquidGlassEnabled,
+                    hazeState = if (liquidGlassEnabled) shellHaze else null,
                     searchQuery = searchQuery,
                     onSearchChange = {
                         onSearchChange(it)
@@ -378,14 +435,20 @@ fun PiksAppShell(
                     searchFocused = searchFocused,
                     onSearchFocusedChange = { searchFocused = it },
                 )
-            },
-            bottomBar = {
-                if (shellLayout != PiksShellLayout.BOTTOM_BAR) {
-                    // Tablets navigate from the side; just keep content clear of the system navigation bar
-                    Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
-                } else if (showBottomBar) {
+            }
+
+            // Phone bottom bar: Liquid Glass capsule + detached Liquid Glass AI Search orb, OR Material 3 style
+            if (showingPhoneBottomBar) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .onSizeChanged { if (it.height > 0) bottomBarHeightPx = it.height },
+                ) {
                     PiksBottomBar(
                         section = section,
+                        liquidGlassEnabled = liquidGlassEnabled,
+                        hazeState = if (liquidGlassEnabled) shellHaze else null,
                         onSelect = {
                             shellFocusManager.clearFocus()
                             searchFocused = false
@@ -393,39 +456,46 @@ fun PiksAppShell(
                         },
                     )
                 }
-            },
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-            ) {
-                content()
-                if (searchFocused && searchQuery.isBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTapGestures {
-                                    shellFocusManager.clearFocus()
-                                    searchFocused = false
-                                }
-                            },
-                    )
-                }
             }
-        }
-        mainOverlay()
-        if (shellLayout != PiksShellLayout.BOTTOM_BAR) {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .piksTopBarPadding()
-                    .padding(top = PiksHeaderHeight + 8.dp, end = 8.dp)
-                    .widthIn(max = 440.dp),
-            )
-        }
+
+            // Tablets: Upload is the main pane's lower-right floating action (Material FAB placement)
+            if (shellLayout != PiksShellLayout.BOTTOM_BAR && showUploadFab && !mainOverlayActive) {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        shellFocusManager.clearFocus()
+                        searchFocused = false
+                        onOpenUpload()
+                    },
+                    containerColor = c.accent,
+                    contentColor = Color.White,
+                    icon = { Icon(Icons.Outlined.Upload, contentDescription = null) },
+                    text = { Text(if (pendingUploadCount > 0) "Upload · $pendingUploadCount" else "Upload") },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(16.dp),
+                )
+            }
+
+            mainOverlay()
+
+            if (shellLayout == PiksShellLayout.BOTTOM_BAR) {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = if (showingPhoneBottomBar) bottomBarHeightDp + 4.dp else navInset + 8.dp),
+                )
+            } else {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .piksTopBarPadding()
+                        .padding(top = PiksHeaderHeight + 8.dp, end = 8.dp)
+                        .widthIn(max = 440.dp),
+                )
+            }
         }
         }
         }
@@ -436,6 +506,8 @@ fun PiksAppShell(
 @Composable
 private fun PiksTopBar(
     section: NavSection,
+    liquidGlassEnabled: Boolean,
+    hazeState: HazeState?,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     recentSearches: List<String>,
@@ -474,7 +546,13 @@ private fun PiksTopBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(c.surface)
+            .then(
+                if (liquidGlassEnabled) {
+                    Modifier.piksLiquidGlassHeader(hazeState, c.isDark)
+                } else {
+                    Modifier.background(c.surface)
+                },
+            )
             .piksTopBarPadding(),
     ) {
         val activityAnchor: @Composable () -> Unit = {
@@ -1118,13 +1196,22 @@ private fun PiksTopBar(
             }
         }
 
-        HorizontalDivider(color = c.border, thickness = 1.dp)
+        HorizontalDivider(
+            color = if (liquidGlassEnabled) {
+                if (c.isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF0F172A).copy(alpha = 0.08f)
+            } else {
+                c.border
+            },
+            thickness = if (liquidGlassEnabled) 0.75.dp else 1.dp,
+        )
     }
 }
 
 @Composable
 private fun PiksBottomBar(
     section: NavSection,
+    liquidGlassEnabled: Boolean,
+    hazeState: HazeState?,
     onSelect: (NavSection) -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -1135,13 +1222,19 @@ private fun PiksBottomBar(
         NavSection.SETTINGS to "Settings",
     )
     val searchActive = section == NavSection.SEARCH
+    val activeTabIndex = tabs.indexOfFirst { (id, _) ->
+        section == id || (id == NavSection.SETTINGS && section == NavSection.BACKUP)
+    }
     val searchScale by animateFloatAsState(
         targetValue = if (searchActive) 1.05f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
         label = "ai_search_scale",
     )
 
-    // Material 3 Expressive floating pill bar on the left + detached circular AI Search button on the right
+    val activeTint = if (liquidGlassEnabled) piksGlassAccentColor(c.isDark) else c.accent
+    val inactiveTint = if (liquidGlassEnabled) piksGlassMutedColor(c.isDark) else c.subtle
+    val glassInk = if (liquidGlassEnabled) piksGlassContentColor(c.isDark) else c.ink
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1151,107 +1244,261 @@ private fun PiksBottomBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Floating pill holding primary navigation tabs
-        Surface(
-            modifier = Modifier
-                .weight(1f)
-                .height(60.dp),
-            shape = CircleShape,
-            color = c.surfaceRaised.copy(alpha = 0.96f),
-            tonalElevation = 3.dp,
-            shadowElevation = 6.dp,
-            border = androidx.compose.foundation.BorderStroke(1.dp, c.borderStrong),
-        ) {
-            Row(
+        // Left navigation pill: Sanka iOS 26 Liquid Glass capsule OR pure Material 3 tonal pill
+        if (liquidGlassEnabled) {
+            val activePillFill = if (c.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.76f)
+            val activePillRim = if (c.isDark) Color.White.copy(alpha = 0.16f) else Color(0xFF0F172A).copy(alpha = 0.06f)
+            Surface(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
+                    .weight(1f)
+                    .height(62.dp)
+                    .piksLiquidGlassBar(hazeState, CircleShape, c.isDark),
+                shape = CircleShape,
+                color = Color.Transparent,
+                contentColor = glassInk,
             ) {
-                tabs.forEach { (id, label) ->
-                    val active = section == id || (id == NavSection.SETTINGS && section == NavSection.BACKUP)
-                    val tint by animateColorAsState(
-                        targetValue = if (active) c.accent else c.subtle,
-                        animationSpec = tween(180),
-                        label = "tab_tint_$label",
-                    )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .background(if (active) c.accentSoft else Color.Transparent)
-                            .clickable { onSelect(id) },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        when (id) {
-                            NavSection.PHOTOS -> PiksIconPhotos(active = active, inactiveTint = c.subtle)
-                            NavSection.ALBUMS -> PiksIconAlbums(active = active, inactiveTint = c.subtle)
-                            NavSection.PLACES -> PiksIconPlaces(active = active, inactiveTint = c.subtle)
-                            else -> PiksIconSettings(active = active, inactiveTint = c.subtle)
-                        }
-                        Spacer(Modifier.height(1.dp))
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
-                            color = tint,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 6.dp),
+                ) {
+                    val itemWidth = maxWidth / tabs.size.coerceAtLeast(1)
+                    if (activeTabIndex >= 0) {
+                        val indicatorX by animateDpAsState(
+                            targetValue = itemWidth * activeTabIndex,
+                            animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMediumLow),
+                            label = "piksGlassNavIndicator",
                         )
+                        val indicatorShape = RoundedCornerShape(26.dp)
+                        Box(
+                            modifier = Modifier
+                                .offset(x = indicatorX)
+                                .width(itemWidth)
+                                .fillMaxHeight()
+                                .padding(horizontal = 2.dp, vertical = 6.dp)
+                                .then(
+                                    if (!c.isDark) {
+                                        Modifier.shadow(
+                                            elevation = 2.5.dp,
+                                            shape = indicatorShape,
+                                            clip = false,
+                                            ambientColor = Color(0xFF0F172A).copy(alpha = 0.14f),
+                                            spotColor = Color(0xFF0F172A).copy(alpha = 0.16f),
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .clip(indicatorShape)
+                                .background(activePillFill)
+                                .border(0.75.dp, activePillRim, indicatorShape),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        tabs.forEachIndexed { idx, (id, label) ->
+                            val active = idx == activeTabIndex
+                            val tint by animateColorAsState(
+                                targetValue = if (active) activeTint else inactiveTint,
+                                animationSpec = tween(180),
+                                label = "glass_tab_tint_$label",
+                            )
+                            val iconScale by animateFloatAsState(
+                                targetValue = if (active) 1.08f else 1f,
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                                label = "glass_icon_scale_$label",
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                    ) { onSelect(id) },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Box(modifier = Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }) {
+                                    when (id) {
+                                        NavSection.PHOTOS -> PiksIconPhotos(active = active, inactiveTint = inactiveTint)
+                                        NavSection.ALBUMS -> PiksIconAlbums(active = active, inactiveTint = inactiveTint)
+                                        NavSection.PLACES -> PiksIconPlaces(active = active, inactiveTint = inactiveTint)
+                                        else -> PiksIconSettings(active = active, inactiveTint = inactiveTint)
+                                    }
+                                }
+                                Spacer(Modifier.height(1.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
+                                    color = tint,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Pure Android Material 3 Expressive floating tonal pill
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(60.dp),
+                shape = CircleShape,
+                color = c.surfaceRaised.copy(alpha = 0.98f),
+                tonalElevation = 3.dp,
+                shadowElevation = 5.dp,
+                border = androidx.compose.foundation.BorderStroke(1.dp, c.borderStrong),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tabs.forEach { (id, label) ->
+                        val active = section == id || (id == NavSection.SETTINGS && section == NavSection.BACKUP)
+                        val tint by animateColorAsState(
+                            targetValue = if (active) c.accent else c.subtle,
+                            animationSpec = tween(180),
+                            label = "tab_tint_$label",
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(if (active) c.accentSoft else Color.Transparent)
+                                .clickable { onSelect(id) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            when (id) {
+                                NavSection.PHOTOS -> PiksIconPhotos(active = active, inactiveTint = c.subtle)
+                                NavSection.ALBUMS -> PiksIconAlbums(active = active, inactiveTint = c.subtle)
+                                NavSection.PLACES -> PiksIconPlaces(active = active, inactiveTint = c.subtle)
+                                else -> PiksIconSettings(active = active, inactiveTint = c.subtle)
+                            }
+                            Spacer(Modifier.height(1.dp))
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
+                                color = tint,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Detached circular Material 3 Expressive AI Search button on the right-most side
-        Surface(
-            modifier = Modifier
-                .size(60.dp)
-                .graphicsLayer {
-                    scaleX = searchScale
-                    scaleY = searchScale
-                },
-            shape = CircleShape,
-            color = Color.Transparent,
-            shadowElevation = if (searchActive) 10.dp else 6.dp,
-            border = androidx.compose.foundation.BorderStroke(
-                width = if (searchActive) 1.5.dp else 1.dp,
-                color = if (searchActive) c.accent else c.borderStrong,
-            ),
-        ) {
-            Box(
+        // Detached circular AI Search button on the right-most side (Liquid Glass orb OR Material 3 orb)
+        if (liquidGlassEnabled) {
+            Surface(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        if (searchActive) {
-                            Brush.linearGradient(listOf(c.accent, Color(0xFF6366F1)))
-                        } else {
-                            Brush.linearGradient(listOf(c.surfaceRaised, c.surfaceRaised))
-                        },
-                    )
-                    .clickable { onSelect(NavSection.SEARCH) },
-                contentAlignment = Alignment.Center,
+                    .size(62.dp)
+                    .graphicsLayer {
+                        scaleX = searchScale
+                        scaleY = searchScale
+                    }
+                    .piksLiquidGlassBar(hazeState, CircleShape, c.isDark),
+                shape = CircleShape,
+                color = Color.Transparent,
             ) {
-                Box(contentAlignment = Alignment.TopEnd) {
-                    Icon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = "AI Search",
-                        tint = if (searchActive) Color.White else c.ink,
-                        modifier = Modifier.size(25.dp),
-                    )
-                    Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
-                        contentDescription = null,
-                        tint = if (searchActive) Color(0xFFFDE68A) else c.accent,
-                        modifier = Modifier
-                            .size(12.dp)
-                            .graphicsLayer {
-                                translationX = 4.dp.toPx()
-                                translationY = (-3).dp.toPx()
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            if (searchActive) {
+                                Brush.linearGradient(
+                                    listOf(
+                                        c.accent.copy(alpha = 0.86f),
+                                        Color(0xFF6366F1).copy(alpha = 0.82f),
+                                    ),
+                                )
+                            } else {
+                                Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
                             },
-                    )
+                        )
+                        .clickable { onSelect(NavSection.SEARCH) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = "AI Search",
+                            tint = if (searchActive) Color.White else glassInk,
+                            modifier = Modifier.size(25.dp),
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (searchActive) Color(0xFFFDE68A) else activeTint,
+                            modifier = Modifier
+                                .size(12.dp)
+                                .graphicsLayer {
+                                    translationX = 4.dp.toPx()
+                                    translationY = (-3).dp.toPx()
+                                },
+                        )
+                    }
+                }
+            }
+        } else {
+            Surface(
+                modifier = Modifier
+                    .size(60.dp)
+                    .graphicsLayer {
+                        scaleX = searchScale
+                        scaleY = searchScale
+                    },
+                shape = CircleShape,
+                color = Color.Transparent,
+                shadowElevation = if (searchActive) 10.dp else 5.dp,
+                border = androidx.compose.foundation.BorderStroke(
+                    width = if (searchActive) 1.5.dp else 1.dp,
+                    color = if (searchActive) c.accent else c.borderStrong,
+                ),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            if (searchActive) {
+                                Brush.linearGradient(listOf(c.accent, Color(0xFF6366F1)))
+                            } else {
+                                Brush.linearGradient(listOf(c.surfaceRaised, c.surfaceRaised))
+                            },
+                        )
+                        .clickable { onSelect(NavSection.SEARCH) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = "AI Search",
+                            tint = if (searchActive) Color.White else c.ink,
+                            modifier = Modifier.size(25.dp),
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (searchActive) Color(0xFFFDE68A) else c.accent,
+                            modifier = Modifier
+                                .size(12.dp)
+                                .graphicsLayer {
+                                    translationX = 4.dp.toPx()
+                                    translationY = (-3).dp.toPx()
+                                },
+                        )
+                    }
                 }
             }
         }

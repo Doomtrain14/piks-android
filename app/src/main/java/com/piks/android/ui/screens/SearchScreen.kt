@@ -1,11 +1,5 @@
 package com.piks.android.ui.screens
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -83,6 +77,8 @@ import com.piks.android.data.api.MediaItem
 import com.piks.android.media.PiksImageRequest
 import com.piks.android.media.SmartSearchUiState
 import com.piks.android.ui.components.FormatUtils
+import com.piks.android.ui.components.LocalBottomBarClearance
+import com.piks.android.ui.components.LocalTopBarClearance
 import com.piks.android.ui.components.effectiveGridColumns
 import com.piks.android.ui.theme.PiksThemeColors
 
@@ -121,8 +117,10 @@ fun SearchScreen(
 ) {
     val c = PiksThemeColors.current
     val focusManager = LocalFocusManager.current
+    val topClearance = LocalTopBarClearance.current
+    val bottomClearance = LocalBottomBarClearance.current
     val trimmed = searchQuery.trim()
-    val hasActiveQuery = trimmed.isNotEmpty() || typeFilter != "all" || encFilter != "all"
+    val hasActiveQuery = trimmed.isNotEmpty() || typeFilter != "all"
     val cols = effectiveGridColumns(3)
     val tileRadius = if (roundedGridCorners) 8.dp else 0.dp
 
@@ -142,139 +140,146 @@ fun SearchScreen(
             .fillMaxSize()
             .background(c.canvas),
     ) {
-        // Dedicated AI Search Input Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-                .height(48.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(c.surface)
-                .border(1.2.dp, if (trimmed.isNotEmpty()) c.accent.copy(alpha = 0.65f) else c.borderStrong, RoundedCornerShape(24.dp))
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(contentAlignment = Alignment.TopEnd) {
-                Icon(
-                    imageVector = Icons.Outlined.Search,
-                    contentDescription = null,
-                    tint = c.accent,
-                    modifier = Modifier.size(20.dp),
-                )
-                Icon(
-                    imageVector = Icons.Outlined.AutoAwesome,
-                    contentDescription = null,
-                    tint = c.accent,
-                    modifier = Modifier.size(9.dp),
-                )
-            }
-            Box(modifier = Modifier.weight(1f)) {
-                if (searchQuery.isEmpty()) {
-                    Text(
-                        text = "Search photos, text, QR, or concepts…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.subtle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                BasicTextField(
-                    value = searchQuery,
-                    onValueChange = onSearchQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink),
-                    cursorBrush = SolidColor(c.accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(
-                        onSearch = {
-                            onSubmitSearch()
-                            focusManager.clearFocus()
-                        },
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (searchQuery.isNotEmpty()) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = "Clear search",
-                    tint = c.subtle,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clickable { onSearchQueryChange("") },
-                )
-            }
-        }
-
         LazyVerticalGrid(
             columns = GridCells.Fixed(cols),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 104.dp),
+            contentPadding = PaddingValues(
+                start = 14.dp,
+                end = 14.dp,
+                top = 8.dp + topClearance,
+                bottom = 24.dp + bottomClearance,
+            ),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (!hasActiveQuery) {
-                // Discovery Home
-                item(span = { GridItemSpan(maxLineSpan) }, key = "ai-status-banner") {
-                    AiSearchStatusBanner(
-                        enabled = smartSearchEnabled,
-                        uiState = smartSearchUiState,
-                        onOpenSettings = onOpenSettings,
-                    )
-                }
-
-                item(span = { GridItemSpan(maxLineSpan) }, key = "quick-filters") {
-                    Column(
-                        modifier = Modifier.padding(top = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("Quick Filters", style = MaterialTheme.typography.labelLarge, color = c.muted)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SearchQuickChip("Photos", Icons.Outlined.Image, c.accent) { onTypeFilterChange("photo") }
-                            SearchQuickChip("Videos", Icons.Outlined.Videocam, c.accent) { onTypeFilterChange("video") }
-                            SearchQuickChip("Favorites", Icons.Outlined.FavoriteBorder, Color(0xFFF43F5E)) { onOpenFavorites() }
-                            SearchQuickChip("Encrypted", Icons.Outlined.Lock, c.success) { onEncFilterChange("true") }
+            // Dedicated AI Search Input Bar
+            item(span = { GridItemSpan(maxLineSpan) }, key = "search-input-bar") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(23.dp))
+                        .background(c.surface)
+                        .border(1.2.dp, if (trimmed.isNotEmpty()) c.accent.copy(alpha = 0.65f) else c.borderStrong, RoundedCornerShape(23.dp))
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = c.accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = c.accent,
+                            modifier = Modifier.size(9.dp),
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search photos, text, QR, or concepts…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.subtle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink),
+                            cursorBrush = SolidColor(c.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    onSubmitSearch()
+                                    focusManager.clearFocus()
+                                },
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Clear search",
+                            tint = c.subtle,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clickable { onSearchQueryChange("") },
+                        )
+                    }
+                }
+            }
+
+            if (!hasActiveQuery) {
+                // Single-line Quick Filters (no wrapping; no redundant Encrypted filter)
+                item(span = { GridItemSpan(maxLineSpan) }, key = "quick-filters") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SearchQuickChip(
+                            label = "Photos",
+                            icon = Icons.Outlined.Image,
+                            tint = c.accent,
+                            modifier = Modifier.weight(1f),
+                        ) { onTypeFilterChange("photo") }
+                        SearchQuickChip(
+                            label = "Videos",
+                            icon = Icons.Outlined.Videocam,
+                            tint = c.accent,
+                            modifier = Modifier.weight(1f),
+                        ) { onTypeFilterChange("video") }
+                        SearchQuickChip(
+                            label = "Favorites",
+                            icon = Icons.Outlined.FavoriteBorder,
+                            tint = Color(0xFFF43F5E),
+                            modifier = Modifier.weight(1f),
+                        ) { onOpenFavorites() }
                     }
                 }
 
+                // Compact single-line horizontal AI suggestions strip
                 if (smartSearchEnabled) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "ai-suggestions") {
                         Column(
-                            modifier = Modifier.padding(top = 16.dp),
+                            modifier = Modifier.padding(top = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
-                                Text("Try Searching", style = MaterialTheme.typography.labelLarge, color = c.muted)
+                                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = c.accent, modifier = Modifier.size(14.dp))
+                                Text("Try Searching", style = MaterialTheme.typography.labelMedium, color = c.muted, fontWeight = FontWeight.SemiBold)
                             }
-                            FlowRow(
+                            LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                aiSuggestions.forEach { (label, icon) ->
+                                items(aiSuggestions, key = { "sug_${it.first}" }) { (label, icon) ->
                                     Row(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(11.dp))
+                                            .clip(CircleShape)
                                             .background(c.surface)
-                                            .border(1.dp, c.border, RoundedCornerShape(11.dp))
+                                            .border(1.dp, c.border, CircleShape)
                                             .clickable {
                                                 onSearchQueryChange(label)
                                                 onSubmitSearch()
                                             }
-                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                            .padding(horizontal = 11.dp, vertical = 7.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
-                                        Icon(icon, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
-                                        Text(label, style = MaterialTheme.typography.bodySmall, color = c.ink, fontWeight = FontWeight.Medium)
+                                        Icon(icon, contentDescription = null, tint = c.accent, modifier = Modifier.size(14.dp))
+                                        Text(label, style = MaterialTheme.typography.labelMedium, color = c.ink, fontWeight = FontWeight.Medium, maxLines = 1)
                                     }
                                 }
                             }
@@ -374,28 +379,16 @@ fun SearchScreen(
             } else {
                 // Active Results View
                 item(span = { GridItemSpan(maxLineSpan) }, key = "results-filter-row") {
-                    FlowRow(
-                        modifier = Modifier.padding(bottom = 8.dp),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         SearchTypePill("All", typeFilter == "all") { onTypeFilterChange("all") }
                         SearchTypePill("Photos", typeFilter == "photo") { onTypeFilterChange("photo") }
                         SearchTypePill("Videos", typeFilter == "video") { onTypeFilterChange("video") }
-                        if (encFilter != "all") {
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(c.accentSoft)
-                                    .clickable { onEncFilterChange("all") }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text("Encrypted", style = MaterialTheme.typography.labelMedium, color = c.accentInk, fontWeight = FontWeight.SemiBold)
-                                Icon(Icons.Outlined.Close, contentDescription = null, tint = c.accentInk, modifier = Modifier.size(14.dp))
-                            }
-                        }
                         if (smartSearchHitCount > 0) {
                             Row(
                                 modifier = Modifier
@@ -545,107 +538,34 @@ fun SearchScreen(
 }
 
 @Composable
-private fun AiSearchStatusBanner(
-    enabled: Boolean,
-    uiState: SmartSearchUiState,
-    onOpenSettings: () -> Unit,
-) {
-    val c = PiksThemeColors.current
-    val pulse by rememberInfiniteTransition(label = "search_pulse").animateFloat(
-        initialValue = 0.10f,
-        targetValue = 0.24f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2100, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulse_alpha",
-    )
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        c.accentSoft.copy(alpha = if (enabled) 0.9f else 0.35f),
-                        c.surface,
-                    ),
-                ),
-            )
-            .border(1.dp, if (enabled) c.accent.copy(alpha = 0.32f) else c.border, RoundedCornerShape(14.dp))
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(c.accent.copy(alpha = pulse)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(contentAlignment = Alignment.TopEnd) {
-                Icon(Icons.Outlined.Search, contentDescription = null, tint = if (enabled) c.accent else c.muted, modifier = Modifier.size(22.dp))
-                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = if (enabled) c.accent else c.muted, modifier = Modifier.size(10.dp))
-            }
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = if (enabled) "Smart Private Search Ready" else "On-Device AI Search",
-                style = MaterialTheme.typography.titleSmall,
-                color = c.ink,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = if (enabled) {
-                    if (uiState.indexingActive) {
-                        "Indexing ${uiState.indexingCompleted}/${uiState.indexingTotal} items locally…"
-                    } else {
-                        "${uiState.vectorIndexedCount} AI vectors · 100% private on device"
-                    }
-                } else {
-                    "Search by objects, scenes, QR codes & text inside photos. Enable in Settings."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = c.muted,
-                maxLines = 2,
-            )
-        }
-        if (!enabled) {
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(c.accent)
-                    .clickable(onClick = onOpenSettings)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text("Enable", style = MaterialTheme.typography.labelMedium, color = Color.White, fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-}
-
-@Composable
 private fun SearchQuickChip(
     label: String,
     icon: ImageVector,
     tint: Color,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val c = PiksThemeColors.current
     Row(
-        modifier = Modifier
+        modifier = modifier
             .clip(CircleShape)
             .background(c.surface)
             .border(1.dp, c.border, CircleShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.Center,
     ) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = c.ink, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = c.ink,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
