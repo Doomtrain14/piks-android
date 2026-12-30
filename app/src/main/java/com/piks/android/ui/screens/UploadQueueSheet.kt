@@ -330,37 +330,32 @@ fun UploadQueueSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Session-only Encrypt chip (defaults strictly to user's main encryptByDefault setting)
-                val encNeedsVault = sessionEncrypt && vaultStatus != VaultStatus.UNLOCKED
-                val encFg = when {
-                    encNeedsVault -> c.warning
-                    sessionEncrypt -> c.accentInk
-                    else -> c.muted
-                }
-                val encBg = when {
-                    encNeedsVault -> c.warningSoft
-                    sessionEncrypt -> c.accentSoft
-                    else -> c.surfaceSubtle
-                }
-                val encBorder = when {
-                    encNeedsVault -> c.warning.copy(alpha = 0.45f)
-                    sessionEncrypt -> c.accent.copy(alpha = 0.4f)
-                    else -> c.border
-                }
-                Row(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clip(CircleShape)
-                        .background(encBg)
-                        .border(1.dp, encBorder, CircleShape)
-                        .clickable {
-                            if (encryptionRequired) {
-                                if (vaultStatus == VaultStatus.NOT_SETUP) {
-                                    onOpenVaultSetup()
-                                } else if (vaultStatus == VaultStatus.LOCKED) {
-                                    onOpenVaultUnlock()
-                                }
-                            } else {
+                // When admin enforces encryption, hide any option to turn encryption off;
+                // only surface an Unlock Vault action chip if Vault is currently locked.
+                if (!encryptionRequired) {
+                    val encNeedsVault = sessionEncrypt && vaultStatus != VaultStatus.UNLOCKED
+                    val encFg = when {
+                        encNeedsVault -> c.warning
+                        sessionEncrypt -> c.accentInk
+                        else -> c.muted
+                    }
+                    val encBg = when {
+                        encNeedsVault -> c.warningSoft
+                        sessionEncrypt -> c.accentSoft
+                        else -> c.surfaceSubtle
+                    }
+                    val encBorder = when {
+                        encNeedsVault -> c.warning.copy(alpha = 0.45f)
+                        sessionEncrypt -> c.accent.copy(alpha = 0.4f)
+                        else -> c.border
+                    }
+                    Row(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(encBg)
+                            .border(1.dp, encBorder, CircleShape)
+                            .clickable {
                                 val next = !sessionEncrypt
                                 sessionEncrypt = next
                                 if (next && vaultStatus == VaultStatus.NOT_SETUP) {
@@ -369,23 +364,50 @@ fun UploadQueueSheet(
                                     onOpenVaultUnlock()
                                 }
                             }
-                        }
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(Icons.Outlined.Shield, contentDescription = null, tint = encFg, modifier = Modifier.size(14.dp))
-                    Text(
-                        text = when {
-                            encNeedsVault -> "Encrypt (Locked)"
-                            sessionEncrypt -> "Encrypted"
-                            else -> "Standard"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = encFg,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(Icons.Outlined.Shield, contentDescription = null, tint = encFg, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = when {
+                                encNeedsVault -> "Encrypt (Locked)"
+                                sessionEncrypt -> "Encrypted"
+                                else -> "Standard"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = encFg,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                } else if (vaultStatus != VaultStatus.UNLOCKED) {
+                    Row(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(c.warningSoft)
+                            .border(1.dp, c.warning.copy(alpha = 0.45f), CircleShape)
+                            .clickable {
+                                if (vaultStatus == VaultStatus.NOT_SETUP) {
+                                    onOpenVaultSetup()
+                                } else {
+                                    onOpenVaultUnlock()
+                                }
+                            }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(Icons.Outlined.Shield, contentDescription = null, tint = c.warning, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = if (vaultStatus == VaultStatus.NOT_SETUP) "Set Up Vault" else "Unlock Vault",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.warning,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
                 }
 
                 // Compact Quality + Storage Saver Target dropdown chip

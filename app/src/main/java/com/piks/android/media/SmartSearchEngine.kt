@@ -77,7 +77,7 @@ data class SmartSearchUiState(
 
 /**
  * On-device uncensored Smart Search engine powered by MobileCLIP-S0 ONNX Runtime
- * (`vision_model_fp16.onnx` + `text_model_uint8.onnx`) + offline ML Kit Text Recognition OCR
+ * (`vision_model.onnx` FP32 + `text_model_uint8.onnx`) + offline ML Kit Text Recognition & Barcode/QR
  * + zero-knowledge AES-256-GCM cross-device encrypted embedding sync.
  */
 class SmartSearchEngine(
@@ -92,7 +92,7 @@ class SmartSearchEngine(
     private val scope: CoroutineScope,
 ) {
     private val modelDir = File(context.filesDir, "smart_search/mobileclip-s0")
-    private val visionFile = File(modelDir, "vision_model_fp16.onnx")
+    private val visionFile = File(modelDir, "vision_model.onnx")
     private val textFile = File(modelDir, "text_model_uint8.onnx")
     private val tokenizerFile = File(modelDir, "tokenizer.json")
 
@@ -121,9 +121,16 @@ class SmartSearchEngine(
 
     init {
         scope.launch(Dispatchers.IO) {
-            // Remove legacy v0.1.41 *_int8.onnx files incompatible with ONNX Runtime ConvInteger(10)
+            // Remove legacy *_int8.onnx and vision_model_fp16.onnx (FP16 Conv kernels can fail on baseline Android ARM64 CPUs)
             runCatching { File(modelDir, "vision_model_int8.onnx").delete() }
             runCatching { File(modelDir, "text_model_int8.onnx").delete() }
+            val legacyFp16 = File(modelDir, "vision_model_fp16.onnx")
+            if (legacyFp16.exists()) {
+                runCatching { legacyFp16.delete() }
+                // Clear local index entries built under legacy fp16 so upright FP32 vectors replace them cleanly
+                runCatching { db.searchIndexDao().clearAll() }
+                runCatching { settings.setSmartSearchLastSyncIso("") }
+            }
             val count = runCatching { db.searchIndexDao().count() }.getOrDefault(0)
             val vecCount = runCatching { db.searchIndexDao().countWithEmbeddings(MODEL_ID) }.getOrDefault(0)
             val idxBytes = runCatching { db.searchIndexDao().estimatedSizeBytes() }.getOrDefault(0L)
@@ -135,6 +142,10 @@ class SmartSearchEngine(
                 indexSizeBytes = idxBytes,
                 diskUsageBytes = computeDiskUsageBytes(),
             )
+            // If user already had Smart Search ON and we just migrated off fp16 -> fp32, auto-download vision_model.onnx!
+            if (!ready && runCatching { settings.getSmartSearchEnabled() }.getOrDefault(false)) {
+                startModelDownloadIfNeeded()
+            }
         }
     }
 
@@ -201,7 +212,7 @@ class SmartSearchEngine(
         }
 
         val specs = listOf(
-            Triple(VISION_URL, visionFile, 22_880_000L),
+            Triple(VISION_URL, visionFile, 45_540_000L),
             Triple(TEXT_URL, textFile, 42_800_000L),
             Triple(TOKENIZER_URL, tokenizerFile, 2_330_000L),
         )
@@ -306,6 +317,7 @@ class SmartSearchEngine(
             visionSession = newVs
             textSession = newTs
             tokenizer = newTok
+            _uiState.value = _uiState.value.copy(lastError = null)
             return Triple(env, newVs, newTs)
         }
     }
@@ -654,8 +666,14 @@ class SmartSearchEngine(
                 }
         }
 
-        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-        return BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
+        // Apply EXIF orientation so portrait Android camera photos are upright before MobileCLIP + OCR/QR!
+        return MediaPrefetcher.decodeFullResOrientedBitmap(imageBytes, maxDimension = 1024)
+            ?: BitmapFactory.decodeByteArray(
+                imageBytes,
+                0,
+                imageBytes.size,
+                BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 },
+            )
     }
 
     /**
@@ -865,7 +883,7 @@ class SmartSearchEngine(
         const val OCR_ONLY_MODEL_ID = "ocr-only-v1"
 
         private const val HF_BASE = "https://huggingface.co/Xenova/mobileclip_s0/resolve/main"
-        private const val VISION_URL = "$HF_BASE/onnx/vision_model_fp16.onnx"
+        private const val VISION_URL = "$HF_BASE/onnx/vision_model.onnx"
         private const val TEXT_URL = "$HF_BASE/onnx/text_model_uint8.onnx"
         private const val TOKENIZER_URL = "$HF_BASE/tokenizer.json"
     }

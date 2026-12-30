@@ -1294,7 +1294,7 @@ private fun SmartSearchStep(
                 HorizontalDivider(color = c.border)
                 WizardToggleRow(
                     title = "Download AI model on Wi-Fi only",
-                    description = "One-time ~65 MB model download; avoids mobile data.",
+                    description = "One-time ~86 MB model download; avoids mobile data.",
                     checked = wifiOnly,
                     onCheckedChange = onToggleWifiOnly,
                 )

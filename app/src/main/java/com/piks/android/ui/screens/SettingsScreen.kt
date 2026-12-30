@@ -791,7 +791,7 @@ fun SettingsScreen(
                         "Ready · ${smartSearchUiState.indexedCount} items · ${FormatUtils.formatBytes(smartSearchUiState.indexSizeBytes)} index"
                     }
                     is SmartSearchModelState.Failed -> ms.message
-                    is SmartSearchModelState.NotDownloaded -> "Model not downloaded yet (~65 MB)"
+                    is SmartSearchModelState.NotDownloaded -> "Model not downloaded yet (~86 MB)"
                 }
             }
             val ssBadge = if (!smartSearchEnabled) {
@@ -1799,7 +1799,7 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Download model on Wi-Fi only", style = MaterialTheme.typography.bodyMedium, color = c.ink)
-                        Text("Avoids mobile data for the one-time ~65 MB download", style = MaterialTheme.typography.bodySmall, color = c.subtle)
+                        Text("Avoids mobile data for the one-time ~86 MB download", style = MaterialTheme.typography.bodySmall, color = c.subtle)
                     }
                     Switch(
                         checked = smartSearchWifiOnly,
@@ -1838,12 +1838,12 @@ fun SettingsScreen(
                     }
                     is SmartSearchModelState.NotDownloaded -> {
                         Text(
-                            text = "Downloads once (~65 MB). Never sends media to any AI API.",
+                            text = "Downloads once (~86 MB). Never sends media to any AI API.",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.muted,
                         )
                         PiksPrimaryButton(
-                            text = "Download Model (~65 MB)",
+                            text = "Download Model (~86 MB)",
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { onDownloadSmartSearchModel(!smartSearchWifiOnly) },
                         )

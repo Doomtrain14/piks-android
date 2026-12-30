@@ -90,6 +90,7 @@ import java.time.temporal.ChronoUnit
 fun ShareAlbumSheet(
     album: AlbumSummary,
     vaultUnlocked: Boolean = false,
+    requireEncryption: Boolean = true,
     imageLoader: ImageLoader,
     avatarUrlFor: (userId: String, avatarUpdatedAt: String?) -> String? = { _, _ -> null },
     onSearchUsers: suspend (String) -> List<ShareableUser>,
@@ -143,14 +144,14 @@ fun ShareAlbumSheet(
     var candidates by remember { mutableStateOf<List<ShareableUser>>(emptyList()) }
     var newCanUpload by remember { mutableStateOf(false) }
     var newAllowDownload by remember { mutableStateOf(true) }
-    var newIncludeEncrypted by remember { mutableStateOf(false) }
+    var newIncludeEncrypted by remember(requireEncryption) { mutableStateOf(requireEncryption) }
 
     // Public link state
     var linkLabel by remember { mutableStateOf("") }
     var linkPassword by remember { mutableStateOf("") }
     var linkExpiry by remember { mutableStateOf("never") }
     var linkAllowDownload by remember { mutableStateOf(true) }
-    var linkIncludeEncrypted by remember { mutableStateOf(false) }
+    var linkIncludeEncrypted by remember(requireEncryption) { mutableStateOf(requireEncryption) }
     var copiedLinkId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(album.id, vaultUnlocked) {
@@ -422,11 +423,19 @@ fun ShareAlbumSheet(
                         onToggle = { newAllowDownload = !newAllowDownload },
                     )
                     if (encCount > 0) {
-                        CompactCheckChip(
-                            label = "Include encrypted",
-                            checked = newIncludeEncrypted,
-                            onToggle = { newIncludeEncrypted = !newIncludeEncrypted },
-                        )
+                        if (requireEncryption) {
+                            CompactCheckChip(
+                                label = "Encrypted included",
+                                checked = true,
+                                onToggle = {},
+                            )
+                        } else {
+                            CompactCheckChip(
+                                label = "Include encrypted",
+                                checked = newIncludeEncrypted,
+                                onToggle = { newIncludeEncrypted = !newIncludeEncrypted },
+                            )
+                        }
                     }
                 }
 
@@ -498,7 +507,7 @@ fun ShareAlbumSheet(
                                                     user,
                                                     newCanUpload,
                                                     newAllowDownload,
-                                                    newIncludeEncrypted,
+                                                    requireEncryption || newIncludeEncrypted,
                                                 )
                                             }.onSuccess { updated ->
                                                 if (updated != null) details = updated
@@ -591,22 +600,24 @@ fun ShareAlbumSheet(
                                 }
                             },
                             onToggleEncrypted = {
-                                scope.launch {
-                                    busy = true
-                                    runCatching {
-                                        onUpdateUserShare(
-                                            album.id,
-                                            recipient.userId,
-                                            recipient.displayName,
-                                            recipient.sharePublicKeyB64,
-                                            null,
-                                            null,
-                                            !recipient.includeEncrypted,
-                                            false,
-                                        )
-                                    }.onSuccess { if (it != null) details = it }
-                                        .onFailure { onShowToast(it.message ?: "Failed to update") }
-                                    busy = false
+                                if (!(requireEncryption && recipient.includeEncrypted)) {
+                                    scope.launch {
+                                        busy = true
+                                        runCatching {
+                                            onUpdateUserShare(
+                                                album.id,
+                                                recipient.userId,
+                                                recipient.displayName,
+                                                recipient.sharePublicKeyB64,
+                                                null,
+                                                null,
+                                                !recipient.includeEncrypted,
+                                                false,
+                                            )
+                                        }.onSuccess { if (it != null) details = it }
+                                            .onFailure { onShowToast(it.message ?: "Failed to update") }
+                                        busy = false
+                                    }
                                 }
                             },
                             onSyncKey = {
@@ -705,11 +716,19 @@ fun ShareAlbumSheet(
                             onToggle = { linkAllowDownload = !linkAllowDownload },
                         )
                         if (encCount > 0) {
-                            CompactCheckChip(
-                                label = "Include encrypted (#k)",
-                                checked = linkIncludeEncrypted,
-                                onToggle = { linkIncludeEncrypted = !linkIncludeEncrypted },
-                            )
+                            if (requireEncryption) {
+                                CompactCheckChip(
+                                    label = "Encrypted included (#k)",
+                                    checked = true,
+                                    onToggle = {},
+                                )
+                            } else {
+                                CompactCheckChip(
+                                    label = "Include encrypted (#k)",
+                                    checked = linkIncludeEncrypted,
+                                    onToggle = { linkIncludeEncrypted = !linkIncludeEncrypted },
+                                )
+                            }
                         }
                     }
                     PiksPrimaryButton(
@@ -732,7 +751,7 @@ fun ShareAlbumSheet(
                                         linkPassword.trim().ifBlank { null },
                                         expIso,
                                         linkAllowDownload,
-                                        linkIncludeEncrypted,
+                                        requireEncryption || linkIncludeEncrypted,
                                     )
                                 }.onSuccess { res ->
                                     if (res != null) {

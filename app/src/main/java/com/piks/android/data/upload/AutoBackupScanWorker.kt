@@ -83,6 +83,8 @@ class AutoBackupScanWorker(
                 extraFavoriteIds = localFavIds,
             )
 
+            val cachedUser = container.settingsStore.getCachedUserProfile(container.api.baseUrl())
+            val effectiveEncrypt = (cachedUser?.requireEncryption ?: true) || settings.encryptAutoBackup
             val toInsert = mutableListOf<UploadTaskEntity>()
             val now = System.currentTimeMillis()
             for (entry in entries) {
@@ -102,7 +104,7 @@ class AutoBackupScanWorker(
                     fileSize = entry.fileSize,
                     mediaStoreId = entry.mediaStoreId,
                     dateModifiedSec = entry.dateModifiedSec,
-                    encrypt = settings.encryptAutoBackup,
+                    encrypt = effectiveEncrypt,
                     compress = settings.shouldCompress(entry.mediaType),
                     albumId = settings.targetAlbumId.takeIf { it.isNotBlank() },
                     origin = UploadOrigin.AUTO_BACKUP,

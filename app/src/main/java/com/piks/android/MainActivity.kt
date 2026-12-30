@@ -1241,7 +1241,7 @@ private fun PiksRootApp(
             },
             onCancelSharedUpload = onConsumeSharedUris,
             onPickMedia = { encrypt, quality, saverTarget, albumId ->
-                pendingPickEncrypt = encrypt
+                pendingPickEncrypt = user.requireEncryption || encrypt
                 pendingPickQuality = quality
                 pendingPickSaverTarget = saverTarget
                 pendingPickAlbumId = albumId
@@ -1327,6 +1327,7 @@ private fun PiksRootApp(
         ShareAlbumSheet(
             album = target,
             vaultUnlocked = vaultStatus == VaultStatus.UNLOCKED,
+            requireEncryption = user.requireEncryption,
             imageLoader = viewModel.container.imageLoader,
             avatarUrlFor = { userId, updatedAt ->
                 if (state.serverUrl.isNotBlank()) {
