@@ -108,6 +108,7 @@ class SmartSearchEngine(
     @Volatile private var textSession: OrtSession? = null
     @Volatile private var tokenizer: ClipBpeTokenizer? = null
     @Volatile private var cachedEntries: List<LocalSearchIndexEntity>? = null
+    @Volatile private var humanFaceProtoVecs: Pair<List<FloatArray>, List<FloatArray>>? = null
 
     private val lock = Any()
     private val visionInferenceMutex = Mutex()
@@ -625,6 +626,7 @@ class SmartSearchEngine(
                     textSession = null
                     tokenizer = null
                     cachedEntries = null
+                    humanFaceProtoVecs = null
                 }
             }
         }
@@ -647,6 +649,68 @@ class SmartSearchEngine(
     // --- Public Helpers for People (Face Clustering) & ML Duplicate Detection ---
 
     suspend fun loadDecryptedThumbnail(item: MediaItem): Bitmap? = loadThumbnailBitmap(item)
+
+    /**
+     * Zero-shot on-device MobileCLIP-S0 verifier that distinguishes real human photographs
+     * from plastic action figures, collectible figurines, dolls, statues, mannequins, and cartoons.
+     * Returns true when MobileCLIP is not downloaded (letting geometric/landmark checks decide).
+     */
+    suspend fun isRealHumanFace(faceVec: FloatArray, contextCrop: Bitmap): Boolean = withContext(Dispatchers.Default) {
+        if (!areModelsPresent() || faceVec.size != 512) return@withContext true
+        val protos = getOrComputeHumanFacePrototypes() ?: return@withContext true
+        val ctxVec = encodeFaceCropEmbedding(contextCrop) ?: faceVec
+
+        val (posProtos, negProtos) = protos
+        fun maxDot(v: FloatArray, list: List<FloatArray>): Float {
+            var best = -1f
+            for (p in list) {
+                var d = 0f
+                for (i in 0 until 512) d += v[i] * p[i]
+                if (d > best) best = d
+            }
+            return best
+        }
+
+        val posFace = maxDot(faceVec, posProtos)
+        val negFace = maxDot(faceVec, negProtos)
+        val posCtx = maxDot(ctxVec, posProtos)
+        val negCtx = maxDot(ctxVec, negProtos)
+
+        val humanScore = 0.45f * posFace + 0.55f * posCtx
+        val nonHumanScore = 0.45f * negFace + 0.55f * negCtx
+
+        // Reject if toy/action-figure/statue/cartoon scores higher than real human
+        if (nonHumanScore > humanScore) return@withContext false
+        if (negCtx > posCtx + 0.012f) return@withContext false
+        true
+    }
+
+    private suspend fun getOrComputeHumanFacePrototypes(): Pair<List<FloatArray>, List<FloatArray>>? {
+        humanFaceProtoVecs?.let { return it }
+        return textInferenceMutex.withLock {
+            humanFaceProtoVecs?.let { return@withLock it }
+            runCatching {
+                val (env, _, ts) = ensureSessionsLoaded()
+                val tok = tokenizer ?: return@runCatching null
+                val posPrompts = listOf(
+                    "a real photograph of a human person",
+                    "a candid photo of a real person's face",
+                    "a real human portrait photograph",
+                )
+                val negPrompts = listOf(
+                    "a plastic action figure toy",
+                    "a collectible anime figurine or doll",
+                    "a statue sculpture or mannequin",
+                    "a cartoon drawing anime illustration or poster",
+                    "a stuffed toy plush doll or pet animal",
+                )
+                val pos = posPrompts.map { encodeText(it, env, ts, tok) }.filter { it.size == 512 }
+                val neg = negPrompts.map { encodeText(it, env, ts, tok) }.filter { it.size == 512 }
+                if (pos.isEmpty() || neg.isEmpty()) return@runCatching null
+                (pos to neg).also { humanFaceProtoVecs = it }
+            }.getOrNull()
+        }
+    }
 
     /** Encodes a face crop bitmap via the local MobileCLIP-S0 vision model if downloaded; returns L2-normalized vector. */
     suspend fun encodeFaceCropEmbedding(bitmap: Bitmap): FloatArray? = withContext(Dispatchers.Default) {

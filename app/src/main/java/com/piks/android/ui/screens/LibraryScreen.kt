@@ -128,6 +128,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
@@ -506,7 +507,11 @@ fun LibraryScreen(
                         .border(1.dp, c.border, RoundedCornerShape(cardRadius))
                         .clickable { subView = LibrarySubView.PEOPLE },
                 ) {
-                    val uniqueFaces = peopleState.people.take(9)
+                    val uniqueFaces = remember(peopleState.people) {
+                        val named = peopleState.people.filter { it.name.isNotBlank() }
+                        val unnamed = peopleState.people.filter { it.name.isBlank() }
+                        (named + unnamed).take(9)
+                    }
                     val gridDim = if (uniqueFaces.size >= 5) 3 else 2
                     val slots = gridDim * gridDim
                     Box(
@@ -1101,6 +1106,12 @@ private fun LibraryPeopleSubView(
             }
         } else {
             val facesGridState = rememberLazyGridState()
+            val namedPeople = remember(peopleState.people) {
+                peopleState.people.filter { it.name.isNotBlank() }
+            }
+            val unnamedPeople = remember(peopleState.people) {
+                peopleState.people.filter { it.name.isBlank() }
+            }
             val facesRevealKey = remember(peopleGridCols, peopleState.people.size) { "people_faces_${peopleGridCols}_${peopleState.people.size}" }
             LazyVerticalGrid(
                 state = facesGridState,
@@ -1123,7 +1134,7 @@ private fun LibraryPeopleSubView(
                         subtitle = if (peopleState.scanning) {
                             "Scanning faces on device (${peopleState.scannedCount}/${peopleState.totalToScan})…"
                         } else {
-                            "${peopleState.people.size} unique ${if (peopleState.people.size == 1) "face" else "faces"} detected locally"
+                            "${namedPeople.size} named · ${unnamedPeople.size} unnamed"
                         },
                         onBack = onBack,
                         trailing = {
@@ -1161,7 +1172,7 @@ private fun LibraryPeopleSubView(
                         ) {
                             if (peopleState.scanning) {
                                 CircularProgressIndicator(modifier = Modifier.size(28.dp), color = c.accent)
-                                Text("Detecting faces privately on device…", style = MaterialTheme.typography.bodyMedium, color = c.muted)
+                                Text("Detecting real human faces privately on device…", style = MaterialTheme.typography.bodyMedium, color = c.muted)
                             } else {
                                 Icon(Icons.Outlined.Face, contentDescription = null, tint = c.subtle, modifier = Modifier.size(40.dp))
                                 Text("No faces detected yet", style = MaterialTheme.typography.titleMedium, color = c.ink)
@@ -1176,44 +1187,130 @@ private fun LibraryPeopleSubView(
                         }
                     }
                 } else {
-                    itemsIndexed(peopleState.people, key = { _, p -> p.id }) { idx, person ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .piksBubbleReveal(
-                                    itemKey = person.id,
-                                    revealKey = facesRevealKey,
-                                    staggerIndex = if (idx < 15) idx else 0,
-                                    isScrolling = { facesGridState.isScrollInProgress },
-                                )
-                                .fillMaxWidth()
-                                .clickable { onSelectPerson(person) },
-                        ) {
-                            AsyncImage(
-                                model = File(person.cropPath),
-                                imageLoader = imageLoader,
-                                contentDescription = person.name.ifBlank { "Person" },
-                                contentScale = ContentScale.Crop,
+                    if (namedPeople.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "people-named-hdr") {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .aspectRatio(1f)
-                                    .clip(CircleShape)
-                                    .border(1.5.dp, c.borderStrong, CircleShape),
-                            )
-                            Text(
-                                text = person.name.ifBlank { "Add name" },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (person.name.isBlank()) c.muted else c.ink,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${person.photoCount} ${if (person.photoCount == 1) "photo" else "photos"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = c.subtle,
-                            )
+                                    .padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "PEOPLE · ${namedPeople.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.subtle,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp,
+                                )
+                            }
+                        }
+                        itemsIndexed(namedPeople, key = { _, p -> "named_${p.id}" }) { idx, person ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .piksBubbleReveal(
+                                        itemKey = "named_${person.id}",
+                                        revealKey = facesRevealKey,
+                                        staggerIndex = if (idx < 15) idx else 0,
+                                        isScrolling = { facesGridState.isScrollInProgress },
+                                    )
+                                    .fillMaxWidth()
+                                    .clickable { onSelectPerson(person) },
+                            ) {
+                                AsyncImage(
+                                    model = File(person.cropPath),
+                                    imageLoader = imageLoader,
+                                    contentDescription = person.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .clip(CircleShape)
+                                        .border(1.5.dp, c.accent.copy(alpha = 0.55f), CircleShape),
+                                )
+                                Text(
+                                    text = person.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.ink,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${person.photoCount} ${if (person.photoCount == 1) "photo" else "photos"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.subtle,
+                                )
+                            }
+                        }
+                    }
+
+                    if (unnamedPeople.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "people-unnamed-hdr") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = if (namedPeople.isNotEmpty()) 12.dp else 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                if (namedPeople.isNotEmpty()) {
+                                    HorizontalDivider(color = c.border, modifier = Modifier.padding(bottom = 10.dp))
+                                }
+                                Text(
+                                    text = "UNNAMED · ${unnamedPeople.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.subtle,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp,
+                                )
+                                Text(
+                                    text = "Tap a person to name them and help improve future grouping.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.muted,
+                                )
+                            }
+                        }
+                        itemsIndexed(unnamedPeople, key = { _, p -> "unnamed_${p.id}" }) { idx, person ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .piksBubbleReveal(
+                                        itemKey = "unnamed_${person.id}",
+                                        revealKey = facesRevealKey,
+                                        staggerIndex = if (idx < 15) idx else 0,
+                                        isScrolling = { facesGridState.isScrollInProgress },
+                                    )
+                                    .fillMaxWidth()
+                                    .clickable { onSelectPerson(person) },
+                            ) {
+                                AsyncImage(
+                                    model = File(person.cropPath),
+                                    imageLoader = imageLoader,
+                                    contentDescription = "Unnamed person",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .clip(CircleShape)
+                                        .border(1.5.dp, c.borderStrong, CircleShape),
+                                )
+                                Text(
+                                    text = "Add name",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.muted,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${person.photoCount} ${if (person.photoCount == 1) "photo" else "photos"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.subtle,
+                                )
+                            }
                         }
                     }
                 }
