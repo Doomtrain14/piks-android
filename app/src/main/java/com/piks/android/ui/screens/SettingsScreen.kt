@@ -115,6 +115,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -570,6 +571,19 @@ fun SettingsScreen(
             HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
 
             // Interface style switch: Material 3 (default) vs Liquid Glass (Sanka style + translucent header)
+            val glassIconRotation by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (liquidGlassEnabled) 180f else 0f,
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                ),
+                label = "glassStyleIconRotation",
+            )
+            val glassIconBg by androidx.compose.animation.animateColorAsState(
+                targetValue = if (liquidGlassEnabled) c.accentSoft else c.surfaceSubtle,
+                animationSpec = androidx.compose.animation.core.tween(240),
+                label = "glassStyleIconBg",
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -578,6 +592,38 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(glassIconBg)
+                        .border(
+                            1.dp,
+                            if (liquidGlassEnabled) c.accent.copy(alpha = 0.40f) else c.border,
+                            RoundedCornerShape(10.dp),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = liquidGlassEnabled,
+                        transitionSpec = {
+                            (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
+                                androidx.compose.animation.scaleIn(initialScale = 0.72f, animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.65f))) togetherWith
+                                (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140)) +
+                                    androidx.compose.animation.scaleOut(targetScale = 0.72f))
+                        },
+                        label = "piksGlassStyleIcon",
+                    ) { glassOn ->
+                        Icon(
+                            imageVector = if (glassOn) Icons.Outlined.AutoAwesome else Icons.Outlined.GridView,
+                            contentDescription = null,
+                            tint = if (glassOn) c.accent else c.muted,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .graphicsLayer { rotationZ = if (glassOn) glassIconRotation - 180f else glassIconRotation },
+                        )
+                    }
+                }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -586,6 +632,12 @@ fun SettingsScreen(
                         Text("Liquid Glass", style = MaterialTheme.typography.bodyMedium, color = c.ink, fontWeight = FontWeight.SemiBold)
                         androidx.compose.animation.AnimatedContent(
                             targetState = liquidGlassEnabled,
+                            transitionSpec = {
+                                (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
+                                    androidx.compose.animation.scaleIn(initialScale = 0.85f)) togetherWith
+                                    (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140)) +
+                                        androidx.compose.animation.scaleOut(targetScale = 0.85f))
+                            },
                             label = "piksGlassModeBadge",
                         ) { glassOn ->
                             Box(
@@ -610,9 +662,9 @@ fun SettingsScreen(
                     ) { glassOn ->
                         Text(
                             text = if (glassOn) {
-                                "Translucent frosted header & floating Liquid Glass bar"
+                                "Floating auto-collapsing glass bar & frosted header"
                             } else {
-                                "Pure Android Material 3 surfaces & navigation bar"
+                                "Conventional Material 3 bottom bar & frosted header"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = c.muted,

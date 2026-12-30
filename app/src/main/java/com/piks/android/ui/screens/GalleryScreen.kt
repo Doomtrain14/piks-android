@@ -129,6 +129,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1572,24 +1573,32 @@ fun GalleryScreen(
             }
         }
 
-        // Sticky current date header that stays in view while scrolling (matches Web sticky day headers)
-        StickyDateHeaderOverlay(
-            gridState = gridState,
-            headerSlotOffset = headerSlotOffset,
-            timelineRows = timelineRows,
-            rowDayHeaders = rowDayHeaders,
-            selectedIds = selectedIds,
-            onToggleSelectDay = { dayIds, allSelected ->
-                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                val next = if (allSelected) {
-                    selectedIds - dayIds.toSet()
-                } else {
-                    selectedIds + dayIds
-                }
-                onSetSelectedIds(next)
-            },
-            modifier = Modifier.align(Alignment.TopStart),
-        )
+        // Sticky current date header that stays pinned right beneath the translucent header while scrolling
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .padding(top = topClearance)
+                .clipToBounds(),
+        ) {
+            StickyDateHeaderOverlay(
+                gridState = gridState,
+                headerSlotOffset = headerSlotOffset,
+                timelineRows = timelineRows,
+                rowDayHeaders = rowDayHeaders,
+                selectedIds = selectedIds,
+                onToggleSelectDay = { dayIds, allSelected ->
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    val next = if (allSelected) {
+                        selectedIds - dayIds.toSet()
+                    } else {
+                        selectedIds + dayIds
+                    }
+                    onSetSelectedIds(next)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
 
         // Simple smooth right-edge scroller (isolated so scroll reads never recompose GalleryScreen)
         SimpleTimelineScroller(
@@ -1599,7 +1608,8 @@ fun GalleryScreen(
             enabled = selectedIds.isEmpty(),
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .fillMaxHeight(),
+                .fillMaxHeight()
+                .padding(top = topClearance, bottom = bottomClearance),
         )
 
         // Floating multi-select bulk action bar (spacious 2-row dock with prominent Delete button)
@@ -2378,7 +2388,7 @@ private fun StickyDateHeaderOverlay(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer { translationY = pushY }
-            .background(c.canvas),
+            .background(c.canvas.copy(alpha = 0.94f)),
     ) {
         Row(
             modifier = Modifier
