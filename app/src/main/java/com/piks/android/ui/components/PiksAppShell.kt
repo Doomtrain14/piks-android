@@ -65,6 +65,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -452,6 +453,16 @@ fun PiksAppShell(
                         shellFocusManager.clearFocus()
                         searchFocused = false
                         onNavigate(NavSection.PHOTOS)
+                    },
+                    onBackToLibrary = {
+                        shellFocusManager.clearFocus()
+                        searchFocused = false
+                        onNavigate(NavSection.LIBRARY)
+                    },
+                    onBackToSettings = {
+                        shellFocusManager.clearFocus()
+                        searchFocused = false
+                        onNavigate(NavSection.SETTINGS)
                     },
                     onOpenProfile = {
                         shellFocusManager.clearFocus()
@@ -949,6 +960,8 @@ private fun PiksTopBar(
     showMenuButton: Boolean,
     tabletChrome: Boolean,
     onLogoClick: () -> Unit,
+    onBackToLibrary: () -> Unit = {},
+    onBackToSettings: () -> Unit = {},
     onOpenProfile: () -> Unit,
     onOpenUpload: () -> Unit,
     onOpenDownloads: () -> Unit,
@@ -1349,20 +1362,53 @@ private fun PiksTopBar(
             }
         }
 
+        val isLibrarySubPage = section == NavSection.RECENT ||
+            section == NavSection.FAVORITES ||
+            section == NavSection.TRASH ||
+            section == NavSection.PLACES
+        val isSettingsSubPage = section == NavSection.BACKUP || section == NavSection.ADMIN
+
         if (tabletChrome) {
-            // Tablets: clean minimal header with section title + activity + Profile Photo
+            // Tablets: centered title + back button on sub-pages + live activity + Profile Photo
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(PiksHeaderHeight)
                     .padding(horizontal = 16.dp),
             ) {
+                if (isLibrarySubPage) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onBackToLibrary)
+                            .padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, contentDescription = "Back to Library", tint = c.accent, modifier = Modifier.size(22.dp))
+                        Text("Library", style = MaterialTheme.typography.bodyMedium, color = c.accent, fontWeight = FontWeight.Medium)
+                    }
+                } else if (isSettingsSubPage) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onBackToSettings)
+                            .padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, contentDescription = "Back to Settings", tint = c.accent, modifier = Modifier.size(22.dp))
+                        Text("Settings", style = MaterialTheme.typography.bodyMedium, color = c.accent, fontWeight = FontWeight.Medium)
+                    }
+                }
                 Text(
                     text = sectionTitle,
                     style = MaterialTheme.typography.titleMedium,
                     color = c.ink,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.align(Alignment.CenterStart),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.Center),
                 )
                 Row(
                     modifier = Modifier.align(Alignment.CenterEnd),
@@ -1375,16 +1421,63 @@ private fun PiksTopBar(
                 }
             }
         } else {
-        // Clean phone top bar (no sidebar hamburger; Profile Photo replaces Upload button on the right)
-        Row(
+        // Centered iOS-style phone top bar with < Library / < Settings back buttons on sub-pages
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(PiksHeaderHeight)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 10.dp),
         ) {
-            activityAnchor()
+            Box(modifier = Modifier.align(Alignment.CenterStart)) {
+                when {
+                    isLibrarySubPage -> {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onBackToLibrary)
+                                .padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                contentDescription = "Back to Library",
+                                tint = c.accent,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(
+                                text = "Library",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.accent,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                    isSettingsSubPage -> {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onBackToSettings)
+                                .padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                contentDescription = "Back to Settings",
+                                tint = c.accent,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(
+                                text = "Settings",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.accent,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                    else -> activityAnchor()
+                }
+            }
+
             Text(
                 text = sectionTitle,
                 style = MaterialTheme.typography.titleMedium,
@@ -1392,10 +1485,19 @@ private fun PiksTopBar(
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 88.dp),
             )
-            downloadsPill()
-            profilePhotoButton()
+
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                downloadsPill()
+                profilePhotoButton()
+            }
         }
         }
 

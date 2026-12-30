@@ -9,12 +9,15 @@ import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.piks.android.data.api.MediaItem
 import com.piks.android.data.api.PiksApiClient
+import com.piks.android.data.prefs.FaceGroupingStrictness
+import com.piks.android.data.prefs.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -40,6 +43,7 @@ data class PersonCluster(
     val embeddingKind: String = "clip", // "clip" (512-d) or "desc" (64-d)
     val exemplars: List<List<Float>> = emptyList(),
     val upperEmbedding: List<Float> = emptyList(),
+    val customCover: Boolean = false,
 ) {
     val photoCount: Int get() = mediaIds.size
 }
@@ -73,6 +77,7 @@ class FaceClusteringEngine(
     private val context: Context,
     private val api: PiksApiClient,
     private val smartSearch: SmartSearchEngine,
+    private val settingsStore: SettingsStore,
     private val scope: CoroutineScope,
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -195,6 +200,61 @@ class FaceClusteringEngine(
         return result
     }
 
+    /**
+     * Lets the user pick any photo of this person as their portrait cover photo
+     * (shown in the Library People folder, People grid, Merge suggestions, and Search).
+     */
+    suspend fun setPersonCoverFromMedia(personId: String, item: MediaItem): PersonCluster? = withContext(Dispatchers.Default) {
+        val bmp = smartSearch.loadDecryptedThumbnail(item) ?: return@withContext null
+        try {
+            val rects = detectFaceRects(bmp)
+            val chosenCrop: Bitmap = if (rects.isNotEmpty()) {
+                // Pick the largest detected face crop in the chosen photo
+                val bestBox = rects.maxBy { it.width() * it.height() }
+                cropFaceWithPadding(bmp, bestBox) ?: centerSquare160(bmp)
+            } else {
+                centerSquare160(bmp)
+            }
+            val newFile = File(cropsDir, "cover_${personId.take(12)}_${System.currentTimeMillis()}.jpg")
+            try {
+                FileOutputStream(newFile).use { out ->
+                    chosenCrop.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                }
+            } finally {
+                if (chosenCrop !== bmp) chosenCrop.recycle()
+            }
+            var oldCropToDelete: String? = null
+            var updated: PersonCluster? = null
+            synchronized(this@FaceClusteringEngine) {
+                val idx = clusters.indexOfFirst { it.id == personId }
+                if (idx >= 0) {
+                    val cur = clusters[idx]
+                    oldCropToDelete = cur.cropPath
+                    updated = cur.copy(cropPath = newFile.absolutePath, customCover = true)
+                    clusters[idx] = updated!!
+                }
+            }
+            if (oldCropToDelete != null && oldCropToDelete != newFile.absolutePath) {
+                runCatching { File(oldCropToDelete!!).delete() }
+            }
+            savePersistedStore()
+            publishPeople()
+            updated
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private fun centerSquare160(bitmap: Bitmap): Bitmap {
+        val side = min(bitmap.width, bitmap.height)
+        val x = (bitmap.width - side) / 2
+        val y = (bitmap.height - side) / 2
+        val sq = Bitmap.createBitmap(bitmap, x, y, side, side)
+        val scaled = Bitmap.createScaledBitmap(sq, 160, 160, true)
+        if (sq !== scaled) sq.recycle()
+        return scaled
+    }
+
     fun clearAll() {
         scanJob?.cancel()
         scope.launch(Dispatchers.IO) {
@@ -213,6 +273,9 @@ class FaceClusteringEngine(
         if (scanJob?.isActive == true && !forceRescan) return
         scanJob?.cancel()
         scanJob = scope.launch(Dispatchers.Default) {
+            val strictness = runCatching { settingsStore.faceGroupingStrictnessFlow.first() }.getOrDefault(FaceGroupingStrictness.BALANCED)
+            val matchAccessories = runCatching { settingsStore.faceMatchAccessoriesFlow.first() }.getOrDefault(false)
+
             if (forceRescan) {
                 synchronized(this@FaceClusteringEngine) {
                     scannedIds.clear()
@@ -241,17 +304,21 @@ class FaceClusteringEngine(
                                     val clipVec = smartSearch.encodeFaceCropEmbedding(crop)
                                     val kind = if (clipVec != null) "clip" else "desc"
                                     val vec = clipVec ?: computeColorStructureDescriptor(crop)
-                                    val upperCrop = Bitmap.createBitmap(crop, 0, 0, crop.width, (crop.height * 0.58f).toInt().coerceAtLeast(16))
-                                    val upperVec = try {
-                                        if (kind == "clip") {
-                                            smartSearch.encodeFaceCropEmbedding(upperCrop) ?: computeColorStructureDescriptor(upperCrop)
-                                        } else {
-                                            computeColorStructureDescriptor(upperCrop)
+                                    val upperVec = if (matchAccessories || strictness == FaceGroupingStrictness.RELAXED) {
+                                        val upperCrop = Bitmap.createBitmap(crop, 0, 0, crop.width, (crop.height * 0.58f).toInt().coerceAtLeast(16))
+                                        try {
+                                            if (kind == "clip") {
+                                                smartSearch.encodeFaceCropEmbedding(upperCrop) ?: computeColorStructureDescriptor(upperCrop)
+                                            } else {
+                                                computeColorStructureDescriptor(upperCrop)
+                                            }
+                                        } finally {
+                                            if (upperCrop !== crop) upperCrop.recycle()
                                         }
-                                    } finally {
-                                        if (upperCrop !== crop) upperCrop.recycle()
+                                    } else {
+                                        FloatArray(0)
                                     }
-                                    assignFaceToCluster(item.id, fIdx, crop, vec, upperVec, kind)
+                                    assignFaceToCluster(item.id, fIdx, crop, vec, upperVec, kind, strictness, matchAccessories)
                                 } finally {
                                     crop.recycle()
                                 }
@@ -268,7 +335,9 @@ class FaceClusteringEngine(
                     }
                     if (done % 12 == 0) savePersistedStore()
                 }
-                consolidateSimilarClusters()
+                if (strictness == FaceGroupingStrictness.RELAXED) {
+                    consolidateSimilarClusters(matchAccessories)
+                }
                 savePersistedStore()
             } finally {
                 publishPeople()
@@ -284,10 +353,25 @@ class FaceClusteringEngine(
         vec: FloatArray,
         upperVec: FloatArray,
         kind: String,
+        strictness: FaceGroupingStrictness,
+        matchAccessories: Boolean,
     ) {
-        val fullThresh = if (kind == "clip") 0.72f else 0.83f
-        val upperThresh = if (kind == "clip") 0.77f else 0.86f
-        val maskFloor = if (kind == "clip") 0.62f else 0.72f
+        val fullThresh = when (strictness) {
+            FaceGroupingStrictness.STRICT -> if (kind == "clip") 0.83f else 0.91f
+            FaceGroupingStrictness.BALANCED -> if (kind == "clip") 0.78f else 0.88f
+            FaceGroupingStrictness.RELAXED -> if (kind == "clip") 0.73f else 0.84f
+        }
+        val upperThresh = when (strictness) {
+            FaceGroupingStrictness.STRICT -> if (kind == "clip") 0.86f else 0.92f
+            FaceGroupingStrictness.BALANCED -> if (kind == "clip") 0.82f else 0.89f
+            FaceGroupingStrictness.RELAXED -> if (kind == "clip") 0.77f else 0.86f
+        }
+        val maskFloor = when (strictness) {
+            FaceGroupingStrictness.STRICT -> if (kind == "clip") 0.72f else 0.80f
+            FaceGroupingStrictness.BALANCED -> if (kind == "clip") 0.68f else 0.76f
+            FaceGroupingStrictness.RELAXED -> if (kind == "clip") 0.63f else 0.72f
+        }
+        val allowUpperMatch = matchAccessories || strictness == FaceGroupingStrictness.RELAXED
 
         var bestIdx = -1
         var bestScore = -1f
@@ -303,13 +387,12 @@ class FaceClusteringEngine(
                         if (s > maxFull) maxFull = s
                     }
                 }
-                val upperSim = if (c.upperEmbedding.size == upperVec.size && upperVec.isNotEmpty()) {
+                val upperSim = if (allowUpperMatch && c.upperEmbedding.size == upperVec.size && upperVec.isNotEmpty()) {
                     cosine(upperVec, c.upperEmbedding)
                 } else {
                     0f
                 }
-                // Match either strong full-face match OR strong upper-face (eyes/forehead/hair) match for masks/accessories
-                val matched = maxFull >= fullThresh || (upperSim >= upperThresh && maxFull >= maskFloor)
+                val matched = maxFull >= fullThresh || (allowUpperMatch && upperSim >= upperThresh && maxFull >= maskFloor)
                 val combined = max(maxFull, upperSim * 0.96f)
                 if (matched && combined > bestScore) {
                     bestScore = combined
@@ -364,12 +447,12 @@ class FaceClusteringEngine(
         }
     }
 
-    /** Consolidates unnamed clusters that share closely matching exemplars or upper-face features. */
-    private fun consolidateSimilarClusters() {
+    /** Consolidates unnamed clusters in Relaxed mode only. */
+    private fun consolidateSimilarClusters(allowUpperMatch: Boolean) {
         synchronized(this) {
             var changed = true
             var passes = 0
-            while (changed && passes < 4) {
+            while (changed && passes < 3) {
                 changed = false
                 passes++
                 outer@ for (i in clusters.indices) {
@@ -377,9 +460,8 @@ class FaceClusteringEngine(
                         val a = clusters[i]
                         val b = clusters[j]
                         if (a.embeddingKind != b.embeddingKind || a.embedding.size != b.embedding.size) continue
-                        // Never auto-merge two differently named people
                         if (a.name.isNotBlank() && b.name.isNotBlank() && !a.name.equals(b.name, ignoreCase = true)) continue
-                        val thresh = if (a.embeddingKind == "clip") 0.74f else 0.85f
+                        val thresh = if (a.embeddingKind == "clip") 0.76f else 0.87f
                         val exA = a.exemplars.ifEmpty { listOf(a.embedding) }
                         val exB = b.exemplars.ifEmpty { listOf(b.embedding) }
                         var maxSim = 0f
@@ -392,14 +474,14 @@ class FaceClusteringEngine(
                                 }
                             }
                         }
-                        val upperSim = if (a.upperEmbedding.size == b.upperEmbedding.size && a.upperEmbedding.isNotEmpty()) {
+                        val upperSim = if (allowUpperMatch && a.upperEmbedding.size == b.upperEmbedding.size && a.upperEmbedding.isNotEmpty()) {
                             var d = 0f
                             for (k in a.upperEmbedding.indices) d += a.upperEmbedding[k] * b.upperEmbedding[k]
                             d
                         } else {
                             0f
                         }
-                        if (maxSim >= thresh || (upperSim >= 0.80f && maxSim >= 0.65f)) {
+                        if (maxSim >= thresh || (allowUpperMatch && upperSim >= 0.81f && maxSim >= 0.67f)) {
                             val keepA = a.mediaIds.size >= b.mediaIds.size || (a.name.isNotBlank() && b.name.isBlank())
                             val primary = if (keepA) a else b
                             val secondary = if (keepA) b else a

@@ -135,6 +135,7 @@ import com.piks.android.data.DiagnosticLogger
 import com.piks.android.data.api.UserProfile
 import com.piks.android.data.prefs.AppLockSettings
 import com.piks.android.data.prefs.BackupSettings
+import com.piks.android.data.prefs.FaceGroupingStrictness
 import com.piks.android.data.prefs.GridAspect
 import com.piks.android.data.prefs.GridDensity
 import com.piks.android.data.prefs.GridSpacing
@@ -249,9 +250,14 @@ fun SettingsScreen(
     smartSearchWifiOnly: Boolean = true,
     maxSearchIndexSizeMb: Int = SettingsStore.DEFAULT_MAX_SEARCH_INDEX_MB,
     smartSearchUiState: SmartSearchUiState = SmartSearchUiState(),
+    faceGroupingStrictness: FaceGroupingStrictness = FaceGroupingStrictness.BALANCED,
+    faceMatchAccessories: Boolean = false,
     onSetSmartSearchEnabled: (Boolean) -> Unit = {},
     onSetSmartSearchWifiOnly: (Boolean) -> Unit = {},
     onSetMaxSearchIndexSizeMb: (Int) -> Unit = {},
+    onSetFaceGroupingStrictness: (FaceGroupingStrictness) -> Unit = {},
+    onSetFaceMatchAccessories: (Boolean) -> Unit = {},
+    onRegroupPeopleNow: () -> Unit = {},
     onDownloadSmartSearchModel: (forceOnCellular: Boolean) -> Unit = {},
     onIndexSmartSearchNow: () -> Unit = {},
     onRebuildSmartSearchIndex: () -> Unit = {},
@@ -942,7 +948,7 @@ fun SettingsScreen(
                 }
             }
             SettingsNavRow(
-                title = "Smart Private Search",
+                title = "Smart Search & People",
                 subtitle = ssSubtitle,
                 badge = ssBadge,
                 leading = {
@@ -1907,7 +1913,7 @@ fun SettingsScreen(
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Smart Private Search", style = MaterialTheme.typography.titleLarge, color = c.ink)
+                Text("Smart Search & People", style = MaterialTheme.typography.titleLarge, color = c.ink)
                 Text(
                     text = "Search your photos and videos by objects, scenes, or words inside screenshots & documents. Powered by MobileCLIP-S0 + offline ML Kit OCR running 100% locally with zero cloud AI and zero keyword blocks. Embeddings are end-to-end encrypted with your Vault key before syncing across your devices.",
                     style = MaterialTheme.typography.bodySmall,
@@ -2000,6 +2006,61 @@ fun SettingsScreen(
                         text = smartSearchUiState.lastError,
                         style = MaterialTheme.typography.bodySmall,
                         color = c.warning,
+                    )
+                }
+
+                HorizontalDivider(color = c.border)
+
+                // Plain-English People & Face Grouping Sensitivity Controls
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "People & Face Grouping",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = c.ink,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Choose how strict face matching should be. Switch to Strict if different people were grouped together.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                    PiksSegmentedBar(
+                        options = FaceGroupingStrictness.entries.map { it to it.label },
+                        selected = faceGroupingStrictness,
+                        onSelect = onSetFaceGroupingStrictness,
+                    )
+                    Text(
+                        text = faceGroupingStrictness.hint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.accent,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Match faces wearing masks or glasses",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.ink,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "Matches eyes & forehead when lower face is covered. Turn off for stricter separation.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.subtle,
+                            )
+                        }
+                        Switch(
+                            checked = faceMatchAccessories,
+                            onCheckedChange = onSetFaceMatchAccessories,
+                        )
+                    }
+                    PiksSecondaryButton(
+                        text = "Re-group People Now",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onRegroupPeopleNow,
                     )
                 }
 

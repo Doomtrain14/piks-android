@@ -231,6 +231,9 @@ private fun PiksRootApp(
     val albumGridColumns by viewModel.albumGridColumns.collectAsState()
     val roundedGridCorners by viewModel.roundedGridCorners.collectAsState()
     val liquidGlassEnabled by viewModel.liquidGlassEnabled.collectAsState()
+    val faceGroupingStrictness by viewModel.faceGroupingStrictness.collectAsState()
+    val faceMatchAccessories by viewModel.faceMatchAccessories.collectAsState()
+    val peopleUiState by viewModel.container.faceClustering.state.collectAsState()
     val instantMessagesEnabled by viewModel.instantMessagesEnabled.collectAsState()
     val gridAspect by viewModel.gridAspect.collectAsState()
     val gridSpacing by viewModel.gridSpacing.collectAsState()
@@ -813,6 +816,7 @@ private fun PiksRootApp(
                             placesItems = state.placesItems,
                             trashCount = user.trashCount,
                             albumGridColumns = albumGridColumns,
+                            gridDensity = gridDensity,
                             roundedGridCorners = roundedGridCorners,
                             vaultStatus = vaultStatus,
                             metaVersion = metaVersion,
@@ -828,6 +832,8 @@ private fun PiksRootApp(
                             localCleanupProgress = state.localCleanupProgress,
                             localCleanupSummary = state.localCleanupSummary,
                             onAlbumGridColumnsChange = viewModel::setAlbumGridColumns,
+                            onGridDensityChange = viewModel::setGridDensity,
+                            onOpenSettings = { viewModel.navigate(NavSection.SETTINGS) },
                             onRefreshDeviceFolders = viewModel::loadDeviceFolders,
                             onOpenDeviceFolder = viewModel::openOnDeviceFolder,
                             onToggleDeviceFolderAutoSync = viewModel::setOnDeviceFolderAutoSync,
@@ -1127,9 +1133,14 @@ private fun PiksRootApp(
                             smartSearchWifiOnly = smartSearchWifiOnly,
                             maxSearchIndexSizeMb = maxSearchIndexSizeMb,
                             smartSearchUiState = smartSearchUiState,
+                            faceGroupingStrictness = faceGroupingStrictness,
+                            faceMatchAccessories = faceMatchAccessories,
                             onSetSmartSearchEnabled = viewModel::setSmartSearchEnabled,
                             onSetSmartSearchWifiOnly = viewModel::setSmartSearchWifiOnly,
                             onSetMaxSearchIndexSizeMb = viewModel::setMaxSearchIndexSizeMb,
+                            onSetFaceGroupingStrictness = viewModel::setFaceGroupingStrictness,
+                            onSetFaceMatchAccessories = viewModel::setFaceMatchAccessories,
+                            onRegroupPeopleNow = viewModel::regroupPeopleNow,
                             onDownloadSmartSearchModel = viewModel::downloadSmartSearchModel,
                             onIndexSmartSearchNow = viewModel::indexSmartSearchNow,
                             onRebuildSmartSearchIndex = viewModel::rebuildSmartSearchIndex,
@@ -1161,6 +1172,13 @@ private fun PiksRootApp(
 
                     targetSection == NavSection.SEARCH -> {
                         val searchQueryLower = state.searchQuery.trim().lowercase()
+                        val namedPeople = remember(peopleUiState.people) {
+                            peopleUiState.people.filter { it.name.isNotBlank() }
+                        }
+                        val matchingPeople = remember(namedPeople, searchQueryLower) {
+                            if (searchQueryLower.isEmpty()) emptyList()
+                            else namedPeople.filter { it.name.lowercase().contains(searchQueryLower) }
+                        }
                         val matchingAlbums = remember(state.albums, state.sharedAlbums, searchQueryLower) {
                             if (searchQueryLower.isEmpty()) {
                                 emptyList()
@@ -1171,9 +1189,23 @@ private fun PiksRootApp(
                                 }
                             }
                         }
+                        val searchItems = remember(visibleItems, matchingPeople, state.items, state.placesItems) {
+                            if (matchingPeople.isEmpty()) {
+                                visibleItems
+                            } else {
+                                val personMediaIds = matchingPeople.flatMap { it.mediaIds }.toSet()
+                                val pool = (state.items + state.placesItems).associateBy { it.id }
+                                val personMedia = personMediaIds.mapNotNull { pool[it] }
+                                val seen = HashSet<String>()
+                                buildList {
+                                    for (m in personMedia) if (seen.add(m.id)) add(m)
+                                    for (m in visibleItems) if (seen.add(m.id)) add(m)
+                                }
+                            }
+                        }
                         SearchScreen(
                             searchQuery = state.searchQuery,
-                            items = visibleItems,
+                            items = searchItems,
                             loading = state.loadingMedia,
                             typeFilter = state.typeFilter,
                             encFilter = state.encFilter,
@@ -1185,6 +1217,8 @@ private fun PiksRootApp(
                             recentSearches = recentSearches,
                             topTags = libraryTags,
                             matchingAlbums = matchingAlbums,
+                            namedPeople = namedPeople,
+                            matchingPeople = matchingPeople,
                             imageLoader = viewModel.container.imageLoader,
                             onSearchQueryChange = viewModel::setSearchQuery,
                             onSubmitSearch = viewModel::triggerImmediateSmartSearch,
@@ -1195,6 +1229,9 @@ private fun PiksRootApp(
                             onOpenFavorites = { viewModel.navigate(NavSection.FAVORITES) },
                             onOpenSettings = { viewModel.navigate(NavSection.SETTINGS) },
                             onOpenAlbum = viewModel::openAlbum,
+                            onSelectPerson = { person ->
+                                viewModel.setSearchQuery(person.name)
+                            },
                             onOpenItem = { list, idx -> viewModel.openCustomLightbox(list, idx) },
                         )
                     }

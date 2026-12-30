@@ -6,6 +6,34 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.outlined.Portrait
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import com.piks.android.data.prefs.GridDensity
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.Style
+import org.maplibre.android.snapshotter.MapSnapshotter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -140,8 +168,24 @@ private enum class LibrarySubView {
     LARGE_FILES,
 }
 
+private const val LIB_OPENFREEMAP_LIGHT = "https://tiles.openfreemap.org/styles/liberty"
+private const val LIB_OPENFREEMAP_DARK = "https://tiles.openfreemap.org/styles/fiord"
+
+private object OpenFreeMapSnapshotCache {
+    private val map = LinkedHashMap<String, Bitmap>()
+    fun get(key: String): Bitmap? = synchronized(this) { map[key] }
+    fun put(key: String, bmp: Bitmap) = synchronized(this) {
+        if (map.size > 6) {
+            val oldest = map.keys.firstOrNull()
+            if (oldest != null) map.remove(oldest)
+        }
+        map[key] = bmp
+    }
+}
+
 private data class PlacesSnapshotInfo(
-    val tileUrl: String,
+    val lat: Double,
+    val lng: Double,
     val count: Int,
 )
 
@@ -149,7 +193,6 @@ private fun computePlacesSnapshot(
     items: List<MediaItem>,
     vaultUnlocked: Boolean,
     vaultManager: VaultManager,
-    darkTheme: Boolean,
 ): PlacesSnapshotInfo? {
     val pts = ArrayList<Pair<Double, Double>>()
     for (item in items) {
@@ -173,14 +216,7 @@ private fun computePlacesSnapshot(
     val best = buckets.values.maxByOrNull { it.size } ?: pts
     val avgLat = best.sumOf { it.first } / best.size
     val avgLng = best.sumOf { it.second } / best.size
-    val zoom = 11
-    val n = 1 shl zoom
-    val latRad = avgLat * PI / 180.0
-    val x = floor((avgLng + 180.0) / 360.0 * n).toInt().coerceIn(0, n - 1)
-    val y = floor((1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n).toInt().coerceIn(0, n - 1)
-    val stylePath = if (darkTheme) "dark_all" else "rastertiles/voyager"
-    val url = "https://a.basemaps.cartocdn.com/$stylePath/$zoom/$x/$y@2x.png"
-    return PlacesSnapshotInfo(tileUrl = url, count = pts.size)
+    return PlacesSnapshotInfo(lat = avgLat, lng = avgLng, count = pts.size)
 }
 
 @Composable
@@ -189,6 +225,7 @@ fun LibraryScreen(
     placesItems: List<MediaItem>,
     trashCount: Int,
     albumGridColumns: Int = 2,
+    gridDensity: GridDensity = GridDensity.COMFORTABLE,
     roundedGridCorners: Boolean,
     vaultStatus: VaultStatus,
     metaVersion: Long,
@@ -204,6 +241,8 @@ fun LibraryScreen(
     localCleanupProgress: LocalCleanupProgress? = null,
     localCleanupSummary: LocalCleanupSummary? = null,
     onAlbumGridColumnsChange: (Int) -> Unit = {},
+    onGridDensityChange: (GridDensity) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onRefreshDeviceFolders: () -> Unit,
     onOpenDeviceFolder: (DeviceMediaFolder) -> Unit,
     onToggleDeviceFolderAutoSync: (DeviceMediaFolder, Boolean) -> Unit,
@@ -245,8 +284,50 @@ fun LibraryScreen(
         }
     }
 
-    val placesSnapshot = remember(placesItems, vaultUnlocked, metaVersion, c.isDark) {
-        computePlacesSnapshot(placesItems, vaultUnlocked, vaultManager, c.isDark)
+    val placesSnapshot = remember(placesItems, vaultUnlocked, metaVersion) {
+        computePlacesSnapshot(placesItems, vaultUnlocked, vaultManager)
+    }
+
+    // Native OpenFreeMap vector snapshot via MapLibre MapSnapshotter (zero API key, matches PlacesScreen 1:1)
+    val appContext = LocalContext.current.applicationContext
+    val snapKey = remember(placesSnapshot, c.isDark) {
+        placesSnapshot?.let { String.format("%.3f_%.3f_%b", it.lat, it.lng, c.isDark) }
+    }
+    var mapSnapshotBitmap by remember(snapKey) {
+        mutableStateOf(snapKey?.let { OpenFreeMapSnapshotCache.get(it) })
+    }
+    var mapSnapshotFallback by remember(snapKey) { mutableStateOf(false) }
+    DisposableEffect(snapKey) {
+        var activeSnapshotter: MapSnapshotter? = null
+        if (placesSnapshot != null && snapKey != null && mapSnapshotBitmap == null) {
+            runCatching {
+                MapLibre.getInstance(appContext)
+                val styleUrl = if (c.isDark) LIB_OPENFREEMAP_DARK else LIB_OPENFREEMAP_LIGHT
+                val opts = MapSnapshotter.Options(360, 360)
+                    .withStyleBuilder(Style.Builder().fromUri(styleUrl))
+                    .withCameraPosition(
+                        CameraPosition.Builder()
+                            .target(LatLng(placesSnapshot.lat, placesSnapshot.lng))
+                            .zoom(11.0)
+                            .build(),
+                    )
+                    .withLogo(false)
+                    .withPixelRatio(2f)
+                val snapshotter = MapSnapshotter(appContext, opts)
+                activeSnapshotter = snapshotter
+                snapshotter.start(
+                    { snapshot ->
+                        val bmp = snapshot.bitmap
+                        OpenFreeMapSnapshotCache.put(snapKey, bmp)
+                        mapSnapshotBitmap = bmp
+                    },
+                    { _ -> mapSnapshotFallback = true },
+                )
+            }.onFailure { mapSnapshotFallback = true }
+        }
+        onDispose {
+            runCatching { activeSnapshotter?.cancel() }
+        }
     }
 
     BackHandler(enabled = subView != LibrarySubView.HOME || selectedPerson != null) {
@@ -282,9 +363,11 @@ fun LibraryScreen(
                 peopleState = peopleState,
                 selectedPerson = selectedPerson,
                 allKnownItems = allKnownItems,
+                gridDensity = gridDensity,
                 roundedGridCorners = roundedGridCorners,
                 vaultUnlocked = vaultUnlocked,
                 imageLoader = imageLoader,
+                onGridDensityChange = onGridDensityChange,
                 onSelectPerson = { selectedPerson = it },
                 onRenamePerson = { id, name ->
                     val beforeCount = peopleState.people.size
@@ -294,6 +377,14 @@ fun LibraryScreen(
                     }
                     merged
                 },
+                onSetPersonCover = { personId, item ->
+                    val updated = faceClustering.setPersonCoverFromMedia(personId, item)
+                    if (updated != null) {
+                        onShowToast("Updated cover photo")
+                    }
+                    updated
+                },
+                onOpenGroupingSettings = onOpenSettings,
                 onRescan = { faceClustering.scanLibrary(allKnownItems, forceRescan = true) },
                 onOpenLightbox = onOpenLightbox,
                 onBack = {
@@ -401,10 +492,15 @@ fun LibraryScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // People folder card showing 2x2 (4 faces) or 3x3 (5-9 faces) mosaic
+                // People folder card showing 2x2 (4 faces) or 3x3 (5-9 faces) mosaic with bubble-reveal animation
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .piksBubbleReveal(
+                            itemKey = "lib_card_people",
+                            revealKey = "lib_home_${peopleState.people.size}",
+                            staggerIndex = 0,
+                        )
                         .clip(RoundedCornerShape(cardRadius))
                         .background(c.surface)
                         .border(1.dp, c.border, RoundedCornerShape(cardRadius))
@@ -496,10 +592,15 @@ fun LibraryScreen(
                     }
                 }
 
-                // Places Map Snapshot Card with pin indicator
+                // Places Map Snapshot Card powered by OpenFreeMap (zero API key) with bubble-reveal animation
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .piksBubbleReveal(
+                            itemKey = "lib_card_places",
+                            revealKey = "lib_home_${placesSnapshot?.count ?: 0}",
+                            staggerIndex = 1,
+                        )
                         .clip(RoundedCornerShape(cardRadius))
                         .background(c.surface)
                         .border(1.dp, c.border, RoundedCornerShape(cardRadius))
@@ -519,11 +620,29 @@ fun LibraryScreen(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (placesSnapshot != null) {
+                        val snapBmp = mapSnapshotBitmap
+                        if (snapBmp != null) {
+                            Image(
+                                bitmap = snapBmp.asImageBitmap(),
+                                contentDescription = "OpenFreeMap Places snapshot",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else if (mapSnapshotFallback && placesSnapshot != null) {
+                            val osmUrl = remember(placesSnapshot) {
+                                val z = 11
+                                val n = 1 shl z
+                                val x = floor((placesSnapshot.lng + 180.0) / 360.0 * n).toInt().coerceIn(0, n - 1)
+                                val latRad = placesSnapshot.lat * PI / 180.0
+                                val y = floor((1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n)
+                                    .toInt()
+                                    .coerceIn(0, n - 1)
+                                "https://tile.openstreetmap.org/$z/$x/$y.png"
+                            }
                             AsyncImage(
-                                model = placesSnapshot.tileUrl,
+                                model = osmUrl,
                                 imageLoader = imageLoader,
-                                contentDescription = "Places map snapshot",
+                                contentDescription = "OpenStreetMap Places snapshot",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -746,27 +865,70 @@ private fun LibraryPillButton(
 private fun LibrarySubHeader(
     title: String,
     subtitle: String? = null,
+    backLabel: String = "Library",
     onBack: () -> Unit,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val c = PiksThemeColors.current
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = c.ink)
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = c.ink, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onBack)
+                    .padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                    contentDescription = "Back",
+                    tint = c.accent,
+                    modifier = Modifier.size(22.dp),
+                )
+                Text(
+                    text = backLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.accent,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = c.ink,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 86.dp),
+            )
+
+            Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                trailing?.invoke()
             }
         }
-        trailing?.invoke()
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 
@@ -775,168 +937,349 @@ private fun LibraryPeopleSubView(
     peopleState: com.piks.android.media.PeopleUiState,
     selectedPerson: PersonCluster?,
     allKnownItems: List<MediaItem>,
+    gridDensity: GridDensity,
     roundedGridCorners: Boolean,
     vaultUnlocked: Boolean,
     imageLoader: ImageLoader,
+    onGridDensityChange: (GridDensity) -> Unit,
     onSelectPerson: (PersonCluster) -> Unit,
     onRenamePerson: (String, String) -> PersonCluster?,
+    onSetPersonCover: suspend (String, MediaItem) -> PersonCluster?,
+    onOpenGroupingSettings: () -> Unit,
     onRescan: () -> Unit,
     onOpenLightbox: (List<MediaItem>, Int) -> Unit,
     onBack: () -> Unit,
 ) {
     val c = PiksThemeColors.current
+    val scope = rememberCoroutineScope()
     val topClearance = LocalTopBarClearance.current
     val bottomClearance = LocalBottomBarClearance.current
     var renaming by remember { mutableStateOf<PersonCluster?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var pickingCoverFor by remember { mutableStateOf<PersonCluster?>(null) }
+    var peopleGridCols by remember { mutableStateOf(3) }
+    val densityCycleOrder = remember {
+        listOf(
+            GridDensity.DENSE,
+            GridDensity.CONDENSED,
+            GridDensity.COMPACT,
+            GridDensity.COMFORTABLE,
+            GridDensity.LARGE,
+        )
+    }
+    val latestDensity by rememberUpdatedState(gridDensity)
+    val latestOnDensityChange by rememberUpdatedState(onGridDensityChange)
 
-    if (selectedPerson != null) {
-        val personPhotos = remember(selectedPerson, allKnownItems) {
-            val idSet = selectedPerson.mediaIds.toSet()
-            allKnownItems.filter { it.id in idSet }
-        }
-        val tileRadius = if (roundedGridCorners) 8.dp else 0.dp
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(3),
-            modifier = Modifier
-                .fillMaxSize()
-                .background(c.canvas),
-            contentPadding = PaddingValues(
-                start = 12.dp,
-                end = 12.dp,
-                top = 8.dp + topClearance,
-                bottom = 24.dp + bottomClearance,
-            ),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            item(span = { GridItemSpan(maxLineSpan) }, key = "person-hdr") {
-                LibrarySubHeader(
-                    title = selectedPerson.name.ifBlank { "Unnamed Person" },
-                    subtitle = "${personPhotos.size} ${if (personPhotos.size == 1) "photo" else "photos"}",
-                    onBack = onBack,
-                    trailing = {
-                        IconButton(onClick = {
-                            renaming = selectedPerson
-                            renameText = selectedPerson.name
-                        }) {
-                            Icon(Icons.Outlined.Edit, contentDescription = "Rename", tint = c.accent)
+    AnimatedContent(
+        targetState = selectedPerson,
+        transitionSpec = {
+            if (targetState != null) {
+                (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 4 } +
+                    scaleIn(initialScale = 0.94f, animationSpec = tween(240)) +
+                    fadeIn(tween(200))) togetherWith
+                    (slideOutHorizontally(tween(200)) { -it / 6 } + fadeOut(tween(150)))
+            } else {
+                (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 4 } +
+                    fadeIn(tween(200))) togetherWith
+                    (slideOutHorizontally(tween(200)) { it / 4 } + fadeOut(tween(150)))
+            }
+        },
+        label = "peopleDetailTransition",
+    ) { activePerson ->
+        if (activePerson != null) {
+            val personPhotos = remember(activePerson, allKnownItems) {
+                val idSet = activePerson.mediaIds.toSet()
+                allKnownItems.filter { it.id in idSet }
+            }
+            val personGridState = rememberLazyGridState()
+            val cols = effectiveGridColumns(gridDensity.columns)
+            val tileRadius = if (roundedGridCorners) 8.dp else 0.dp
+            val revealKey = remember(activePerson.id, gridDensity) { "person_${activePerson.id}_${gridDensity.name}" }
+
+            LazyVerticalGrid(
+                state = personGridState,
+                columns = GridCells.Fixed(cols),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(c.canvas)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var zoomAccum = 1f
+                            do {
+                                val event = awaitPointerEvent()
+                                val changes = event.changes
+                                if (changes.size >= 2 && changes.count { it.pressed } >= 2) {
+                                    val delta = event.calculateZoom()
+                                    if (delta.isFinite() && delta > 0f) {
+                                        zoomAccum *= delta
+                                        val idx = densityCycleOrder.indexOf(latestDensity).coerceAtLeast(0)
+                                        if (zoomAccum > 1.24f && idx < densityCycleOrder.lastIndex) {
+                                            latestOnDensityChange(densityCycleOrder[idx + 1])
+                                            zoomAccum = 1f
+                                        } else if (zoomAccum < 0.78f && idx > 0) {
+                                            latestOnDensityChange(densityCycleOrder[idx - 1])
+                                            zoomAccum = 1f
+                                        }
+                                    }
+                                    for (i in changes.indices) {
+                                        if (changes[i].positionChanged()) changes[i].consume()
+                                    }
+                                }
+                            } while (changes.any { it.pressed })
                         }
                     },
-                )
-            }
-            itemsIndexed(personPhotos, key = { _, m -> "pp_${m.id}" }) { idx, item ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(tileRadius))
-                        .background(c.surfaceSubtle)
-                        .clickable { onOpenLightbox(personPhotos, idx) },
-                ) {
-                    AsyncImage(
-                        model = PiksImageRequest(item = item, fullSize = false, vaultUnlocked = vaultUnlocked),
-                        imageLoader = imageLoader,
-                        contentDescription = item.filename,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = 8.dp + topClearance,
+                    bottom = 24.dp + bottomClearance,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "person-hdr") {
+                    LibrarySubHeader(
+                        title = activePerson.name.ifBlank { "Unnamed Person" },
+                        subtitle = "${personPhotos.size} ${if (personPhotos.size == 1) "photo" else "photos"}",
+                        backLabel = "People",
+                        onBack = onBack,
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                IconButton(
+                                    onClick = {
+                                        val idx = densityCycleOrder.indexOf(gridDensity).coerceAtLeast(0)
+                                        onGridDensityChange(densityCycleOrder[(idx + 1) % densityCycleOrder.size])
+                                    },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(Icons.Outlined.GridView, contentDescription = "Change grid size", tint = c.muted, modifier = Modifier.size(19.dp))
+                                }
+                                IconButton(
+                                    onClick = { pickingCoverFor = activePerson },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Portrait, contentDescription = "Choose cover photo", tint = c.accent, modifier = Modifier.size(19.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        renaming = activePerson
+                                        renameText = activePerson.name
+                                    },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Edit, contentDescription = "Rename", tint = c.accent, modifier = Modifier.size(19.dp))
+                                }
+                            }
+                        },
                     )
                 }
-            }
-        }
-    } else {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(3),
-            modifier = Modifier
-                .fillMaxSize()
-                .background(c.canvas),
-            contentPadding = PaddingValues(
-                start = 14.dp,
-                end = 14.dp,
-                top = 8.dp + topClearance,
-                bottom = 24.dp + bottomClearance,
-            ),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item(span = { GridItemSpan(maxLineSpan) }, key = "people-hdr") {
-                LibrarySubHeader(
-                    title = "People",
-                    subtitle = if (peopleState.scanning) {
-                        "Scanning faces on device (${peopleState.scannedCount}/${peopleState.totalToScan})…"
-                    } else {
-                        "${peopleState.people.size} unique ${if (peopleState.people.size == 1) "face" else "faces"} detected locally"
-                    },
-                    onBack = onBack,
-                    trailing = {
-                        IconButton(onClick = onRescan, enabled = !peopleState.scanning) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "Rescan", tint = c.accent)
-                        }
-                    },
-                )
-            }
-            if (peopleState.people.isEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }, key = "people-empty") {
-                    Column(
+                itemsIndexed(personPhotos, key = { _, m -> "pp_${m.id}" }) { idx, item ->
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 48.dp, horizontal = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (peopleState.scanning) {
-                            CircularProgressIndicator(modifier = Modifier.size(28.dp), color = c.accent)
-                            Text("Detecting faces privately on device…", style = MaterialTheme.typography.bodyMedium, color = c.muted)
-                        } else {
-                            Icon(Icons.Outlined.Face, contentDescription = null, tint = c.subtle, modifier = Modifier.size(40.dp))
-                            Text("No faces detected yet", style = MaterialTheme.typography.titleMedium, color = c.ink)
-                            Text(
-                                "Face detection runs 100% locally on your device. Tap Rescan to scan your loaded photos.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = c.muted,
-                                textAlign = TextAlign.Center,
+                            .piksBubbleReveal(
+                                itemKey = "pp_${item.id}",
+                                revealKey = revealKey,
+                                staggerIndex = if (idx < 18) idx else 0,
+                                isScrolling = { personGridState.isScrollInProgress },
                             )
-                            PiksPrimaryButton(text = "Scan Photos", onClick = onRescan)
-                        }
-                    }
-                }
-            } else {
-                itemsIndexed(peopleState.people, key = { _, p -> p.id }) { _, person ->
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onSelectPerson(person) },
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(tileRadius))
+                            .background(c.surfaceSubtle)
+                            .clickable { onOpenLightbox(personPhotos, idx) },
                     ) {
                         AsyncImage(
-                            model = File(person.cropPath),
+                            model = PiksImageRequest(item = item, fullSize = false, vaultUnlocked = vaultUnlocked),
                             imageLoader = imageLoader,
-                            contentDescription = person.name.ifBlank { "Person" },
+                            contentDescription = item.filename,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(1f)
-                                .clip(CircleShape)
-                                .border(1.5.dp, c.borderStrong, CircleShape),
-                        )
-                        Text(
-                            text = person.name.ifBlank { "Add name" },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (person.name.isBlank()) c.muted else c.ink,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${person.photoCount} ${if (person.photoCount == 1) "photo" else "photos"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.subtle,
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
                 }
             }
+        } else {
+            val facesGridState = rememberLazyGridState()
+            val facesRevealKey = remember(peopleGridCols, peopleState.people.size) { "people_faces_${peopleGridCols}_${peopleState.people.size}" }
+            LazyVerticalGrid(
+                state = facesGridState,
+                columns = GridCells.Fixed(peopleGridCols),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(c.canvas),
+                contentPadding = PaddingValues(
+                    start = 14.dp,
+                    end = 14.dp,
+                    top = 8.dp + topClearance,
+                    bottom = 24.dp + bottomClearance,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "people-hdr") {
+                    LibrarySubHeader(
+                        title = "People",
+                        subtitle = if (peopleState.scanning) {
+                            "Scanning faces on device (${peopleState.scannedCount}/${peopleState.totalToScan})…"
+                        } else {
+                            "${peopleState.people.size} unique ${if (peopleState.people.size == 1) "face" else "faces"} detected locally"
+                        },
+                        onBack = onBack,
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                IconButton(
+                                    onClick = {
+                                        peopleGridCols = when (peopleGridCols) {
+                                            3 -> 4
+                                            4 -> 2
+                                            else -> 3
+                                        }
+                                    },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(Icons.Outlined.GridView, contentDescription = "Resize faces grid", tint = c.muted, modifier = Modifier.size(19.dp))
+                                }
+                                IconButton(onClick = onOpenGroupingSettings, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Outlined.Tune, contentDescription = "Face grouping settings", tint = c.muted, modifier = Modifier.size(19.dp))
+                                }
+                                IconButton(onClick = onRescan, enabled = !peopleState.scanning, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = "Rescan", tint = c.accent, modifier = Modifier.size(19.dp))
+                                }
+                            }
+                        },
+                    )
+                }
+                if (peopleState.people.isEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "people-empty") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp, horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (peopleState.scanning) {
+                                CircularProgressIndicator(modifier = Modifier.size(28.dp), color = c.accent)
+                                Text("Detecting faces privately on device…", style = MaterialTheme.typography.bodyMedium, color = c.muted)
+                            } else {
+                                Icon(Icons.Outlined.Face, contentDescription = null, tint = c.subtle, modifier = Modifier.size(40.dp))
+                                Text("No faces detected yet", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                                Text(
+                                    "Face detection runs 100% locally on your device. Tap Rescan to scan your loaded photos.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.muted,
+                                    textAlign = TextAlign.Center,
+                                )
+                                PiksPrimaryButton(text = "Scan Photos", onClick = onRescan)
+                            }
+                        }
+                    }
+                } else {
+                    itemsIndexed(peopleState.people, key = { _, p -> p.id }) { idx, person ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .piksBubbleReveal(
+                                    itemKey = person.id,
+                                    revealKey = facesRevealKey,
+                                    staggerIndex = if (idx < 15) idx else 0,
+                                    isScrolling = { facesGridState.isScrollInProgress },
+                                )
+                                .fillMaxWidth()
+                                .clickable { onSelectPerson(person) },
+                        ) {
+                            AsyncImage(
+                                model = File(person.cropPath),
+                                imageLoader = imageLoader,
+                                contentDescription = person.name.ifBlank { "Person" },
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .clip(CircleShape)
+                                    .border(1.5.dp, c.borderStrong, CircleShape),
+                            )
+                            Text(
+                                text = person.name.ifBlank { "Add name" },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (person.name.isBlank()) c.muted else c.ink,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${person.photoCount} ${if (person.photoCount == 1) "photo" else "photos"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.subtle,
+                            )
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    // Choose Custom Cover Photo Dialog for the selected person
+    pickingCoverFor?.let { target ->
+        val candidatePhotos = remember(target, allKnownItems) {
+            val idSet = target.mediaIds.toSet()
+            allKnownItems.filter { it.id in idSet }
+        }
+        AlertDialog(
+            onDismissRequest = { pickingCoverFor = null },
+            containerColor = c.surface,
+            title = { Text("Choose Cover Photo", style = MaterialTheme.typography.titleLarge, color = c.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Pick which photo represents ${target.name.ifBlank { "this person" }} in People and Search.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        itemsIndexed(candidatePhotos, key = { _, m -> "cov_${m.id}" }) { _, item ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.surfaceSubtle)
+                                    .clickable {
+                                        pickingCoverFor = null
+                                        scope.launch {
+                                            val updated = onSetPersonCover(target.id, item)
+                                            if (updated != null && selectedPerson?.id == target.id) {
+                                                onSelectPerson(updated)
+                                            }
+                                        }
+                                    },
+                            ) {
+                                AsyncImage(
+                                    model = PiksImageRequest(item = item, fullSize = false, vaultUnlocked = vaultUnlocked),
+                                    imageLoader = imageLoader,
+                                    contentDescription = item.filename,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { pickingCoverFor = null }) { Text("Cancel", color = c.muted) }
+            },
+        )
     }
 
     renaming?.let { target ->
@@ -1500,6 +1843,25 @@ private fun LibraryDeviceFoldersSubView(
     val enabledBucketIds = remember(savedBackupFolders) {
         savedBackupFolders.filter { it.enabled }.map { it.bucketId }.toSet()
     }
+    // Sort strictly in requested order: Auto-Synced -> Synced -> Partial -> Not Synced
+    val sortedFolders = remember(deviceFolders, enabledBucketIds, deviceFolderItemIds, backedUpIds) {
+        deviceFolders.sortedWith(
+            compareBy<DeviceMediaFolder> { f ->
+                val auto = f.bucketId in enabledBucketIds
+                val synced = deviceFolderItemIds[f.bucketId].orEmpty().count { it in backedUpIds }
+                val all = f.itemCount > 0 && synced >= f.itemCount
+                val partial = synced > 0 && !all
+                when {
+                    all && auto -> 0
+                    all -> 1
+                    partial -> 2
+                    else -> 3
+                }
+            }.thenByDescending { it.bucketId in enabledBucketIds }
+                .thenByDescending { it.itemCount }
+                .thenBy { it.displayName.lowercase() },
+        )
+    }
 
     LazyVerticalGrid(
         state = gridState,
@@ -1583,7 +1945,7 @@ private fun LibraryDeviceFoldersSubView(
                 }
             }
         } else {
-            itemsIndexed(deviceFolders, key = { _, f -> "lib_dev_${f.bucketId}" }) { devIdx, folder ->
+            itemsIndexed(sortedFolders, key = { _, f -> "lib_dev_${f.bucketId}" }) { devIdx, folder ->
                 val isAutoSynced = folder.bucketId in enabledBucketIds
                 val ids = deviceFolderItemIds[folder.bucketId].orEmpty()
                 val syncedCount = remember(ids, backedUpIds) { ids.count { it in backedUpIds } }

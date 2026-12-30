@@ -89,6 +89,16 @@ enum class AlbumSortMode(val key: String, val label: String) {
     }
 }
 
+enum class FaceGroupingStrictness(val key: String, val label: String, val hint: String) {
+    STRICT("strict", "Strict", "Fewer wrong merges — best if different people were grouped together"),
+    BALANCED("balanced", "Balanced", "Recommended accuracy for everyday photos"),
+    RELAXED("relaxed", "Relaxed", "Groups across lighting & angles — may occasionally combine similar faces");
+
+    companion object {
+        fun fromKey(key: String?): FaceGroupingStrictness = entries.firstOrNull { it.key == key } ?: BALANCED
+    }
+}
+
 data class BackupSettings(
     val autoBackupEnabled: Boolean = false,
     val wifiOnly: Boolean = true,
@@ -208,6 +218,14 @@ class SettingsStore(private val context: Context) {
     /** iOS-style translucent Liquid Glass chrome; default false renders pure Android Material 3. */
     val liquidGlassEnabledFlow: Flow<Boolean> = context.piksDataStore.data.map { prefs ->
         prefs[KEY_LIQUID_GLASS_ENABLED] ?: false
+    }
+
+    val faceGroupingStrictnessFlow: Flow<FaceGroupingStrictness> = context.piksDataStore.data.map { prefs ->
+        FaceGroupingStrictness.fromKey(prefs[KEY_FACE_GROUPING_STRICTNESS])
+    }
+
+    val faceMatchAccessoriesFlow: Flow<Boolean> = context.piksDataStore.data.map { prefs ->
+        prefs[KEY_FACE_MATCH_ACCESSORIES] ?: false
     }
 
     /** Keeps a background connection (foreground service) so shared album messages arrive instantly. */
@@ -346,6 +364,14 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setLiquidGlassEnabled(enabled: Boolean) {
         context.piksDataStore.edit { it[KEY_LIQUID_GLASS_ENABLED] = enabled }
+    }
+
+    suspend fun setFaceGroupingStrictness(strictness: FaceGroupingStrictness) {
+        context.piksDataStore.edit { it[KEY_FACE_GROUPING_STRICTNESS] = strictness.key }
+    }
+
+    suspend fun setFaceMatchAccessories(enabled: Boolean) {
+        context.piksDataStore.edit { it[KEY_FACE_MATCH_ACCESSORIES] = enabled }
     }
 
     suspend fun setGridAspect(aspect: GridAspect) {
@@ -496,6 +522,8 @@ class SettingsStore(private val context: Context) {
         private val KEY_ALBUM_GRID_COLUMNS = intPreferencesKey("album_grid_columns")
         private val KEY_ROUNDED_GRID_CORNERS = booleanPreferencesKey("rounded_grid_corners")
         private val KEY_LIQUID_GLASS_ENABLED = booleanPreferencesKey("liquid_glass_enabled")
+        private val KEY_FACE_GROUPING_STRICTNESS = stringPreferencesKey("face_grouping_strictness")
+        private val KEY_FACE_MATCH_ACCESSORIES = booleanPreferencesKey("face_match_accessories")
         private val KEY_INSTANT_MESSAGES = booleanPreferencesKey("instant_message_notifications")
         private val KEY_GRID_ASPECT = stringPreferencesKey("grid_aspect")
         private val KEY_GRID_SPACING = stringPreferencesKey("grid_spacing")

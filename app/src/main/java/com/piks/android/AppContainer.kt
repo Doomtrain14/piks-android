@@ -204,6 +204,7 @@ class AppContainer(context: Context) {
         context = appContext,
         api = api,
         smartSearch = smartSearch,
+        settingsStore = settingsStore,
         scope = appScope,
     )
     val imageLoader: ImageLoader = buildPiksImageLoader(appContext, api, vaultManager, mediaCache, diagnostics)

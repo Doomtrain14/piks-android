@@ -39,6 +39,7 @@ import com.piks.android.data.db.UploadTaskStatus
 import com.piks.android.data.prefs.AlbumSortMode
 import com.piks.android.data.prefs.AppLockSettings
 import com.piks.android.data.prefs.BackupSettings
+import com.piks.android.data.prefs.FaceGroupingStrictness
 import com.piks.android.data.prefs.GridAspect
 import com.piks.android.data.prefs.GridDensity
 import com.piks.android.data.prefs.GridSpacing
@@ -314,6 +315,12 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     val liquidGlassEnabled = container.settingsStore.liquidGlassEnabledFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val faceGroupingStrictness = container.settingsStore.faceGroupingStrictnessFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, FaceGroupingStrictness.BALANCED)
+
+    val faceMatchAccessories = container.settingsStore.faceMatchAccessoriesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val instantMessagesEnabled = container.settingsStore.instantMessagesFlow
@@ -1283,6 +1290,28 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             container.settingsStore.setLiquidGlassEnabled(enabled)
         }
+    }
+
+    fun setFaceGroupingStrictness(strictness: FaceGroupingStrictness) {
+        viewModelScope.launch {
+            container.settingsStore.setFaceGroupingStrictness(strictness)
+        }
+    }
+
+    fun setFaceMatchAccessories(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsStore.setFaceMatchAccessories(enabled)
+        }
+    }
+
+    fun regroupPeopleNow() {
+        val known = (_state.value.items + _state.value.placesItems).distinctBy { it.id }
+        if (known.isEmpty()) {
+            showToast("Open Photos first so your library is loaded")
+            return
+        }
+        container.faceClustering.scanLibrary(known, forceRescan = true)
+        showToast("Re-grouping people with updated sensitivity…")
     }
 
     fun setRoundedGridCorners(rounded: Boolean) {

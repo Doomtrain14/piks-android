@@ -74,8 +74,10 @@ import coil3.compose.AsyncImage
 import com.piks.android.crypto.VaultStatus
 import com.piks.android.data.api.AlbumSummary
 import com.piks.android.data.api.MediaItem
+import com.piks.android.media.PersonCluster
 import com.piks.android.media.PiksImageRequest
 import com.piks.android.media.SmartSearchUiState
+import java.io.File
 import com.piks.android.ui.components.FormatUtils
 import com.piks.android.ui.components.LocalBottomBarClearance
 import com.piks.android.ui.components.LocalTopBarClearance
@@ -103,6 +105,8 @@ fun SearchScreen(
     recentSearches: List<String>,
     topTags: List<String>,
     matchingAlbums: List<AlbumSummary>,
+    namedPeople: List<PersonCluster> = emptyList(),
+    matchingPeople: List<PersonCluster> = emptyList(),
     imageLoader: ImageLoader,
     onSearchQueryChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
@@ -113,6 +117,7 @@ fun SearchScreen(
     onOpenFavorites: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAlbum: (String) -> Unit,
+    onSelectPerson: (PersonCluster) -> Unit = {},
     onOpenItem: (List<MediaItem>, Int) -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -244,6 +249,50 @@ fun SearchScreen(
                             tint = Color(0xFFF43F5E),
                             modifier = Modifier.weight(1f),
                         ) { onOpenFavorites() }
+                    }
+                }
+
+                // Named People quick strip on Search Discovery Home (uses user's chosen cover photo!)
+                if (namedPeople.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "search-people-strip") {
+                        Column(
+                            modifier = Modifier.padding(top = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("People", style = MaterialTheme.typography.labelMedium, color = c.muted, fontWeight = FontWeight.SemiBold)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(namedPeople.take(15), key = { "sp_${it.id}" }) { person ->
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier
+                                            .width(62.dp)
+                                            .clickable {
+                                                onSearchQueryChange(person.name)
+                                                onSelectPerson(person)
+                                            },
+                                    ) {
+                                        AsyncImage(
+                                            model = File(person.cropPath),
+                                            imageLoader = imageLoader,
+                                            contentDescription = person.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(54.dp)
+                                                .clip(CircleShape)
+                                                .border(1.5.dp, c.borderStrong, CircleShape),
+                                        )
+                                        Text(
+                                            text = person.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -400,6 +449,46 @@ fun SearchScreen(
                             ) {
                                 Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = c.success, modifier = Modifier.size(13.dp))
                                 Text("Smart · $smartSearchHitCount", style = MaterialTheme.typography.labelMedium, color = c.success, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                if (matchingPeople.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "matching-people") {
+                        Column(
+                            modifier = Modifier.padding(bottom = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("People", style = MaterialTheme.typography.labelLarge, color = c.muted)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(matchingPeople, key = { "mp_${it.id}" }) { person ->
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(c.surface)
+                                            .border(1.dp, c.border, CircleShape)
+                                            .clickable { onSelectPerson(person) }
+                                            .padding(start = 5.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        AsyncImage(
+                                            model = File(person.cropPath),
+                                            imageLoader = imageLoader,
+                                            contentDescription = person.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .border(1.dp, c.borderStrong, CircleShape),
+                                        )
+                                        Column {
+                                            Text(person.name, style = MaterialTheme.typography.bodySmall, color = c.ink, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                            Text("${person.photoCount} photos", style = MaterialTheme.typography.labelSmall, color = c.muted)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
