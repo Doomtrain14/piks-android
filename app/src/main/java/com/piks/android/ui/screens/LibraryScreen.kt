@@ -1101,6 +1101,22 @@ private fun LibraryPeopleSubView(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
+                        if (item.isVideo) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(4.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color.Black.copy(alpha = 0.65f))
+                                    .padding(horizontal = 5.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = FormatUtils.formatDuration(item.durationSec),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                )
+                            }
+                        }
                     }
                 }
             }

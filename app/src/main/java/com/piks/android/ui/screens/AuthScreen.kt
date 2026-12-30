@@ -1,5 +1,8 @@
 package com.piks.android.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -28,8 +32,11 @@ import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,18 +45,29 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.piks.android.data.api.SetupStatusResponse
 import com.piks.android.data.prefs.SettingsStore
 import com.piks.android.ui.components.AnimatedPiksLogo
@@ -60,6 +78,13 @@ import com.piks.android.ui.components.PiksSegmentedBar
 import com.piks.android.ui.components.PiksSurfaceCard
 import com.piks.android.ui.components.PiksTextField
 import com.piks.android.ui.theme.PiksThemeColors
+import kotlinx.coroutines.launch
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @Composable
 fun AuthScreen(
@@ -68,14 +93,22 @@ fun AuthScreen(
     serverConnected: Boolean,
     serverConnecting: Boolean,
     serverError: String?,
+    lastCheckedServerUrl: String = "",
+    serverCheckLatencyMs: Long? = null,
     authSubmitting: Boolean,
     authError: String?,
     onConnectServer: (String) -> Unit,
     onLogin: (serverUrl: String, username: String, password: String) -> Unit,
     onRegister: (serverUrl: String, username: String, displayName: String, password: String) -> Unit,
+    onGoogleSignIn: (serverUrl: String, idToken: String, displayName: String?) -> Unit = { _, _, _ -> },
+    onAuthError: (String?) -> Unit = {},
+    onSuppressNextAppLock: () -> Unit = {},
     onToggleTheme: () -> Unit,
 ) {
     val c = PiksThemeColors.current
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
     val initialIsCloud = SettingsStore.isCloudServerUrl(initialServerUrl)
     var hostingMode by remember(initialServerUrl) { mutableStateOf(if (initialIsCloud) "cloud" else "self_host") }
     var customServerUrl by remember(initialServerUrl) {
@@ -89,12 +122,31 @@ fun AuthScreen(
     var localError by remember { mutableStateOf<String?>(null) }
 
     val activeServerUrl = if (hostingMode == "cloud") SettingsStore.defaultCloudUrl else customServerUrl.trim()
-    val needsSetup = setupStatus?.needsSetup == true
-    val allowRegistration = setupStatus?.allowRegistration == true || hostingMode == "cloud"
-    val effectiveMode = if (needsSetup) "register" else mode
+    val normalizedCustom = remember(customServerUrl) { SettingsStore.normalizeServerUrl(customServerUrl) }
+    val activeNormalized = if (hostingMode == "cloud") SettingsStore.normalizeServerUrl(SettingsStore.defaultCloudUrl) else normalizedCustom
+    val isCurrentServerChecked = serverConnected && lastCheckedServerUrl.isNotBlank() && lastCheckedServerUrl == activeNormalized
+    val activeSetupStatus = if (hostingMode == "cloud" || isCurrentServerChecked || (!SettingsStore.isCloudServerUrl(initialServerUrl) && initialServerUrl == normalizedCustom)) {
+        setupStatus
+    } else {
+        null
+    }
+    val needsSetup = activeSetupStatus?.needsSetup == true
+    val allowRegistration = activeSetupStatus?.allowRegistration == true
+    val isInviteOnly = activeSetupStatus != null && !needsSetup && !allowRegistration
+    val showGoogleSignIn = !needsSetup && allowRegistration && (
+        activeSetupStatus?.oauthProviders?.contains("google") == true ||
+            !activeSetupStatus?.googleClientId.isNullOrBlank() ||
+            hostingMode == "cloud"
+    )
+    val effectiveMode = when {
+        needsSetup -> "register"
+        !allowRegistration -> "login"
+        else -> mode
+    }
 
-    LaunchedEffect(needsSetup) {
+    LaunchedEffect(needsSetup, allowRegistration) {
         if (needsSetup) mode = "register"
+        else if (!allowRegistration && mode == "register") mode = "login"
     }
 
     // Automatically check Piks Cloud on open or when switching back to Piks Cloud (never displays cloud URL)
@@ -259,51 +311,228 @@ fun AuthScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    if (serverConnected && !SettingsStore.isCloudServerUrl(initialServerUrl)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.CheckCircle,
-                                                contentDescription = null,
-                                                tint = c.success,
-                                                modifier = Modifier.size(15.dp),
-                                            )
-                                            Text(
-                                                text = "Server reachable",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = c.success,
-                                            )
+                                    when {
+                                        serverConnecting -> {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(14.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = c.accent,
+                                                )
+                                                Text(
+                                                    text = "Checking server…",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = c.accent,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                            }
                                         }
-                                    } else {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Dns,
-                                                contentDescription = null,
-                                                tint = c.subtle,
-                                                modifier = Modifier.size(15.dp),
-                                            )
-                                            Text(
-                                                text = "Self-hosted endpoint",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = c.subtle,
-                                            )
+                                        isCurrentServerChecked -> {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = c.success,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                                val latencyLabel = serverCheckLatencyMs?.let { " · ${it} ms" } ?: ""
+                                                Text(
+                                                    text = "Server reachable$latencyLabel",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = c.success,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                        else -> {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Dns,
+                                                    contentDescription = null,
+                                                    tint = c.subtle,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                                Text(
+                                                    text = "Tap Check Server to verify",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = c.subtle,
+                                                )
+                                            }
                                         }
                                     }
 
                                     PiksSecondaryButton(
                                         text = if (serverConnecting) "Checking…" else "Check Server",
                                         enabled = customServerUrl.isNotBlank() && !serverConnecting,
-                                        onClick = { onConnectServer(customServerUrl) },
+                                        onClick = {
+                                            focusManager.clearFocus()
+                                            localError = null
+                                            onAuthError(null)
+                                            onConnectServer(customServerUrl)
+                                        },
                                     )
+                                }
+
+                                // Prominent confirmation card when self-hosted server check succeeds
+                                if (!serverConnecting && isCurrentServerChecked) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(c.successSoft)
+                                            .border(1.dp, c.success.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CheckCircle,
+                                            contentDescription = null,
+                                            tint = c.success,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Connected to Piks Server",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = c.success,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            Text(
+                                                text = when {
+                                                    needsSetup -> "Ready for first-run administrator setup"
+                                                    allowRegistration -> "Sign in or create an account below"
+                                                    else -> "Invite-only server · Sign in with an existing account"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = c.ink.copy(alpha = 0.85f),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             if (!serverError.isNullOrBlank()) {
                                 ErrorBanner(serverError)
+                            }
+                        }
+
+                        // Native Google Sign-In (only enabled when public self-registration is allowed)
+                        if (showGoogleSignIn) {
+                            val googleClientId = activeSetupStatus?.googleClientId?.trim().orEmpty()
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (c.isDark) Color.White else c.surface)
+                                        .border(
+                                            1.dp,
+                                            if (c.isDark) Color.White.copy(alpha = 0.16f) else c.borderStrong,
+                                            RoundedCornerShape(8.dp),
+                                        )
+                                        .clickable(enabled = !authSubmitting) {
+                                            focusManager.clearFocus()
+                                            localError = null
+                                            onAuthError(null)
+                                            if (googleClientId.isBlank()) {
+                                                localError = "Google Sign-In is not configured on this server yet (missing GOOGLE_WEB_CLIENT_ID)."
+                                                return@clickable
+                                            }
+                                            scope.launch {
+                                                onSuppressNextAppLock()
+                                                val activityContext: Context = context.findActivity() ?: context
+                                                val credentialManager = CredentialManager.create(activityContext)
+                                                val result = runCatching {
+                                                    val signInOption = GetSignInWithGoogleOption.Builder(googleClientId).build()
+                                                    val req = GetCredentialRequest.Builder()
+                                                        .addCredentialOption(signInOption)
+                                                        .build()
+                                                    credentialManager.getCredential(activityContext, req)
+                                                }.recoverCatching { firstErr ->
+                                                    if (firstErr is GetCredentialCancellationException) throw firstErr
+                                                    val fallbackOption = GetGoogleIdOption.Builder()
+                                                        .setFilterByAuthorizedAccounts(false)
+                                                        .setServerClientId(googleClientId)
+                                                        .setAutoSelectEnabled(false)
+                                                        .build()
+                                                    val fallbackReq = GetCredentialRequest.Builder()
+                                                        .addCredentialOption(fallbackOption)
+                                                        .build()
+                                                    credentialManager.getCredential(activityContext, fallbackReq)
+                                                }
+                                                result.onSuccess { resp ->
+                                                    val cred = resp.credential
+                                                    if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                                                        val g = GoogleIdTokenCredential.createFrom(cred.data)
+                                                        onGoogleSignIn(activeServerUrl, g.idToken, g.displayName)
+                                                    } else {
+                                                        localError = "Unexpected credential returned by Google Sign-In."
+                                                    }
+                                                }.onFailure { err ->
+                                                    val detail = err.message.orEmpty()
+                                                    localError = when {
+                                                        detail.contains("16") || detail.contains("28444") ||
+                                                            detail.contains("reauth", ignoreCase = true) ||
+                                                            detail.contains("UNREGISTERED", ignoreCase = true) ->
+                                                            "Google rejected this app (Android OAuth client / SHA-1 not registered for com.piks.android)."
+                                                        err is NoCredentialException ->
+                                                            "Google Sign-In unavailable on this device (ensure a Google account is signed in and SHA-1 matches)."
+                                                        err is GetCredentialCancellationException ->
+                                                            "Google Sign-In was cancelled."
+                                                        else -> err.localizedMessage ?: "Google Sign-In failed."
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF4285F4)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "G",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                        )
+                                    }
+                                    Spacer(Modifier.size(10.dp))
+                                    Text(
+                                        text = "Continue with Google",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (c.isDark) Color(0xFF0F172A) else c.ink,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    HorizontalDivider(modifier = Modifier.weight(1f), color = c.border)
+                                    Text("or with username", style = MaterialTheme.typography.labelSmall, color = c.subtle)
+                                    HorizontalDivider(modifier = Modifier.weight(1f), color = c.border)
+                                }
                             }
                         }
 
@@ -317,6 +546,31 @@ fun AuthScreen(
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                        }
+
+                        if (isInviteOnly) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.surfaceSubtle)
+                                    .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    tint = c.subtle,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "This server is set to invite-only. Sign in with an existing account or contact your administrator.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.muted,
+                                )
+                            }
                         }
 
                         if (needsSetup) {

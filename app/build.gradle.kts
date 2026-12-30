@@ -171,6 +171,11 @@ dependencies {
     // Biometric authentication for App Lock
     implementation("androidx.biometric:biometric:1.1.0")
 
+    // Native Google Sign-In via Android Credential Manager (matches Sanka)
+    implementation("androidx.credentials:credentials:1.5.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+
     // Vector Places map powered by MapLibre Native + OpenFreeMap (zero API key, zero Google Play Services)
     implementation("org.maplibre.gl:android-sdk:13.8.0")
 

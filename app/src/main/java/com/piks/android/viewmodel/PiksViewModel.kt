@@ -75,7 +75,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -194,6 +196,8 @@ data class MainUiState(
     val serverConnected: Boolean = false,
     val serverConnecting: Boolean = false,
     val serverError: String? = null,
+    val lastCheckedServerUrl: String = "",
+    val serverCheckLatencyMs: Long? = null,
     val setupStatus: SetupStatusResponse? = null,
     val authSubmitting: Boolean = false,
     val authError: String? = null,
@@ -693,14 +697,32 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     fun checkServer(rawUrl: String) {
         val normalized = SettingsStore.normalizeServerUrl(rawUrl)
         if (normalized.isBlank()) {
-            _state.update { it.copy(serverError = "Enter a valid server URL") }
+            _state.update {
+                it.copy(
+                    serverConnected = false,
+                    serverConnecting = false,
+                    lastCheckedServerUrl = "",
+                    serverCheckLatencyMs = null,
+                    serverError = "Enter a valid server URL (e.g. https://photos.example.com)",
+                )
+            }
             return
         }
         viewModelScope.launch {
-            _state.update { it.copy(serverConnecting = true, serverError = null) }
+            _state.update {
+                it.copy(
+                    serverConnecting = true,
+                    serverError = null,
+                    serverCheckLatencyMs = null,
+                )
+            }
+            val startedMs = android.os.SystemClock.elapsedRealtime()
             try {
-                container.api.getHealth(normalized)
-                val status = container.api.getSetupStatus(normalized)
+                val status = withTimeout(10_000L) {
+                    container.api.getHealth(normalized)
+                    container.api.getSetupStatus(normalized)
+                }
+                val latencyMs = (android.os.SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(1L)
                 container.settingsStore.setServerUrl(normalized)
                 container.updateCachedServerUrl(normalized)
                 _state.update {
@@ -708,6 +730,9 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                         serverUrl = normalized,
                         serverConnected = true,
                         serverConnecting = false,
+                        lastCheckedServerUrl = normalized,
+                        serverCheckLatencyMs = latencyMs,
+                        serverError = null,
                         setupStatus = status,
                     )
                 }
@@ -715,13 +740,59 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 val friendlyErr = if (SettingsStore.isCloudServerUrl(normalized)) {
                     "Couldn't reach Piks Cloud right now. Check your connection and try again."
                 } else {
-                    e.message ?: "Could not connect to server"
+                    when (e) {
+                        is TimeoutCancellationException, is java.net.SocketTimeoutException ->
+                            "Connection timed out reaching $normalized. Check the URL, port, and firewall."
+                        is java.net.UnknownHostException ->
+                            "Could not find host for $normalized. Check the domain name or IP address."
+                        is java.net.ConnectException ->
+                            "Connection refused by $normalized. Make sure your Piks server is running."
+                        is javax.net.ssl.SSLException ->
+                            "SSL/TLS error connecting to $normalized. Check your HTTPS certificate or try http:// on LAN."
+                        else -> e.message?.takeIf { it.isNotBlank() }
+                            ?: "Could not reach Piks server at $normalized"
+                    }
                 }
                 _state.update {
                     it.copy(
                         serverConnected = false,
                         serverConnecting = false,
+                        lastCheckedServerUrl = normalized,
+                        serverCheckLatencyMs = null,
                         serverError = friendlyErr,
+                    )
+                }
+            }
+        }
+    }
+
+    fun setAuthError(message: String?) {
+        _state.update { it.copy(authError = message) }
+    }
+
+    fun signInWithGoogle(rawUrl: String, idToken: String, displayName: String?) {
+        val normalized = SettingsStore.normalizeServerUrl(rawUrl)
+        viewModelScope.launch {
+            _state.update { it.copy(authSubmitting = true, authError = null, serverError = null) }
+            try {
+                if (normalized.isNotBlank()) {
+                    container.settingsStore.setServerUrl(normalized)
+                    container.updateCachedServerUrl(normalized)
+                }
+                val res = container.api.oauthGoogle(idToken, displayName)
+                onAuthenticatedInternal(res.user)
+                _state.update {
+                    it.copy(
+                        serverUrl = normalized,
+                        serverConnected = true,
+                        authSubmitting = false,
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        authSubmitting = false,
+                        authError = e.message ?: "Google Sign-In failed",
                     )
                 }
             }
@@ -1714,6 +1785,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun unlockApp() {
+        container.appLockManager.markUnlockedNow()
         _isAppLocked.value = false
         // Unified unlock: unlocking App Lock always restores the hardware-wrapped Vault key in one step
         if (!container.vaultManager.isUnlocked() && container.vaultManager.hasPersistedDeviceVaultKey()) {
@@ -1732,7 +1804,8 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
 
     fun onAppBackgrounded() {
         container.realtimeHub.appInForeground = false
-        if (appLockSettings.value.enabled && container.appLockManager.hasPin()) {
+        // Never stamp a background timer if the app is already locked (or while a biometric prompt is open)
+        if (!_isAppLocked.value && appLockSettings.value.enabled && container.appLockManager.hasPin()) {
             container.appLockManager.onAppBackgrounded()
         }
     }
@@ -1741,18 +1814,16 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         container.realtimeHub.appInForeground = true
         val cfg = appLockSettings.value
         val appLockActive = cfg.enabled && container.appLockManager.hasPin()
-        if (appLockActive) {
+        // App Lock is strictly governed by the user's configured App Lock timer (never by legacy Vault auto-lock)
+        if (appLockActive && !_isAppLocked.value) {
             if (container.appLockManager.shouldLockOnForeground(cfg.timeoutSeconds)) {
                 container.vaultManager.lockVault()
                 _isAppLocked.value = true
             }
         }
-        if (container.vaultManager.checkAutoLockExpiration()) {
+        if (!appLockActive && container.vaultManager.checkAutoLockExpiration()) {
             refreshCacheStats()
-            if (appLockActive) {
-                _isAppLocked.value = true
-            } else if (container.vaultManager.hasPersistedDeviceVaultKey()) {
-                // Without App Lock enabled, seamlessly keep Vault unlocked instead of showing a redundant prompt
+            if (container.vaultManager.hasPersistedDeviceVaultKey()) {
                 container.vaultManager.unlockFromAppLockLink()
             } else {
                 showToast("Vault auto-locked")

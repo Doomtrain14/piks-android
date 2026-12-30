@@ -156,6 +156,14 @@ class PiksApiClient(
         return requestJson("POST", "/api/auth/oauth/apple", body, OAuthAuthResponse.serializer())
     }
 
+    suspend fun oauthGoogle(idToken: String, displayName: String?): OAuthAuthResponse {
+        val body = buildJsonObject {
+            put("idToken", idToken)
+            if (!displayName.isNullOrBlank()) put("displayName", displayName)
+        }
+        return requestJson("POST", "/api/auth/oauth/google", body, OAuthAuthResponse.serializer())
+    }
+
     suspend fun logout() {
         requestJson("POST", "/api/auth/logout", buildJsonObject {}, OkResponse.serializer())
     }

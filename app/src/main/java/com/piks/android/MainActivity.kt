@@ -424,6 +424,12 @@ private fun PiksRootApp(
             biometricEnabled = appLockSettings.biometricEnabled,
             canUseBiometrics = remember { viewModel.canUseBiometrics() },
             onVerifyPin = viewModel::verifyAppLockPin,
+            onBiometricActiveChange = { active ->
+                viewModel.container.appLockManager.setBiometricPromptActive(active)
+            },
+            onUnlockStarted = {
+                viewModel.container.appLockManager.markUnlockedNow()
+            },
             onUnlocked = viewModel::unlockApp,
         )
         return
@@ -437,11 +443,18 @@ private fun PiksRootApp(
             serverConnected = state.serverConnected,
             serverConnecting = state.serverConnecting,
             serverError = state.serverError,
+            lastCheckedServerUrl = state.lastCheckedServerUrl,
+            serverCheckLatencyMs = state.serverCheckLatencyMs,
             authSubmitting = state.authSubmitting,
             authError = state.authError,
             onConnectServer = viewModel::checkServer,
             onLogin = viewModel::login,
             onRegister = viewModel::register,
+            onGoogleSignIn = { serverUrl, idToken, displayName ->
+                viewModel.signInWithGoogle(serverUrl, idToken, displayName)
+            },
+            onAuthError = viewModel::setAuthError,
+            onSuppressNextAppLock = { viewModel.container.appLockManager.suppressNextLockOnce() },
             onToggleTheme = viewModel::toggleTheme,
         )
         return

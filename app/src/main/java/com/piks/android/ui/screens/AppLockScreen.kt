@@ -179,6 +179,7 @@ fun launchBiometricPrompt(
     subtitle: String = "Verify your identity to access your photo library",
     onSuccess: () -> Unit,
     onError: (String) -> Unit = {},
+    onDismiss: () -> Unit = {},
     /** A face or finger was seen but not recognized; the prompt stays open for another try. */
     onFailedAttempt: () -> Unit = {},
 ) {
@@ -188,6 +189,7 @@ fun launchBiometricPrompt(
         executor,
         object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                onDismiss()
                 onSuccess()
             }
 
@@ -196,6 +198,7 @@ fun launchBiometricPrompt(
             }
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                onDismiss()
                 if (errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
                     errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
                     errorCode != BiometricPrompt.ERROR_CANCELED
@@ -229,6 +232,8 @@ fun AppLockScreen(
     biometricEnabled: Boolean,
     canUseBiometrics: Boolean,
     onVerifyPin: (String) -> Boolean,
+    onBiometricActiveChange: (Boolean) -> Unit = {},
+    onUnlockStarted: () -> Unit = {},
     onUnlocked: () -> Unit,
 ) {
     val c = PiksThemeColors.current
@@ -265,6 +270,8 @@ fun AppLockScreen(
         if (unlockedAnim) return
         unlockedAnim = true
         errorMsg = null
+        onBiometricActiveChange(false)
+        onUnlockStarted()
         playUnlockChime(context)
         scope.launch {
             delay(570L)
@@ -275,10 +282,12 @@ fun AppLockScreen(
 
     fun triggerBiometric() {
         val act = activity ?: return
+        onBiometricActiveChange(true)
         launchBiometricPrompt(
             activity = act,
             onSuccess = ::completeUnlock,
             onError = { msg -> errorMsg = msg },
+            onDismiss = { onBiometricActiveChange(false) },
             onFailedAttempt = { errorMsg = "Not recognized. Try again." },
         )
     }

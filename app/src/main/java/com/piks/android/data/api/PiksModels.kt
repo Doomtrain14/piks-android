@@ -575,6 +575,8 @@ data class SetupStatusResponse(
     val cloudMode: Boolean = false,
     val oauthProviders: List<String> = emptyList(),
     val appleServiceId: String? = null,
+    val googleClientId: String? = null,
+    val googleIosClientId: String? = null,
     val freeQuotaBytes: Long = 0L,
     val defaultUserQuotaBytes: Long = 0L,
     val requireEncryption: Boolean = true,

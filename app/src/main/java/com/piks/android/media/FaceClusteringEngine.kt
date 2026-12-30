@@ -47,6 +47,8 @@ data class PersonCluster(
     val exemplars: List<List<Float>> = emptyList(),
     val upperEmbedding: List<Float> = emptyList(),
     val customCover: Boolean = false,
+    /** Spatial per-face identifiers ("<mediaId>@<cx20>_<cy20>") so multi-person photos keep distinct faces separate. */
+    val faceKeys: List<String> = emptyList(),
 ) {
     val photoCount: Int get() = mediaIds.size
 }
@@ -119,7 +121,7 @@ class FaceClusteringEngine(
                 scannedIds.addAll(data.scannedMediaIds)
                 clusters.clear()
                 clusters.addAll(data.clusters.filter { File(it.cropPath).exists() && it.mediaIds.isNotEmpty() })
-                removedCrops = enforceNamedPhotoExclusivityLocked()
+                removedCrops = enforceNamedFaceExclusivityLocked()
             }
             removedCrops.forEach { runCatching { File(it).delete() } }
             publishPeople()
@@ -153,28 +155,67 @@ class FaceClusteringEngine(
     }
 
     /**
-     * Guarantees that any photo already assigned to a named person is NEVER also shown
-     * inside an unnamed cluster. Returns crop paths of any unnamed clusters that became empty.
+     * Per-face exclusivity: guarantees that a specific detected face already assigned to a named
+     * person is NEVER also listed as an unnamed person, while preserving OTHER distinct people
+     * who appear in the exact same group photo or video!
      */
-    private fun enforceNamedPhotoExclusivityLocked(): List<String> {
-        val namedMediaIds = HashSet<String>()
-        for (c in clusters) {
-            if (c.name.isNotBlank()) namedMediaIds.addAll(c.mediaIds)
-        }
-        if (namedMediaIds.isEmpty()) return emptyList()
+    private fun enforceNamedFaceExclusivityLocked(): List<String> {
+        val namedClusters = clusters.filter { it.name.isNotBlank() }
+        if (namedClusters.isEmpty()) return emptyList()
+
+        val namedFaceKeys = HashSet<String>()
+        for (nc in namedClusters) namedFaceKeys.addAll(nc.faceKeys)
 
         val cropsToDelete = ArrayList<String>()
         val it = clusters.listIterator()
         while (it.hasNext()) {
             val c = it.next()
             if (c.name.isNotBlank()) continue
-            if (c.mediaIds.any { id -> id in namedMediaIds }) {
-                val remaining = c.mediaIds.filterNot { id -> id in namedMediaIds }
-                if (remaining.isEmpty()) {
-                    cropsToDelete += c.cropPath
-                    it.remove()
-                } else {
-                    it.set(c.copy(mediaIds = remaining))
+
+            if (c.faceKeys.isNotEmpty()) {
+                val remainingKeys = c.faceKeys.filterNot { fk -> fk in namedFaceKeys }
+                if (remainingKeys.size != c.faceKeys.size) {
+                    val remainingMediaIds = remainingKeys
+                        .map { fk -> fk.substringBefore('@') }
+                        .distinct()
+                    if (remainingMediaIds.isEmpty()) {
+                        cropsToDelete += c.cropPath
+                        it.remove()
+                    } else {
+                        it.set(c.copy(mediaIds = remainingMediaIds, faceKeys = remainingKeys))
+                    }
+                }
+            } else {
+                // Legacy unnamed cluster without spatial faceKeys: only strip a shared photo if
+                // this unnamed face's embedding actually resembles the named person on that photo.
+                val exU = c.exemplars.ifEmpty { listOf(c.embedding) }
+                val remainingMedia = c.mediaIds.filterNot { mid ->
+                    namedClusters.any { nc ->
+                        if (mid !in nc.mediaIds || nc.embeddingKind != c.embeddingKind || nc.embedding.size != c.embedding.size) {
+                            false
+                        } else {
+                            val thresh = if (c.embeddingKind == "clip") 0.72f else 0.83f
+                            val exN = nc.exemplars.ifEmpty { listOf(nc.embedding) }
+                            var maxSim = 0f
+                            for (vn in exN) {
+                                for (vu in exU) {
+                                    if (vn.size == vu.size) {
+                                        val s = cosineLists(vn, vu)
+                                        if (s > maxSim) maxSim = s
+                                    }
+                                }
+                            }
+                            maxSim >= thresh
+                        }
+                    }
+                }
+                if (remainingMedia.size != c.mediaIds.size) {
+                    if (remainingMedia.isEmpty()) {
+                        cropsToDelete += c.cropPath
+                        it.remove()
+                    } else {
+                        it.set(c.copy(mediaIds = remainingMedia))
+                    }
                 }
             }
         }
@@ -244,6 +285,7 @@ class FaceClusteringEngine(
             if (matches) {
                 named = named.copy(
                     mediaIds = (named.mediaIds + u.mediaIds).distinct(),
+                    faceKeys = (named.faceKeys + u.faceKeys).distinct(),
                     embedding = averageNormalized(named.embedding, u.embedding),
                     exemplars = combineExemplars(exN, exU, sameKind = true, maxCount = 12),
                     upperEmbedding = if (named.upperEmbedding.size == u.upperEmbedding.size && named.upperEmbedding.isNotEmpty()) {
@@ -311,6 +353,7 @@ class FaceClusteringEngine(
                     cropPath = chosenCrop,
                     customCover = target.customCover || current.customCover,
                     mediaIds = mergedMedia,
+                    faceKeys = (target.faceKeys + current.faceKeys).distinct(),
                     embedding = mergedCentroid,
                     exemplars = mergedExemplars,
                     upperEmbedding = mergedUpper,
@@ -327,7 +370,7 @@ class FaceClusteringEngine(
             val finalId = result?.id
             if (trimmed.isNotEmpty() && finalId != null) {
                 cropsToDelete += pullMatchingUnnamedIntoNamedLocked(finalId, strictness, matchAccessories = false)
-                cropsToDelete += enforceNamedPhotoExclusivityLocked()
+                cropsToDelete += enforceNamedFaceExclusivityLocked()
                 result = clusters.firstOrNull { it.id == finalId } ?: result
             }
         }
@@ -339,7 +382,7 @@ class FaceClusteringEngine(
                 val userAcc = runCatching { settingsStore.faceMatchAccessoriesFlow.first() }.getOrDefault(false)
                 val extraCrops = synchronized(this@FaceClusteringEngine) {
                     val c1 = pullMatchingUnnamedIntoNamedLocked(namedIdForAsync, userStrict, userAcc)
-                    val c2 = enforceNamedPhotoExclusivityLocked()
+                    val c2 = enforceNamedFaceExclusivityLocked()
                     c1 + c2
                 }
                 extraCrops.forEach { runCatching { File(it).delete() } }
@@ -429,20 +472,18 @@ class FaceClusteringEngine(
             val matchAccessories = runCatching { settingsStore.faceMatchAccessoriesFlow.first() }.getOrDefault(false)
 
             if (forceRescan) {
-                // Preserve user-named people (names, custom covers, verified photos, and learned exemplars)
-                // as guiding anchors; clear only unnamed clusters so naming actively improves re-grouping!
+                // Preserve user-named people (names, custom covers, verified photos/faces, and learned exemplars)
+                // as guiding anchors; clear unnamed clusters & scannedIds so multi-person photos/videos still
+                // recognize all other distinct unnamed faces without duplicating the already-named person!
                 val keptCropPaths = HashSet<String>()
                 synchronized(this@FaceClusteringEngine) {
                     val namedAnchors = clusters.filter { it.name.isNotBlank() }
                     clusters.clear()
                     clusters.addAll(namedAnchors)
-                    val anchoredMediaIds = HashSet<String>()
                     for (anchor in namedAnchors) {
                         keptCropPaths.add(anchor.cropPath)
-                        anchoredMediaIds.addAll(anchor.mediaIds)
                     }
                     scannedIds.clear()
-                    scannedIds.addAll(anchoredMediaIds)
                 }
                 runCatching {
                     cropsDir.listFiles()?.forEach { f ->
@@ -450,11 +491,12 @@ class FaceClusteringEngine(
                     }
                 }
             }
+            // Include BOTH photos AND videos (video thumbnails are decrypted & decoded locally)
             val pending = synchronized(this@FaceClusteringEngine) {
-                items.filter { !it.isVideo && it.id !in scannedIds }.take(400)
+                items.filter { it.id !in scannedIds }.take(400)
             }
             if (pending.isEmpty()) {
-                val removed = synchronized(this@FaceClusteringEngine) { enforceNamedPhotoExclusivityLocked() }
+                val removed = synchronized(this@FaceClusteringEngine) { enforceNamedFaceExclusivityLocked() }
                 removed.forEach { runCatching { File(it).delete() } }
                 publishPeople()
                 return@launch
@@ -468,6 +510,10 @@ class FaceClusteringEngine(
                         try {
                             val rects = detectFaceRects(bmp)
                             for ((fIdx, rect) in rects.take(6).withIndex()) {
+                                val cx = ((rect.exactCenterX() / bmp.width.coerceAtLeast(1)) * 20f).toInt().coerceIn(0, 20)
+                                val cy = ((rect.exactCenterY() / bmp.height.coerceAtLeast(1)) * 20f).toInt().coerceIn(0, 20)
+                                val faceKey = "${item.id}@${cx}_${cy}"
+
                                 val crop = cropFaceWithPadding(bmp, rect, padRatio = 0.28f) ?: continue
                                 try {
                                     // Stage 1b: reject clearly unnatural bright neon plastic/toy faces even without CLIP
@@ -501,7 +547,7 @@ class FaceClusteringEngine(
                                     } else {
                                         FloatArray(0)
                                     }
-                                    assignFaceToCluster(item.id, fIdx, crop, vec, upperVec, kind, strictness, matchAccessories)
+                                    assignFaceToCluster(item.id, faceKey, fIdx, crop, vec, upperVec, kind, strictness, matchAccessories)
                                 } finally {
                                     crop.recycle()
                                 }
@@ -521,7 +567,7 @@ class FaceClusteringEngine(
                 if (strictness == FaceGroupingStrictness.RELAXED) {
                     consolidateSimilarClusters(matchAccessories)
                 }
-                val cleanupCrops = synchronized(this@FaceClusteringEngine) { enforceNamedPhotoExclusivityLocked() }
+                val cleanupCrops = synchronized(this@FaceClusteringEngine) { enforceNamedFaceExclusivityLocked() }
                 cleanupCrops.forEach { runCatching { File(it).delete() } }
                 savePersistedStore()
             } finally {
@@ -533,6 +579,7 @@ class FaceClusteringEngine(
 
     private fun assignFaceToCluster(
         mediaId: String,
+        faceKey: String,
         faceIdx: Int,
         crop: Bitmap,
         vec: FloatArray,
@@ -593,22 +640,23 @@ class FaceClusteringEngine(
         }
 
         synchronized(this) {
-            val isAlreadyNamedPhoto = clusters.any { it.name.isNotBlank() && mediaId in it.mediaIds }
+            // If this exact face in this photo/video is already claimed by a named person, do not duplicate it
+            val exactNamedOwnerIdx = clusters.indexOfFirst { it.name.isNotBlank() && faceKey in it.faceKeys }
+            if (exactNamedOwnerIdx >= 0) return
 
-            // Pass 1: Always check user-named people first so naming actively guides future grouping
+            // Pass 1: Match against user-named people first so naming actively guides future grouping
             val namedIdx = findBestMatchLocked(namedOnly = true)
             val chosenIdx = if (namedIdx >= 0) {
                 namedIdx
-            } else if (isAlreadyNamedPhoto) {
-                // Photo is already assigned to a named person: NEVER put it into an unnamed cluster
-                return
             } else {
+                // Pass 2: Distinct other people in the same photo/video are still recognized as unnamed!
                 findBestMatchLocked(namedOnly = false)
             }
 
             if (chosenIdx >= 0) {
                 val existing = clusters[chosenIdx]
                 val updatedMedia = if (mediaId in existing.mediaIds) existing.mediaIds else existing.mediaIds + mediaId
+                val updatedKeys = if (faceKey in existing.faceKeys) existing.faceKeys else existing.faceKeys + faceKey
                 val n = existing.mediaIds.size.coerceAtLeast(1).toFloat()
                 val avg = FloatArray(vec.size) { k -> (existing.embedding[k] * n + vec[k]) / (n + 1f) }
                 normalizeInPlace(avg)
@@ -626,6 +674,7 @@ class FaceClusteringEngine(
                 }
                 clusters[chosenIdx] = existing.copy(
                     mediaIds = updatedMedia,
+                    faceKeys = updatedKeys,
                     embedding = avg.toList(),
                     exemplars = nextExemplars,
                     upperEmbedding = nextUpper,
@@ -640,7 +689,7 @@ class FaceClusteringEngine(
             }
         }.onSuccess {
             synchronized(this) {
-                if (clusters.any { it.name.isNotBlank() && mediaId in it.mediaIds }) {
+                if (clusters.any { it.name.isNotBlank() && faceKey in it.faceKeys }) {
                     runCatching { cropFile.delete() }
                     return@synchronized
                 }
@@ -649,6 +698,7 @@ class FaceClusteringEngine(
                     name = "",
                     cropPath = cropFile.absolutePath,
                     mediaIds = listOf(mediaId),
+                    faceKeys = listOf(faceKey),
                     embedding = vec.toList(),
                     embeddingKind = kind,
                     exemplars = listOf(vec.toList()),
@@ -699,6 +749,7 @@ class FaceClusteringEngine(
                             val merged = primary.copy(
                                 name = primary.name.ifBlank { secondary.name },
                                 mediaIds = (primary.mediaIds + secondary.mediaIds).distinct(),
+                                faceKeys = (primary.faceKeys + secondary.faceKeys).distinct(),
                                 embedding = averageNormalized(primary.embedding, secondary.embedding),
                                 exemplars = combineExemplars(exA, exB, true),
                                 upperEmbedding = if (primary.upperEmbedding.size == secondary.upperEmbedding.size && primary.upperEmbedding.isNotEmpty()) {

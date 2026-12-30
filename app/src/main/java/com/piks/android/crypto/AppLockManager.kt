@@ -54,7 +54,13 @@ class AppLockManager(
     private var backgroundedAtElapsedMs: Long = 0L
 
     @Volatile
-    private var suppressNextBackgroundLock: Boolean = false
+    private var suppressUntilElapsedMs: Long = 0L
+
+    @Volatile
+    private var biometricPromptActive: Boolean = false
+
+    @Volatile
+    private var lastUnlockedAtElapsedMs: Long = 0L
 
     fun hasPin(): Boolean = keyStore.contains(KEY_PIN_HASH)
 
@@ -94,32 +100,57 @@ class AppLockManager(
     }
 
     /**
-     * Call immediately before launching an external system activity (e.g. Photo Picker)
-     * so returning from the picker doesn't immediately lock the app.
+     * Call immediately before launching an external system activity (e.g. Photo Picker, OAuth)
+     * so returning from it doesn't immediately lock the app. Expires automatically after 90s
+     * if the external flow never triggered a real background transition.
      */
-    fun suppressNextLockOnce() {
-        suppressNextBackgroundLock = true
+    fun suppressNextLockOnce(windowMs: Long = 90_000L) {
+        suppressUntilElapsedMs = SystemClock.elapsedRealtime() + windowMs
+    }
+
+    fun setBiometricPromptActive(active: Boolean) {
+        biometricPromptActive = active
+        if (active) {
+            backgroundedAtElapsedMs = 0L
+        }
+    }
+
+    /** Clears any pending background timestamp and starts a brief 2.5s post-unlock grace window. */
+    fun markUnlockedNow() {
+        backgroundedAtElapsedMs = 0L
+        biometricPromptActive = false
+        lastUnlockedAtElapsedMs = SystemClock.elapsedRealtime()
     }
 
     fun onAppBackgrounded() {
-        if (suppressNextBackgroundLock) {
+        val now = SystemClock.elapsedRealtime()
+        if (biometricPromptActive || now < suppressUntilElapsedMs) {
             backgroundedAtElapsedMs = 0L
             return
         }
-        backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+        backgroundedAtElapsedMs = now
     }
 
     fun shouldLockOnForeground(timeoutSeconds: Int): Boolean {
-        if (suppressNextBackgroundLock) {
-            suppressNextBackgroundLock = false
+        val now = SystemClock.elapsedRealtime()
+        if (biometricPromptActive) {
+            backgroundedAtElapsedMs = 0L
+            return false
+        }
+        if (now < suppressUntilElapsedMs) {
+            suppressUntilElapsedMs = 0L
+            backgroundedAtElapsedMs = 0L
+            return false
+        }
+        if (lastUnlockedAtElapsedMs > 0L && (now - lastUnlockedAtElapsedMs) < 2_500L) {
             backgroundedAtElapsedMs = 0L
             return false
         }
         val bgAt = backgroundedAtElapsedMs
         backgroundedAtElapsedMs = 0L
         if (bgAt <= 0L) return false
-        val elapsedMs = SystemClock.elapsedRealtime() - bgAt
-        return elapsedMs >= timeoutSeconds * 1000L
+        val elapsedMs = now - bgAt
+        return elapsedMs >= timeoutSeconds.coerceAtLeast(0) * 1000L
     }
 
     companion object {
