@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -49,6 +50,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -150,6 +152,7 @@ enum class NavSection {
     FAVORITES,
     ALBUMS,
     PLACES,
+    SEARCH,
     TRASH,
     SETTINGS,
     BACKUP,
@@ -323,6 +326,7 @@ fun PiksAppShell(
             },
             topBar = {
                 PiksTopBar(
+                    section = section,
                     searchQuery = searchQuery,
                     onSearchChange = {
                         onSearchChange(it)
@@ -431,6 +435,7 @@ fun PiksAppShell(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PiksTopBar(
+    section: NavSection,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     recentSearches: List<String>,
@@ -772,69 +777,6 @@ private fun PiksTopBar(
             }
 
         }
-        val searchField: @Composable (Modifier) -> Unit = { fieldModifier ->
-            // Spacious search bar
-            Row(
-                modifier = fieldModifier
-                    .height(PiksControlHeight)
-                    .clip(RoundedCornerShape(21.dp))
-                    .background(c.surfaceSubtle.copy(alpha = 0.85f))
-                    .border(
-                        1.dp,
-                        if (searchFocused) c.accent.copy(alpha = 0.55f) else c.border,
-                        RoundedCornerShape(21.dp),
-                    )
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Search,
-                    contentDescription = null,
-                    tint = if (searchFocused) c.accent else c.subtle,
-                    modifier = Modifier.size(17.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (searchQuery.isEmpty()) {
-                        Text(
-                            text = "Search Piks…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.subtle,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink),
-                        cursorBrush = SolidColor(c.accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                if (searchQuery.trim().length >= 2) onSelectRecentSearch(searchQuery.trim())
-                                focusManager.clearFocus()
-                            },
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { onSearchFocusedChange(it.isFocused) },
-                    )
-                }
-                if (searchQuery.isNotEmpty()) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Clear search",
-                        tint = c.subtle,
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clickable { onSearchChange("") },
-                    )
-                }
-            }
-
-        }
         val downloadsPill: @Composable () -> Unit = {
             // Live Downloads shortcut pill whenever downloads are in progress
             if (activeDownloadCount > 0) {
@@ -870,21 +812,32 @@ private fun PiksTopBar(
 
         }
 
+        val sectionTitle = when (section) {
+            NavSection.PHOTOS -> "Photos"
+            NavSection.FAVORITES -> "Favorites"
+            NavSection.ALBUMS -> "Albums"
+            NavSection.PLACES -> "Places"
+            NavSection.SEARCH -> "Search"
+            NavSection.TRASH -> "Trash"
+            NavSection.SETTINGS -> "Settings"
+            NavSection.BACKUP -> "Auto Backup"
+            NavSection.ADMIN -> "Administration"
+        }
+
         if (tabletChrome) {
-            // Tablets: the sidebar/rail carries navigation, branding and Upload, so the bar is just a
-            // centered search field plus live activity indicators while something is running
+            // Tablets: clean minimal header with section title + live activity indicators
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(PiksHeaderHeight)
                     .padding(horizontal = 16.dp),
             ) {
-                searchField(
-                    Modifier
-                        .align(Alignment.Center)
-                        .padding(horizontal = 112.dp)
-                        .widthIn(max = 560.dp)
-                        .fillMaxWidth(),
+                Text(
+                    text = sectionTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = c.ink,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.CenterStart),
                 )
                 Row(
                     modifier = Modifier.align(Alignment.CenterEnd),
@@ -896,6 +849,7 @@ private fun PiksTopBar(
                 }
             }
         } else {
+        // Clean phone top bar: Search moved to its own dedicated Search page & bottom AI button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -914,7 +868,15 @@ private fun PiksTopBar(
                 }
             }
             activityAnchor()
-            searchField(Modifier.weight(1f))
+            Text(
+                text = sectionTitle,
+                style = MaterialTheme.typography.titleMedium,
+                color = c.ink,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
             downloadsPill()
 
             // Upload button with live background count badge
@@ -1172,58 +1134,132 @@ private fun PiksBottomBar(
         NavSection.PLACES to "Places",
         NavSection.SETTINGS to "Settings",
     )
+    val searchActive = section == NavSection.SEARCH
+    val searchScale by animateFloatAsState(
+        targetValue = if (searchActive) 1.05f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "ai_search_scale",
+    )
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        HorizontalDivider(color = c.border, thickness = 1.dp)
-        NavigationBar(
-            containerColor = c.surface,
-            contentColor = c.ink,
-            tonalElevation = 0.dp,
+    // Material 3 Expressive floating pill bar on the left + detached circular AI Search button on the right
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.Transparent)
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Floating pill holding primary navigation tabs
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .height(60.dp),
+            shape = CircleShape,
+            color = c.surfaceRaised.copy(alpha = 0.96f),
+            tonalElevation = 3.dp,
+            shadowElevation = 6.dp,
+            border = androidx.compose.foundation.BorderStroke(1.dp, c.borderStrong),
         ) {
-            tabs.forEach { (id, label) ->
-                val active = section == id || (id == NavSection.SETTINGS && section == NavSection.BACKUP)
-                val targetColor = when {
-                    !active -> c.subtle
-                    id == NavSection.FAVORITES -> Color(0xFFF43F5E)
-                    id == NavSection.TRASH -> c.danger
-                    else -> c.accent
-                }
-                NavigationBarItem(
-                    selected = active,
-                    onClick = { onSelect(id) },
-                    icon = {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEach { (id, label) ->
+                    val active = section == id || (id == NavSection.SETTINGS && section == NavSection.BACKUP)
+                    val tint by animateColorAsState(
+                        targetValue = if (active) c.accent else c.subtle,
+                        animationSpec = tween(180),
+                        label = "tab_tint_$label",
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(if (active) c.accentSoft else Color.Transparent)
+                            .clickable { onSelect(id) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
                         when (id) {
                             NavSection.PHOTOS -> PiksIconPhotos(active = active, inactiveTint = c.subtle)
-                            NavSection.FAVORITES -> PiksIconFavorites(active = active, inactiveTint = c.subtle)
                             NavSection.ALBUMS -> PiksIconAlbums(active = active, inactiveTint = c.subtle)
                             NavSection.PLACES -> PiksIconPlaces(active = active, inactiveTint = c.subtle)
-                            NavSection.TRASH -> PiksIconTrash(active = active, inactiveTint = c.subtle)
                             else -> PiksIconSettings(active = active, inactiveTint = c.subtle)
                         }
-                    },
-                    label = {
+                        Spacer(Modifier.height(1.dp))
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
+                            color = tint,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
                         )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = targetColor,
-                        selectedTextColor = targetColor,
-                        indicatorColor = targetColor.copy(alpha = 0.14f),
-                        unselectedIconColor = c.subtle,
-                        unselectedTextColor = c.subtle,
-                    ),
-                )
+                    }
+                }
+            }
+        }
+
+        // Detached circular Material 3 Expressive AI Search button on the right-most side
+        Surface(
+            modifier = Modifier
+                .size(60.dp)
+                .graphicsLayer {
+                    scaleX = searchScale
+                    scaleY = searchScale
+                },
+            shape = CircleShape,
+            color = Color.Transparent,
+            shadowElevation = if (searchActive) 10.dp else 6.dp,
+            border = androidx.compose.foundation.BorderStroke(
+                width = if (searchActive) 1.5.dp else 1.dp,
+                color = if (searchActive) c.accent else c.borderStrong,
+            ),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (searchActive) {
+                            Brush.linearGradient(listOf(c.accent, Color(0xFF6366F1)))
+                        } else {
+                            Brush.linearGradient(listOf(c.surfaceRaised, c.surfaceRaised))
+                        },
+                    )
+                    .clickable { onSelect(NavSection.SEARCH) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(contentAlignment = Alignment.TopEnd) {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = "AI Search",
+                        tint = if (searchActive) Color.White else c.ink,
+                        modifier = Modifier.size(25.dp),
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (searchActive) Color(0xFFFDE68A) else c.accent,
+                        modifier = Modifier
+                            .size(12.dp)
+                            .graphicsLayer {
+                                translationX = 4.dp.toPx()
+                                translationY = (-3).dp.toPx()
+                            },
+                    )
+                }
             }
         }
     }
 }
 
 /**
- * Material navigation rail for medium-width tablets: the main destinations plus Settings at the
- * bottom; the menu button opens the full drawer (vault, theme, administration, account).
+ * Material navigation rail for medium-width tablets: the main destinations plus Search & Settings.
  */
 @Composable
 private fun PiksNavigationRail(
@@ -1250,6 +1286,7 @@ private fun PiksNavigationRail(
             NavSection.PHOTOS to "Photos",
             NavSection.ALBUMS to "Albums",
             NavSection.PLACES to "Places",
+            NavSection.SEARCH to "Search",
             NavSection.TRASH to "Trash",
         ).forEach { (id, label) ->
             PiksRailItem(id = id, label = label, active = section == id, onSelect = onSelect)
@@ -1287,6 +1324,10 @@ private fun PiksRailItem(
                 NavSection.FAVORITES -> PiksIconFavorites(active = active, inactiveTint = c.subtle)
                 NavSection.ALBUMS -> PiksIconAlbums(active = active, inactiveTint = c.subtle)
                 NavSection.PLACES -> PiksIconPlaces(active = active, inactiveTint = c.subtle)
+                NavSection.SEARCH -> Box(contentAlignment = Alignment.TopEnd) {
+                    Icon(Icons.Outlined.Search, contentDescription = "AI Search", tint = if (active) activeColor else c.subtle, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = c.accent, modifier = Modifier.size(10.dp))
+                }
                 NavSection.TRASH -> PiksIconTrash(active = active, inactiveTint = c.subtle)
                 else -> PiksIconSettings(active = active, inactiveTint = c.subtle)
             }

@@ -92,6 +92,7 @@ import com.piks.android.ui.screens.OnDeviceFolderDetailView
 import com.piks.android.viewmodel.SmartAlbumKind
 import com.piks.android.ui.screens.PhotoEditorScreen
 import com.piks.android.ui.screens.PlacesScreen
+import com.piks.android.ui.screens.SearchScreen
 import com.piks.android.ui.screens.SettingsScreen
 import com.piks.android.ui.screens.ShareAlbumSheet
 import com.piks.android.ui.screens.UploadQueueSheet
@@ -717,6 +718,7 @@ private fun PiksRootApp(
                         NavSection.FAVORITES,
                         NavSection.ALBUMS,
                         NavSection.PLACES,
+                        NavSection.SEARCH,
                         NavSection.TRASH,
                         NavSection.SETTINGS,
                         NavSection.BACKUP,
@@ -1078,6 +1080,46 @@ private fun PiksRootApp(
                             onSetMapTheme = viewModel::setMapTheme,
                             onOpenVaultUnlock = viewModel::openVaultUnlock,
                             onOpenPlaceLightbox = { list, idx -> viewModel.openCustomLightbox(list, idx) },
+                        )
+                    }
+
+                    targetSection == NavSection.SEARCH -> {
+                        val searchQueryLower = state.searchQuery.trim().lowercase()
+                        val matchingAlbums = remember(state.albums, state.sharedAlbums, searchQueryLower) {
+                            if (searchQueryLower.isEmpty()) {
+                                emptyList()
+                            } else {
+                                (state.albums + state.sharedAlbums).filter {
+                                    it.name.lowercase().contains(searchQueryLower) ||
+                                        it.description.lowercase().contains(searchQueryLower)
+                                }
+                            }
+                        }
+                        SearchScreen(
+                            searchQuery = state.searchQuery,
+                            items = visibleItems,
+                            loading = state.loadingMedia,
+                            typeFilter = state.typeFilter,
+                            encFilter = state.encFilter,
+                            roundedGridCorners = roundedGridCorners,
+                            vaultStatus = vaultStatus,
+                            smartSearchEnabled = smartSearchEnabled,
+                            smartSearchUiState = smartSearchUiState,
+                            smartSearchHitCount = if (state.searchQuery.isNotBlank()) state.smartSearchHits.size else 0,
+                            recentSearches = recentSearches,
+                            topTags = libraryTags,
+                            matchingAlbums = matchingAlbums,
+                            imageLoader = viewModel.container.imageLoader,
+                            onSearchQueryChange = viewModel::setSearchQuery,
+                            onSubmitSearch = viewModel::triggerImmediateSmartSearch,
+                            onRemoveRecentSearch = viewModel::removeRecentSearch,
+                            onClearRecentSearches = viewModel::clearRecentSearches,
+                            onTypeFilterChange = viewModel::setTypeFilter,
+                            onEncFilterChange = viewModel::setEncFilter,
+                            onOpenFavorites = { viewModel.navigate(NavSection.FAVORITES) },
+                            onOpenSettings = { viewModel.navigate(NavSection.SETTINGS) },
+                            onOpenAlbum = viewModel::openAlbum,
+                            onOpenItem = { list, idx -> viewModel.openCustomLightbox(list, idx) },
                         )
                     }
 

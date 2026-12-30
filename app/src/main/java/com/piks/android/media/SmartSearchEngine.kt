@@ -36,6 +36,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -108,6 +110,8 @@ class SmartSearchEngine(
     @Volatile private var cachedEntries: List<LocalSearchIndexEntity>? = null
 
     private val lock = Any()
+    private val visionInferenceMutex = Mutex()
+    private val textInferenceMutex = Mutex()
     private var downloadJob: Job? = null
     private var indexingJob: Job? = null
 
@@ -368,15 +372,17 @@ class SmartSearchEngine(
                         if (bmp != null) {
                             try {
                                 val vec = sessions?.let { (env, vs, _) ->
-                                    try {
-                                        encodeImage(bmp, env, vs)
-                                    } catch (t: Throwable) {
-                                        if (!loggedEncodeErr) {
-                                            loggedEncodeErr = true
-                                            diagnostics?.log("SmartSearch", "Image encode failed: ${t.message}")
-                                            _uiState.value = _uiState.value.copy(lastError = "Encode failed: ${t.message}")
+                                    visionInferenceMutex.withLock {
+                                        try {
+                                            encodeImage(bmp, env, vs)
+                                        } catch (t: Throwable) {
+                                            if (!loggedEncodeErr) {
+                                                loggedEncodeErr = true
+                                                diagnostics?.log("SmartSearch", "Image encode failed: ${t.message}")
+                                                _uiState.value = _uiState.value.copy(lastError = "Encode failed: ${t.message}")
+                                            }
+                                            null
                                         }
-                                        null
                                     }
                                 }
                                 val ocr = runCatching { extractOcrAndBarcodeText(bmp) }.getOrDefault("")
@@ -524,14 +530,16 @@ class SmartSearchEngine(
         if (entries.isEmpty()) return@withContext emptyList()
 
         val queryUnit: FloatArray? = if (areModelsPresent()) {
-            try {
-                val (env, _, ts) = ensureSessionsLoaded()
-                val tok = tokenizer ?: return@withContext emptyList()
-                encodeEnsembledText(trimmed, env, ts, tok)
-            } catch (t: Throwable) {
-                diagnostics?.log("SmartSearch", "Text search encode failed: ${t.message}")
-                _uiState.value = _uiState.value.copy(lastError = "Search encode failed: ${t.message}")
-                null
+            textInferenceMutex.withLock {
+                try {
+                    val (env, _, ts) = ensureSessionsLoaded()
+                    val tok = tokenizer ?: return@withLock null
+                    encodeEnsembledText(trimmed, env, ts, tok)
+                } catch (t: Throwable) {
+                    diagnostics?.log("SmartSearch", "Text search encode failed: ${t.message}")
+                    _uiState.value = _uiState.value.copy(lastError = "Search encode failed: ${t.message}")
+                    null
+                }
             }
         } else {
             null
@@ -606,15 +614,19 @@ class SmartSearchEngine(
 
     suspend fun deleteModelAndIndex(alsoClearServer: Boolean = true) = withContext(Dispatchers.IO) {
         stopIndexing()
-        synchronized(lock) {
-            downloadJob?.cancel()
-            downloadJob = null
-            runCatching { visionSession?.close() }
-            runCatching { textSession?.close() }
-            visionSession = null
-            textSession = null
-            tokenizer = null
-            cachedEntries = null
+        visionInferenceMutex.withLock {
+            textInferenceMutex.withLock {
+                synchronized(lock) {
+                    downloadJob?.cancel()
+                    downloadJob = null
+                    runCatching { visionSession?.close() }
+                    runCatching { textSession?.close() }
+                    visionSession = null
+                    textSession = null
+                    tokenizer = null
+                    cachedEntries = null
+                }
+            }
         }
         runCatching { modelDir.deleteRecursively() }
         db.searchIndexDao().clearAll()

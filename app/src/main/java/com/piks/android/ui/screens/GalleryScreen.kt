@@ -347,6 +347,7 @@ fun GalleryScreen(
         }
         var currentMonth: YearMonth? = null
         var monthIndex = 0
+        var dayIndex = 0
         for ((date, entries) in grouped) {
             val ym = YearMonth.from(date)
             val pillLabel = ym.format(monthPillFmt)
@@ -354,7 +355,7 @@ fun GalleryScreen(
             if (isNewMonth) {
                 currentMonth = ym
                 out += TimelineRowItem.MonthBreak(
-                    key = "month-$ym",
+                    key = "month-$ym-$monthIndex",
                     label = ym.format(monthBreakFmt),
                     count = monthCounts[ym] ?: entries.size,
                     isFirst = monthIndex == 0,
@@ -363,12 +364,13 @@ fun GalleryScreen(
                 monthIndex += 1
             }
             out += TimelineRowItem.DayHeader(
-                key = "day-$date",
+                key = "day-$date-$dayIndex",
                 label = FormatUtils.formatDayHeader(date),
                 count = entries.size,
                 itemIds = entries.map { it.value.id },
                 isFirstInMonth = isNewMonth,
             )
+            dayIndex += 1
             monthLabels += pillLabel
             for ((idx, media) in entries) {
                 out += TimelineRowItem.MediaTile(media, idx)

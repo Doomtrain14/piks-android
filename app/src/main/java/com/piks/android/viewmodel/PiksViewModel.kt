@@ -1775,6 +1775,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 section == NavSection.TRASH ||
                 section == NavSection.ALBUMS
             )
+        val leavingSearch = sectionChanged && prevSection == NavSection.SEARCH && section != NavSection.SEARCH
         _state.update {
             it.copy(
                 section = section,
@@ -1783,6 +1784,10 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 selectedOnDeviceFolder = nextDeviceFolder,
                 selectedIds = emptySet(),
                 deletingIds = emptySet(),
+                searchQuery = if (leavingSearch) "" else it.searchQuery,
+                smartSearchHits = if (leavingSearch) emptyList() else it.smartSearchHits,
+                typeFilter = if (leavingSearch) "all" else it.typeFilter,
+                encFilter = if (leavingSearch) "all" else it.encFilter,
                 items = if (clearForNewGallery) emptyList() else it.items,
                 nextCursor = if (clearForNewGallery) null else it.nextCursor,
                 totalCount = if (clearForNewGallery) 0 else it.totalCount,
@@ -1795,6 +1800,12 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
                 loadMemories()
             }
             NavSection.FAVORITES -> fetchMediaPage(null)
+            NavSection.SEARCH -> {
+                if (_state.value.searchQuery.isNotBlank()) {
+                    triggerImmediateSmartSearch()
+                    fetchMediaPage(null)
+                }
+            }
             NavSection.TRASH -> {
                 fetchMediaPage(null)
                 checkEmptyTrashStatus()
@@ -1920,6 +1931,39 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
             searchRecordJob = viewModelScope.launch {
                 delay(900L)
                 container.settingsStore.recordRecentSearch(clean)
+            }
+        }
+    }
+
+    fun triggerImmediateSmartSearch() {
+        val clean = _state.value.searchQuery.trim()
+        if (clean.isEmpty()) return
+        if (clean.length >= 2) {
+            viewModelScope.launch { container.settingsStore.recordRecentSearch(clean) }
+        }
+        if (smartSearchEnabled.value) {
+            smartSearchJob?.cancel()
+            smartSearchJob = viewModelScope.launch {
+                val hits = container.smartSearch.search(clean)
+                val knownIds = _state.value.items.map { it.id }.toHashSet().apply { addAll(smartSearchItemCache.keys) }
+                val missing = hits.map { it.mediaId }.filter { it !in knownIds }.take(24)
+                val fetched = LinkedHashMap<String, MediaItem>(smartSearchItemCache)
+                for (mid in missing) {
+                    val item = runCatching { container.api.getMedia(mid) }.getOrNull() ?: continue
+                    smartSearchItemCache[item.id] = item
+                    fetched[item.id] = item
+                    if (item.isEncrypted && container.vaultManager.isUnlocked()) {
+                        container.vaultManager.warmDecryptedMetadata(listOf(item))
+                    }
+                }
+                if (_state.value.searchQuery.trim() == clean) {
+                    _state.update { cur ->
+                        cur.copy(
+                            smartSearchHits = hits,
+                            smartSearchExtraItems = fetched,
+                        )
+                    }
+                }
             }
         }
     }
@@ -2178,6 +2222,7 @@ class PiksViewModel(val container: AppContainer) : ViewModel() {
         val s = _state.value
         val isGallery = s.section == NavSection.PHOTOS ||
             s.section == NavSection.FAVORITES ||
+            s.section == NavSection.SEARCH ||
             s.section == NavSection.TRASH ||
             (s.section == NavSection.ALBUMS && (s.selectedAlbumId != null || s.activeSmartAlbum != null))
         if (!isGallery) return

@@ -6,13 +6,24 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -273,18 +284,29 @@ fun InitialSetupWizardScreen(
 
                 Spacer(Modifier.height(12.dp))
 
-                // 4-segment step progress bar
+                // Animated step progress bar
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     repeat(totalSteps) { index ->
+                        val barColor by animateColorAsState(
+                            targetValue = if (index <= step) c.accent else c.border,
+                            animationSpec = tween(240),
+                            label = "wiz_bar_col_$index",
+                        )
+                        val barHeight by animateDpAsState(
+                            targetValue = if (index == step) 6.dp else 4.dp,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                            label = "wiz_bar_h_$index",
+                        )
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(if (index <= step) c.accent else c.border),
+                                .height(barHeight)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(barColor),
                         )
                     }
                 }
@@ -633,27 +655,55 @@ private fun WizardStepIllustration(
     tint: Color,
 ) {
     val c = PiksThemeColors.current
+    var appeared by remember(primaryIcon) { mutableStateOf(false) }
+    LaunchedEffect(primaryIcon) { appeared = true }
+    val popScale by animateFloatAsState(
+        targetValue = if (appeared) 1f else 0.78f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "wiz_pop",
+    )
+    val transition = rememberInfiniteTransition(label = "wiz_float")
+    val floatY by transition.animateFloat(
+        initialValue = -4f,
+        targetValue = 4f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2300, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "wiz_float_y",
+    )
+    val haloScale by transition.animateFloat(
+        initialValue = 0.90f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "wiz_halo_scale",
+    )
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(108.dp)
+            .height(114.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(
                 Brush.linearGradient(
                     colors = listOf(
-                        tint.copy(alpha = if (c.isDark) 0.18f else 0.11f),
+                        tint.copy(alpha = if (c.isDark) 0.20f else 0.12f),
                         c.surfaceRaised,
                     ),
                 ),
             )
-            .border(1.dp, tint.copy(alpha = 0.22f), RoundedCornerShape(14.dp)),
+            .border(1.dp, tint.copy(alpha = 0.24f), RoundedCornerShape(14.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        // Subtle decorative orbiting badges for a warm, editorial feel without clutter
         Box(
             modifier = Modifier
-                .size(132.dp)
+                .size(134.dp)
+                .scale(haloScale)
                 .clip(CircleShape)
+                .border(1.5.dp, tint.copy(alpha = 0.18f), CircleShape)
                 .background(tint.copy(alpha = 0.08f)),
         )
         Row(
@@ -662,6 +712,8 @@ private fun WizardStepIllustration(
         ) {
             Box(
                 modifier = Modifier
+                    .offset(y = (-floatY * 0.7f).dp)
+                    .scale(popScale)
                     .size(40.dp)
                     .clip(RoundedCornerShape(11.dp))
                     .background(c.surface)
@@ -672,16 +724,20 @@ private fun WizardStepIllustration(
             }
             Box(
                 modifier = Modifier
+                    .offset(y = floatY.dp)
+                    .scale(popScale)
                     .size(58.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(tint)
-                    .border(2.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp)),
+                    .background(Brush.linearGradient(listOf(tint, tint.copy(alpha = 0.78f))))
+                    .border(2.dp, Color.White.copy(alpha = 0.26f), RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(primaryIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
             }
             Box(
                 modifier = Modifier
+                    .offset(y = (-floatY * 0.7f).dp)
+                    .scale(popScale)
                     .size(40.dp)
                     .clip(RoundedCornerShape(11.dp))
                     .background(c.surface)
