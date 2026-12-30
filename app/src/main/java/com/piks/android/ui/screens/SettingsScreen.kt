@@ -64,6 +64,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.BugReport
@@ -242,6 +243,7 @@ fun SettingsScreen(
     onOpenRotatePassphrase: () -> Unit,
     onToggleBgKeyPersistence: (Boolean) -> Unit,
     onOpenBackupSettings: () -> Unit,
+    onOpenAdmin: () -> Unit = {},
     onRunSetupWizardAgain: () -> Unit = {},
     smartSearchEnabled: Boolean = false,
     smartSearchWifiOnly: Boolean = true,
@@ -790,24 +792,17 @@ fun SettingsScreen(
                 onClick = onOpenBackupSettings,
             )
 
-            HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
-
-            SettingsNavRow(
-                title = "Free Up Device Space",
-                subtitle = when {
-                    scanningLocalCleanup -> "Scanning backed-up device media…"
-                    localCleanupScan.items.isNotEmpty() ->
-                        "${localCleanupScan.items.size} backed-up items · ${FormatUtils.formatBytes(localCleanupScan.totalBytes)} reclaimable"
-                    else -> "Remove local copies of already backed-up media"
-                },
-                leading = {
-                    SettingsIconBadge(icon = Icons.Outlined.CleaningServices, tint = c.accent, containerColor = c.accentSoft)
-                },
-                onClick = {
-                    onScanLocalCleanup(true)
-                    showFreeUpSpaceSheet = true
-                },
-            )
+            if (user.isAdmin) {
+                HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
+                SettingsNavRow(
+                    title = "Administration",
+                    subtitle = "Users, quotas, storage & server policies",
+                    leading = {
+                        SettingsIconBadge(icon = Icons.Outlined.AdminPanelSettings, tint = c.accent, containerColor = c.accentSoft)
+                    },
+                    onClick = onOpenAdmin,
+                )
+            }
 
             HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 16.dp))
 
@@ -3115,4 +3110,231 @@ fun SubscriptionThankYouDialog(
             )
         },
     )
+}
+
+/** Reusable Free Up Device Space bottom sheet (used in Library -> Utilities). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FreeUpDeviceSpaceSheet(
+    localCleanupScan: LocalCleanupScanResult,
+    scanningLocalCleanup: Boolean,
+    localCleanupProgress: LocalCleanupProgress?,
+    localCleanupSummary: LocalCleanupSummary?,
+    onScanLocalCleanup: (clearSummary: Boolean) -> Unit,
+    onClearLocalCleanupSummary: () -> Unit,
+    onStartSystemLocalCleanup: (Int) -> Unit,
+    onSystemLocalCleanupResult: (List<ReclaimableLocalItem>, Boolean) -> Unit,
+    onDeleteLegacyLocalCleanup: () -> Unit,
+    onSuppressNextAppLock: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = PiksThemeColors.current
+    val context = LocalContext.current
+    var showLegacyConfirm by remember { mutableStateOf(false) }
+    var pendingDeleteBatch by remember { mutableStateOf<List<ReclaimableLocalItem>>(emptyList()) }
+    val deleteRequestLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val batch = pendingDeleteBatch
+        pendingDeleteBatch = emptyList()
+        onSystemLocalCleanupResult(batch, result.resultCode == Activity.RESULT_OK)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (localCleanupProgress == null) {
+                onClearLocalCleanupSummary()
+                onDismiss()
+            }
+        },
+        containerColor = c.surface,
+        contentColor = c.ink,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text("Free Up Device Space", style = MaterialTheme.typography.titleLarge, color = c.ink)
+            Text(
+                text = "Removes local copies from your phone for photos and videos already safely backed up to Piks. Your cloud copies remain untouched.",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.muted,
+            )
+
+            localCleanupProgress?.let { prog ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.surfaceSubtle)
+                        .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(text = prog.stage, style = MaterialTheme.typography.labelMedium, color = c.ink)
+                    if (prog.total > 0) {
+                        LinearProgressIndicator(
+                            progress = { (prog.processed.toFloat() / prog.total.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                            color = c.accent,
+                            trackColor = c.border,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                            color = c.accent,
+                            trackColor = c.border,
+                        )
+                    }
+                }
+            }
+
+            localCleanupSummary?.let { summary ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.successSoft)
+                        .border(1.dp, c.success.copy(alpha = 0.30f), RoundedCornerShape(8.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = c.success, modifier = Modifier.size(18.dp))
+                        Text("Freed ${FormatUtils.formatBytes(summary.bytesFreed)}", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                    }
+                    Text(
+                        text = "Removed ${summary.totalDeleted} local ${if (summary.totalDeleted == 1) "copy" else "copies"} from your phone. Cloud copies on Piks are safe.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.muted,
+                    )
+                }
+            }
+
+            if (localCleanupProgress == null) {
+                if (scanningLocalCleanup) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = c.accent)
+                        Text("Scanning backed-up media on this phone…", style = MaterialTheme.typography.bodySmall, color = c.muted)
+                    }
+                } else if (localCleanupScan.items.isEmpty()) {
+                    if (localCleanupSummary == null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.surfaceSubtle)
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = c.success, modifier = Modifier.size(20.dp))
+                            Column {
+                                Text("All clean!", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                                Text(
+                                    text = "No backed-up local photos or videos are taking up space on this phone.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.muted,
+                                )
+                            }
+                        }
+                    }
+                    PiksPrimaryButton(
+                        text = "Done",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            onClearLocalCleanupSummary()
+                            onDismiss()
+                        },
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.surfaceSubtle)
+                            .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = FormatUtils.formatBytes(localCleanupScan.totalBytes),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = c.ink,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "${localCleanupScan.photoCount} ${if (localCleanupScan.photoCount == 1) "photo" else "photos"} · " +
+                                "${localCleanupScan.videoCount} ${if (localCleanupScan.videoCount == 1) "video" else "videos"} ready to remove",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.muted,
+                        )
+                    }
+
+                    val batch = localCleanupScan.items.take(100)
+                    val batchBytes = batch.sumOf { it.sizeBytes }
+                    PiksPrimaryButton(
+                        text = if (localCleanupScan.items.size > 100) {
+                            "Free Up Next 100 (${FormatUtils.formatBytes(batchBytes)})"
+                        } else {
+                            "Free Up ${FormatUtils.formatBytes(batchBytes)}"
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                try {
+                                    pendingDeleteBatch = batch
+                                    onStartSystemLocalCleanup(batch.size)
+                                    onSuppressNextAppLock()
+                                    val pi = MediaStore.createDeleteRequest(
+                                        context.contentResolver,
+                                        batch.map { it.uri },
+                                    )
+                                    deleteRequestLauncher.launch(
+                                        IntentSenderRequest.Builder(pi.intentSender).build(),
+                                    )
+                                } catch (_: Exception) {
+                                    pendingDeleteBatch = emptyList()
+                                    onSystemLocalCleanupResult(emptyList(), false)
+                                }
+                            } else {
+                                showLegacyConfirm = true
+                            }
+                        },
+                    )
+
+                    PiksSecondaryButton(
+                        text = "Rescan Device",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onScanLocalCleanup(true) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+    }
+
+    if (showLegacyConfirm) {
+        PiksConfirmDialog(
+            title = "Free up ${FormatUtils.formatBytes(localCleanupScan.totalBytes)}?",
+            description = "Delete ${localCleanupScan.items.size} backed-up items from this device? Cloud copies on Piks remain untouched.",
+            confirmLabel = "Delete Local Copies",
+            danger = true,
+            onConfirm = {
+                showLegacyConfirm = false
+                onDeleteLegacyLocalCleanup()
+            },
+            onDismiss = { showLegacyConfirm = false },
+        )
+    }
 }

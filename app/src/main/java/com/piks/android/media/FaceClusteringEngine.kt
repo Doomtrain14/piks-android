@@ -38,6 +38,8 @@ data class PersonCluster(
     val mediaIds: List<String>,
     val embedding: List<Float>,
     val embeddingKind: String = "clip", // "clip" (512-d) or "desc" (64-d)
+    val exemplars: List<List<Float>> = emptyList(),
+    val upperEmbedding: List<Float> = emptyList(),
 ) {
     val photoCount: Int get() = mediaIds.size
 }
@@ -132,17 +134,65 @@ class FaceClusteringEngine(
         _state.update { it.copy(people = sorted) }
     }
 
-    fun renamePerson(personId: String, newName: String) {
-        scope.launch(Dispatchers.IO) {
-            synchronized(this@FaceClusteringEngine) {
-                val idx = clusters.indexOfFirst { it.id == personId }
-                if (idx >= 0) {
-                    clusters[idx] = clusters[idx].copy(name = newName.trim())
-                }
+    /**
+     * Renames a person cluster. If another cluster already has the same name (case-insensitive),
+     * merges the two clusters into one (combining photos + face exemplars so masks/accessories
+     * match even better on future scans!) and returns the resulting merged cluster.
+     */
+    fun renamePerson(personId: String, newName: String): PersonCluster? {
+        val trimmed = newName.trim()
+        var result: PersonCluster? = null
+        var cropToDelete: String? = null
+        synchronized(this@FaceClusteringEngine) {
+            val idx = clusters.indexOfFirst { it.id == personId }
+            if (idx < 0) return null
+            val current = clusters[idx]
+            val existingIdx = if (trimmed.isNotEmpty()) {
+                clusters.indexOfFirst { it.id != personId && it.name.equals(trimmed, ignoreCase = true) }
+            } else {
+                -1
             }
-            savePersistedStore()
-            publishPeople()
+            if (existingIdx >= 0) {
+                val target = clusters[existingIdx]
+                val mergedMedia = (target.mediaIds + current.mediaIds).distinct()
+                val mergedExemplars = combineExemplars(
+                    target.exemplars.ifEmpty { listOf(target.embedding) },
+                    current.exemplars.ifEmpty { listOf(current.embedding) },
+                    target.embeddingKind == current.embeddingKind,
+                )
+                val mergedUpper = if (target.upperEmbedding.size == current.upperEmbedding.size && target.upperEmbedding.isNotEmpty()) {
+                    averageNormalized(target.upperEmbedding, current.upperEmbedding)
+                } else {
+                    target.upperEmbedding.ifEmpty { current.upperEmbedding }
+                }
+                val mergedCentroid = if (target.embedding.size == current.embedding.size && target.embeddingKind == current.embeddingKind) {
+                    averageNormalized(target.embedding, current.embedding)
+                } else {
+                    target.embedding
+                }
+                val merged = target.copy(
+                    name = trimmed,
+                    mediaIds = mergedMedia,
+                    embedding = mergedCentroid,
+                    exemplars = mergedExemplars,
+                    upperEmbedding = mergedUpper,
+                )
+                clusters[existingIdx] = merged
+                clusters.removeAt(idx)
+                if (current.cropPath != target.cropPath) cropToDelete = current.cropPath
+                result = merged
+            } else {
+                val updated = current.copy(name = trimmed)
+                clusters[idx] = updated
+                result = updated
+            }
         }
+        scope.launch(Dispatchers.IO) {
+            cropToDelete?.let { runCatching { File(it).delete() } }
+            savePersistedStore()
+        }
+        publishPeople()
+        return result
     }
 
     fun clearAll() {
@@ -191,8 +241,17 @@ class FaceClusteringEngine(
                                     val clipVec = smartSearch.encodeFaceCropEmbedding(crop)
                                     val kind = if (clipVec != null) "clip" else "desc"
                                     val vec = clipVec ?: computeColorStructureDescriptor(crop)
-                                    val threshold = if (kind == "clip") 0.78f else 0.88f
-                                    assignFaceToCluster(item.id, fIdx, crop, vec, kind, threshold)
+                                    val upperCrop = Bitmap.createBitmap(crop, 0, 0, crop.width, (crop.height * 0.58f).toInt().coerceAtLeast(16))
+                                    val upperVec = try {
+                                        if (kind == "clip") {
+                                            smartSearch.encodeFaceCropEmbedding(upperCrop) ?: computeColorStructureDescriptor(upperCrop)
+                                        } else {
+                                            computeColorStructureDescriptor(upperCrop)
+                                        }
+                                    } finally {
+                                        if (upperCrop !== crop) upperCrop.recycle()
+                                    }
+                                    assignFaceToCluster(item.id, fIdx, crop, vec, upperVec, kind)
                                 } finally {
                                     crop.recycle()
                                 }
@@ -209,6 +268,7 @@ class FaceClusteringEngine(
                     }
                     if (done % 12 == 0) savePersistedStore()
                 }
+                consolidateSimilarClusters()
                 savePersistedStore()
             } finally {
                 publishPeople()
@@ -222,18 +282,37 @@ class FaceClusteringEngine(
         faceIdx: Int,
         crop: Bitmap,
         vec: FloatArray,
+        upperVec: FloatArray,
         kind: String,
-        threshold: Float,
     ) {
+        val fullThresh = if (kind == "clip") 0.72f else 0.83f
+        val upperThresh = if (kind == "clip") 0.77f else 0.86f
+        val maskFloor = if (kind == "clip") 0.62f else 0.72f
+
         var bestIdx = -1
-        var bestSim = threshold
+        var bestScore = -1f
         synchronized(this) {
             for (i in clusters.indices) {
                 val c = clusters[i]
                 if (c.embeddingKind != kind || c.embedding.size != vec.size) continue
-                val sim = cosine(vec, c.embedding)
-                if (sim >= bestSim) {
-                    bestSim = sim
+                val exList = c.exemplars.ifEmpty { listOf(c.embedding) }
+                var maxFull = cosine(vec, c.embedding)
+                for (ex in exList) {
+                    if (ex.size == vec.size) {
+                        val s = cosine(vec, ex)
+                        if (s > maxFull) maxFull = s
+                    }
+                }
+                val upperSim = if (c.upperEmbedding.size == upperVec.size && upperVec.isNotEmpty()) {
+                    cosine(upperVec, c.upperEmbedding)
+                } else {
+                    0f
+                }
+                // Match either strong full-face match OR strong upper-face (eyes/forehead/hair) match for masks/accessories
+                val matched = maxFull >= fullThresh || (upperSim >= upperThresh && maxFull >= maskFloor)
+                val combined = max(maxFull, upperSim * 0.96f)
+                if (matched && combined > bestScore) {
+                    bestScore = combined
                     bestIdx = i
                 }
             }
@@ -243,7 +322,24 @@ class FaceClusteringEngine(
                 val n = existing.mediaIds.size.coerceAtLeast(1).toFloat()
                 val avg = FloatArray(vec.size) { k -> (existing.embedding[k] * n + vec[k]) / (n + 1f) }
                 normalizeInPlace(avg)
-                clusters[bestIdx] = existing.copy(mediaIds = updatedMedia, embedding = avg.toList())
+                val nextExemplars = existing.exemplars.ifEmpty { listOf(existing.embedding) }.toMutableList()
+                // Keep up to 6 diverse exemplars (e.g., with & without mask/glasses)
+                if (nextExemplars.size < 6 && nextExemplars.all { cosine(vec, it) < 0.90f }) {
+                    nextExemplars.add(vec.toList())
+                }
+                val nextUpper = if (existing.upperEmbedding.size == upperVec.size && upperVec.isNotEmpty()) {
+                    val u = FloatArray(upperVec.size) { k -> (existing.upperEmbedding[k] * n + upperVec[k]) / (n + 1f) }
+                    normalizeInPlace(u)
+                    u.toList()
+                } else {
+                    upperVec.toList()
+                }
+                clusters[bestIdx] = existing.copy(
+                    mediaIds = updatedMedia,
+                    embedding = avg.toList(),
+                    exemplars = nextExemplars,
+                    upperEmbedding = nextUpper,
+                )
                 return
             }
         }
@@ -261,9 +357,96 @@ class FaceClusteringEngine(
                     mediaIds = listOf(mediaId),
                     embedding = vec.toList(),
                     embeddingKind = kind,
+                    exemplars = listOf(vec.toList()),
+                    upperEmbedding = upperVec.toList(),
                 )
             }
         }
+    }
+
+    /** Consolidates unnamed clusters that share closely matching exemplars or upper-face features. */
+    private fun consolidateSimilarClusters() {
+        synchronized(this) {
+            var changed = true
+            var passes = 0
+            while (changed && passes < 4) {
+                changed = false
+                passes++
+                outer@ for (i in clusters.indices) {
+                    for (j in i + 1 until clusters.size) {
+                        val a = clusters[i]
+                        val b = clusters[j]
+                        if (a.embeddingKind != b.embeddingKind || a.embedding.size != b.embedding.size) continue
+                        // Never auto-merge two differently named people
+                        if (a.name.isNotBlank() && b.name.isNotBlank() && !a.name.equals(b.name, ignoreCase = true)) continue
+                        val thresh = if (a.embeddingKind == "clip") 0.74f else 0.85f
+                        val exA = a.exemplars.ifEmpty { listOf(a.embedding) }
+                        val exB = b.exemplars.ifEmpty { listOf(b.embedding) }
+                        var maxSim = 0f
+                        for (va in exA) {
+                            for (vb in exB) {
+                                if (va.size == vb.size) {
+                                    var d = 0f
+                                    for (k in va.indices) d += va[k] * vb[k]
+                                    if (d > maxSim) maxSim = d
+                                }
+                            }
+                        }
+                        val upperSim = if (a.upperEmbedding.size == b.upperEmbedding.size && a.upperEmbedding.isNotEmpty()) {
+                            var d = 0f
+                            for (k in a.upperEmbedding.indices) d += a.upperEmbedding[k] * b.upperEmbedding[k]
+                            d
+                        } else {
+                            0f
+                        }
+                        if (maxSim >= thresh || (upperSim >= 0.80f && maxSim >= 0.65f)) {
+                            val keepA = a.mediaIds.size >= b.mediaIds.size || (a.name.isNotBlank() && b.name.isBlank())
+                            val primary = if (keepA) a else b
+                            val secondary = if (keepA) b else a
+                            val merged = primary.copy(
+                                name = primary.name.ifBlank { secondary.name },
+                                mediaIds = (primary.mediaIds + secondary.mediaIds).distinct(),
+                                embedding = averageNormalized(primary.embedding, secondary.embedding),
+                                exemplars = combineExemplars(exA, exB, true),
+                                upperEmbedding = if (primary.upperEmbedding.size == secondary.upperEmbedding.size && primary.upperEmbedding.isNotEmpty()) {
+                                    averageNormalized(primary.upperEmbedding, secondary.upperEmbedding)
+                                } else {
+                                    primary.upperEmbedding.ifEmpty { secondary.upperEmbedding }
+                                },
+                            )
+                            clusters[i] = merged
+                            clusters.removeAt(j)
+                            changed = true
+                            break@outer
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun combineExemplars(a: List<List<Float>>, b: List<List<Float>>, sameKind: Boolean): List<List<Float>> {
+        if (!sameKind) return a.take(6)
+        val out = a.take(6).toMutableList()
+        for (vec in b) {
+            if (out.size >= 6) break
+            if (out.all { it.size == vec.size && cosineLists(it, vec) < 0.90f }) {
+                out.add(vec)
+            }
+        }
+        return out
+    }
+
+    private fun averageNormalized(a: List<Float>, b: List<Float>): List<Float> {
+        val out = FloatArray(a.size) { i -> (a[i] + b[i]) * 0.5f }
+        normalizeInPlace(out)
+        return out.toList()
+    }
+
+    private fun cosineLists(a: List<Float>, b: List<Float>): Float {
+        var dot = 0f
+        for (i in a.indices) dot += a[i] * b[i]
+        return dot
     }
 
     private suspend fun detectFaceRects(bitmap: Bitmap): List<Rect> = suspendCancellableCoroutine { cont ->

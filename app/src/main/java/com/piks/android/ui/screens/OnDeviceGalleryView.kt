@@ -18,10 +18,19 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import com.piks.android.ui.components.piksBubbleReveal
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -108,6 +117,7 @@ fun OnDeviceFolderDetailView(
     onSyncFolderToPiks: (DeviceMediaFolder) -> Unit,
     onSyncEntriesToPiks: (List<DeviceMediaEntry>) -> Unit,
     onToggleLocalFavorite: (DeviceMediaEntry) -> Unit,
+    onGridDensityChange: (GridDensity) -> Unit = {},
 ) {
     val c = PiksThemeColors.current
     val context = LocalContext.current
@@ -145,6 +155,19 @@ fun OnDeviceFolderDetailView(
     }
 
     var lightboxStartIndex by remember { mutableStateOf<Int?>(null) }
+    val gridState = rememberLazyGridState()
+    val densityCycleOrder = remember {
+        listOf(
+            GridDensity.DENSE,
+            GridDensity.CONDENSED,
+            GridDensity.COMPACT,
+            GridDensity.COMFORTABLE,
+            GridDensity.LARGE,
+        )
+    }
+    val latestDensity by rememberUpdatedState(gridDensity)
+    val latestOnDensityChange by rememberUpdatedState(onGridDensityChange)
+    val revealKey = remember(folder.bucketId, gridDensity) { "devfolder_${folder.bucketId}_${gridDensity.name}" }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val paneWidth = LocalPiksContentWidth.current.takeIf { it.isSpecified } ?: maxWidth
@@ -162,11 +185,40 @@ fun OnDeviceFolderDetailView(
         val cornerDp = if (tileWidthDp < 58f) 6.dp else 10.dp
 
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(gridColumns),
             contentPadding = PaddingValues(start = tileGap, end = tileGap, top = 0.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(tileGap),
             verticalArrangement = Arrangement.spacedBy(tileGap),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var zoomAccum = 1f
+                        do {
+                            val event = awaitPointerEvent()
+                            val changes = event.changes
+                            if (changes.size >= 2 && changes.count { it.pressed } >= 2) {
+                                val delta = event.calculateZoom()
+                                if (delta.isFinite() && delta > 0f) {
+                                    zoomAccum *= delta
+                                    val idx = densityCycleOrder.indexOf(latestDensity).coerceAtLeast(0)
+                                    if (zoomAccum > 1.24f && idx < densityCycleOrder.lastIndex) {
+                                        latestOnDensityChange(densityCycleOrder[idx + 1])
+                                        zoomAccum = 1f
+                                    } else if (zoomAccum < 0.78f && idx > 0) {
+                                        latestOnDensityChange(densityCycleOrder[idx - 1])
+                                        zoomAccum = 1f
+                                    }
+                                }
+                                for (i in changes.indices) {
+                                    if (changes[i].positionChanged()) changes[i].consume()
+                                }
+                            }
+                        } while (changes.any { it.pressed })
+                    }
+                },
         ) {
             // Full-width edge-to-edge album header matching GalleryScreen album-header
             item(span = { GridItemSpan(maxLineSpan) }, key = "device-folder-header") {
@@ -232,6 +284,24 @@ fun OnDeviceFolderDetailView(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (unsyncedCount == 0 && entries.isNotEmpty()) c.success else c.muted,
                             )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.surfaceSubtle)
+                                .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    val idx = densityCycleOrder.indexOf(gridDensity)
+                                    val next = densityCycleOrder[(idx + 1) % densityCycleOrder.size]
+                                    onGridDensityChange(next)
+                                }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Outlined.GridView, contentDescription = "Cycle grid size", tint = c.muted, modifier = Modifier.size(15.dp))
+                            Text("$gridColumns", style = MaterialTheme.typography.labelMedium, color = c.ink)
                         }
                         if (unsyncedCount > 0) {
                             PiksPrimaryButton(
@@ -339,10 +409,8 @@ fun OnDeviceFolderDetailView(
                         }
                     }
 
-                    items(dayEntries, key = { it.mediaStoreId }) { entry ->
-                        val flatIdx = remember(entry.mediaStoreId, groupStartIdx, dayEntries) {
-                            groupStartIdx + dayEntries.indexOfFirst { it.mediaStoreId == entry.mediaStoreId }.coerceAtLeast(0)
-                        }
+                    itemsIndexed(dayEntries, key = { _, e -> e.mediaStoreId }) { localIdx, entry ->
+                        val flatIdx = groupStartIdx + localIdx
                         val isSynced = entry.mediaStoreId in backedUpIds
                         val isSyncing = !isSynced && entry.mediaStoreId in activeUploadIds
                         val isLocalFav = entry.mediaStoreId in localFavoriteIds
@@ -352,6 +420,12 @@ fun OnDeviceFolderDetailView(
 
                         Box(
                             modifier = Modifier
+                                .piksBubbleReveal(
+                                    itemKey = entry.mediaStoreId,
+                                    revealKey = revealKey,
+                                    staggerIndex = if (flatIdx < 18) flatIdx else 0,
+                                    isScrolling = { gridState.isScrollInProgress },
+                                )
                                 .aspectRatio(tileAspect)
                                 .then(if (cornerShape != null) Modifier.clip(cornerShape) else Modifier)
                                 .background(c.surfaceSubtle)
@@ -369,7 +443,7 @@ fun OnDeviceFolderDetailView(
                                 modifier = Modifier.fillMaxSize(),
                             )
 
-                            // Top-left: Cloud Sync badge (identical position & weight as Photos tab)
+                            // Top-left: 4-state color-coded Cloud Sync badge
                             if (showCloud) {
                                 Box(
                                     modifier = Modifier
@@ -379,9 +453,10 @@ fun OnDeviceFolderDetailView(
                                         .clip(RoundedCornerShape(4.dp))
                                         .background(
                                             when {
-                                                isSynced -> Color(0xCC0D9488)
-                                                isSyncing -> c.accent.copy(alpha = 0.85f)
-                                                else -> Color.Black.copy(alpha = 0.36f)
+                                                isSynced && isAutoSynced -> Color(0xE610B981) // Emerald: synced + auto-sync ON
+                                                isSynced -> Color(0xE60EA5E9) // Sky Blue: synced (manual)
+                                                isSyncing -> Color(0xE6F59E0B) // Amber: syncing / partial
+                                                else -> Color(0xBF64748B) // Slate: not synced
                                             },
                                         ),
                                     contentAlignment = Alignment.Center,

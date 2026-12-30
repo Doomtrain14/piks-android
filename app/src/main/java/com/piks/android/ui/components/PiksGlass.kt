@@ -1,8 +1,16 @@
 package com.piks.android.ui.components
 
+import android.app.Activity
+import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,12 +29,16 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import com.piks.android.ui.theme.PiksThemeColors
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeChild
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 /** Backdrop for floating chrome (translucent blurred header & Liquid Glass bottom bar). */
 val LocalShellHaze = staticCompositionLocalOf<HazeState?> { null }
@@ -70,6 +82,80 @@ fun rememberPiksFloatingNavScrollConnection(state: PiksFloatingNavState): Nested
             return Offset.Zero
         }
     }
+}
+
+/**
+ * Samples the live luminance of the pixels directly behind the Liquid Glass bottom bar via
+ * asynchronous PixelCopy on a tiny 12x4 strip (~0.2ms on GPU). Returns `true` when the backdrop
+ * behind the bar is dark (so icons/labels should switch to luminous white) and `false` when bright
+ * (so icons/labels should switch to crisp dark ink), with hysteresis to avoid flicker.
+ */
+@Composable
+fun rememberAdaptiveBackdropIsDark(
+    sampleRectInWindow: Rect?,
+    fallbackDark: Boolean,
+    enabled: Boolean,
+): Boolean {
+    val view = LocalView.current
+    var isDarkBackdrop by remember(fallbackDark) { mutableStateOf(fallbackDark) }
+
+    LaunchedEffect(enabled, sampleRectInWindow, fallbackDark) {
+        if (!enabled || sampleRectInWindow == null || sampleRectInWindow.width() < 8 || sampleRectInWindow.height() < 8) {
+            isDarkBackdrop = fallbackDark
+            return@LaunchedEffect
+        }
+        val window = generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>()
+            .firstOrNull()?.window
+        if (window == null) {
+            isDarkBackdrop = fallbackDark
+            return@LaunchedEffect
+        }
+        val handler = Handler(Looper.getMainLooper())
+        val tiny = Bitmap.createBitmap(12, 4, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(48)
+        try {
+            while (true) {
+                if (view.isAttachedToWindow && view.width > 0 && view.height > 0) {
+                    val clamped = Rect(
+                        sampleRectInWindow.left.coerceIn(0, view.width - 2),
+                        sampleRectInWindow.top.coerceIn(0, view.height - 2),
+                        sampleRectInWindow.right.coerceIn(2, view.width),
+                        sampleRectInWindow.bottom.coerceIn(2, view.height),
+                    )
+                    if (clamped.width() >= 4 && clamped.height() >= 4) {
+                        val ok = suspendCancellableCoroutine { cont ->
+                            try {
+                                PixelCopy.request(window, clamped, tiny, { res ->
+                                    if (cont.isActive) cont.resume(res == PixelCopy.SUCCESS)
+                                }, handler)
+                            } catch (_: Throwable) {
+                                if (cont.isActive) cont.resume(false)
+                            }
+                        }
+                        if (ok) {
+                            tiny.getPixels(pixels, 0, 12, 0, 0, 12, 4)
+                            var sumLuma = 0f
+                            for (px in pixels) {
+                                val r = ((px shr 16) and 0xFF) / 255f
+                                val g = ((px shr 8) and 0xFF) / 255f
+                                val b = (px and 0xFF) / 255f
+                                sumLuma += 0.299f * r + 0.587f * g + 0.114f * b
+                            }
+                            val avgLuma = sumLuma / pixels.size
+                            // Hysteresis band [0.45, 0.55] prevents jitter on mid-tone photos
+                            if (avgLuma < 0.45f) isDarkBackdrop = true
+                            else if (avgLuma > 0.55f) isDarkBackdrop = false
+                        }
+                    }
+                }
+                delay(240L)
+            }
+        } finally {
+            tiny.recycle()
+        }
+    }
+    return isDarkBackdrop
 }
 
 /** High-contrast primary ink for text/icons rendered on Liquid Glass (both light and dark). */

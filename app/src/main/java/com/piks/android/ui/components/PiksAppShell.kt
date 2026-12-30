@@ -32,6 +32,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.NavigationBarDefaults
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.mutableIntStateOf
@@ -1643,16 +1646,53 @@ private fun PiksLiquidGlassBottomBar(
         label = "ai_search_scale",
     )
 
-    val activeTint = piksGlassAccentColor(c.isDark)
-    val inactiveTint = piksGlassMutedColor(c.isDark)
-    val glassInk = piksGlassContentColor(c.isDark)
+    // Real-time background-sensitive contrast: samples luminance of photos/content directly behind the bar
+    var barWindowRect by remember { mutableStateOf<android.graphics.Rect?>(null) }
+    val darkBackdrop = rememberAdaptiveBackdropIsDark(
+        sampleRectInWindow = barWindowRect,
+        fallbackDark = c.isDark,
+        enabled = true,
+    )
+    val activeTint by animateColorAsState(
+        targetValue = piksGlassAccentColor(darkBackdrop),
+        animationSpec = tween(220),
+        label = "adaptiveActiveTint",
+    )
+    val inactiveTint by animateColorAsState(
+        targetValue = piksGlassMutedColor(darkBackdrop),
+        animationSpec = tween(220),
+        label = "adaptiveInactiveTint",
+    )
+    val glassInk by animateColorAsState(
+        targetValue = piksGlassContentColor(darkBackdrop),
+        animationSpec = tween(220),
+        label = "adaptiveGlassInk",
+    )
+    val adaptiveTextShadow = Shadow(
+        color = if (darkBackdrop) Color.Black.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.78f),
+        offset = androidx.compose.ui.geometry.Offset(0f, 1f),
+        blurRadius = 5f,
+    )
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(Color.Transparent)
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .onGloballyPositioned { coords ->
+                val b = coords.boundsInWindow()
+                // Sample a slim horizontal strip right above the bar's vertical center to read underlying photos cleanly
+                val rect = android.graphics.Rect(
+                    b.left.toInt(),
+                    (b.top + b.height * 0.15f).toInt(),
+                    b.right.toInt(),
+                    (b.bottom - b.height * 0.15f).toInt(),
+                )
+                if (rect.width() > 8 && rect.height() > 8 && rect != barWindowRect) {
+                    barWindowRect = rect
+                }
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1707,7 +1747,7 @@ private fun PiksLiquidGlassBottomBar(
                             Spacer(Modifier.width(9.dp))
                             Text(
                                 text = activeTabEntry.second,
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelLarge.copy(shadow = adaptiveTextShadow),
                                 color = glassInk,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -1804,7 +1844,11 @@ private fun PiksLiquidGlassBottomBar(
                                     Spacer(Modifier.height(1.dp))
                                     Text(
                                         text = label,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            lineHeight = 13.sp,
+                                            shadow = adaptiveTextShadow,
+                                        ),
                                         color = tint,
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1,

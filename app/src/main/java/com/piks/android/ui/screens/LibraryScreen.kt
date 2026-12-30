@@ -12,7 +12,22 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material.icons.outlined.Window
+import com.piks.android.data.upload.LocalCleanupProgress
+import com.piks.android.data.upload.LocalCleanupScanResult
+import com.piks.android.data.upload.LocalCleanupSummary
+import com.piks.android.data.upload.ReclaimableLocalItem
+import com.piks.android.ui.components.effectiveGridColumns
+import com.piks.android.ui.components.piksBubbleReveal
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -173,6 +188,7 @@ fun LibraryScreen(
     allKnownItems: List<MediaItem>,
     placesItems: List<MediaItem>,
     trashCount: Int,
+    albumGridColumns: Int = 2,
     roundedGridCorners: Boolean,
     vaultStatus: VaultStatus,
     metaVersion: Long,
@@ -183,10 +199,22 @@ fun LibraryScreen(
     deviceFolderItemIds: Map<String, Set<Long>>,
     savedBackupFolders: List<BackupFolderEntity>,
     backedUpIds: Set<Long>,
+    localCleanupScan: LocalCleanupScanResult = LocalCleanupScanResult(),
+    scanningLocalCleanup: Boolean = false,
+    localCleanupProgress: LocalCleanupProgress? = null,
+    localCleanupSummary: LocalCleanupSummary? = null,
+    onAlbumGridColumnsChange: (Int) -> Unit = {},
     onRefreshDeviceFolders: () -> Unit,
     onOpenDeviceFolder: (DeviceMediaFolder) -> Unit,
     onToggleDeviceFolderAutoSync: (DeviceMediaFolder, Boolean) -> Unit,
     onSyncDeviceFolderNow: (DeviceMediaFolder) -> Unit,
+    onScanLocalCleanup: (clearSummary: Boolean) -> Unit = {},
+    onClearLocalCleanupSummary: () -> Unit = {},
+    onStartSystemLocalCleanup: (Int) -> Unit = {},
+    onSystemLocalCleanupResult: (List<ReclaimableLocalItem>, Boolean) -> Unit = { _, _ -> },
+    onDeleteLegacyLocalCleanup: () -> Unit = {},
+    onSuppressNextAppLock: () -> Unit = {},
+    onShowToast: (String) -> Unit = {},
     onOpenRecent: () -> Unit,
     onOpenFavorites: () -> Unit,
     onOpenTrash: () -> Unit,
@@ -204,6 +232,11 @@ fun LibraryScreen(
 
     var subView by remember { mutableStateOf(LibrarySubView.HOME) }
     var selectedPerson by remember { mutableStateOf<PersonCluster?>(null) }
+    var showFreeUpSpaceSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        onScanLocalCleanup(false)
+    }
 
     // Trigger incremental on-device face clustering when entering Library with unlocked library items
     LaunchedEffect(allKnownItems.size, vaultUnlocked) {
@@ -231,8 +264,10 @@ fun LibraryScreen(
                 deviceFolderItemIds = deviceFolderItemIds,
                 savedBackupFolders = savedBackupFolders,
                 backedUpIds = backedUpIds,
+                albumGridColumns = albumGridColumns,
                 roundedGridCorners = roundedGridCorners,
                 imageLoader = imageLoader,
+                onAlbumGridColumnsChange = onAlbumGridColumnsChange,
                 onRefreshDeviceFolders = onRefreshDeviceFolders,
                 onOpenDeviceFolder = onOpenDeviceFolder,
                 onToggleAutoSync = onToggleDeviceFolderAutoSync,
@@ -251,7 +286,14 @@ fun LibraryScreen(
                 vaultUnlocked = vaultUnlocked,
                 imageLoader = imageLoader,
                 onSelectPerson = { selectedPerson = it },
-                onRenamePerson = { id, name -> faceClustering.renamePerson(id, name) },
+                onRenamePerson = { id, name ->
+                    val beforeCount = peopleState.people.size
+                    val merged = faceClustering.renamePerson(id, name)
+                    if (merged != null && name.isNotBlank() && faceClustering.state.value.people.size < beforeCount) {
+                        onShowToast("Merged into ${merged.name} (${merged.photoCount} photos)")
+                    }
+                    merged
+                },
                 onRescan = { faceClustering.scanLibrary(allKnownItems, forceRescan = true) },
                 onOpenLightbox = onOpenLightbox,
                 onBack = {
@@ -594,8 +636,59 @@ fun LibraryScreen(
                         Text("Top 20 largest files in descending order", style = MaterialTheme.typography.bodySmall, color = c.muted)
                     }
                 }
+                HorizontalDivider(color = c.border, modifier = Modifier.padding(horizontal = 14.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onScanLocalCleanup(true)
+                            showFreeUpSpaceSheet = true
+                        }
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(c.successSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.CleaningServices, contentDescription = null, tint = c.success, modifier = Modifier.size(20.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Free Up Device Space", style = MaterialTheme.typography.titleSmall, color = c.ink, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = when {
+                                scanningLocalCleanup -> "Scanning backed-up device media…"
+                                localCleanupScan.items.isNotEmpty() ->
+                                    "${localCleanupScan.items.size} backed-up items · ${FormatUtils.formatBytes(localCleanupScan.totalBytes)} reclaimable"
+                                else -> "Remove local copies of safely backed-up media"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.muted,
+                        )
+                    }
+                }
             }
         }
+    }
+
+    if (showFreeUpSpaceSheet) {
+        FreeUpDeviceSpaceSheet(
+            localCleanupScan = localCleanupScan,
+            scanningLocalCleanup = scanningLocalCleanup,
+            localCleanupProgress = localCleanupProgress,
+            localCleanupSummary = localCleanupSummary,
+            onScanLocalCleanup = onScanLocalCleanup,
+            onClearLocalCleanupSummary = onClearLocalCleanupSummary,
+            onStartSystemLocalCleanup = onStartSystemLocalCleanup,
+            onSystemLocalCleanupResult = onSystemLocalCleanupResult,
+            onDeleteLegacyLocalCleanup = onDeleteLegacyLocalCleanup,
+            onSuppressNextAppLock = onSuppressNextAppLock,
+            onDismiss = { showFreeUpSpaceSheet = false },
+        )
     }
 }
 
@@ -686,7 +779,7 @@ private fun LibraryPeopleSubView(
     vaultUnlocked: Boolean,
     imageLoader: ImageLoader,
     onSelectPerson: (PersonCluster) -> Unit,
-    onRenamePerson: (String, String) -> Unit,
+    onRenamePerson: (String, String) -> PersonCluster?,
     onRescan: () -> Unit,
     onOpenLightbox: (List<MediaItem>, Int) -> Unit,
     onBack: () -> Unit,
@@ -847,25 +940,112 @@ private fun LibraryPeopleSubView(
     }
 
     renaming?.let { target ->
+        val trimmedInput = renameText.trim()
+        val existingNamed = remember(peopleState.people, target.id, trimmedInput) {
+            peopleState.people
+                .filter { it.id != target.id && it.name.isNotBlank() }
+                .filter { trimmedInput.isEmpty() || it.name.contains(trimmedInput, ignoreCase = true) }
+        }
+        val willMerge = existingNamed.any { it.name.equals(trimmedInput, ignoreCase = true) }
+
         AlertDialog(
             onDismissRequest = { renaming = null },
             containerColor = c.surface,
             title = { Text("Name Person", style = MaterialTheme.typography.titleLarge, color = c.ink) },
             text = {
-                PiksTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    label = "Name",
-                    placeholder = "e.g. Alex",
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PiksTextField(
+                        value = renameText,
+                        onValueChange = { renameText = it },
+                        label = "Name",
+                        placeholder = "Type a name or pick below to merge",
+                    )
+                    if (willMerge) {
+                        Text(
+                            text = "Same name as an existing person — saving will merge their photos together.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.accent,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    if (existingNamed.isNotEmpty()) {
+                        Text(
+                            text = "EXISTING PEOPLE (TAP TO MERGE)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.subtle,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 200.dp)
+                                .verticalScroll(rememberScrollState())
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.surfaceSubtle)
+                                .border(1.dp, c.border, RoundedCornerShape(10.dp)),
+                        ) {
+                            existingNamed.forEachIndexed { idx, suggestion ->
+                                if (idx > 0) HorizontalDivider(color = c.border)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val merged = onRenamePerson(target.id, suggestion.name)
+                                            if (merged != null && selectedPerson?.id == target.id) {
+                                                onSelectPerson(merged)
+                                            }
+                                            renaming = null
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    AsyncImage(
+                                        model = File(suggestion.cropPath),
+                                        imageLoader = imageLoader,
+                                        contentDescription = suggestion.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .border(1.dp, c.borderStrong, CircleShape),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = suggestion.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = c.ink,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${suggestion.photoCount} ${if (suggestion.photoCount == 1) "photo" else "photos"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.muted,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(c.accentSoft)
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    ) {
+                                        Text("Merge", style = MaterialTheme.typography.labelSmall, color = c.accentInk, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
                 PiksPrimaryButton(
-                    text = "Save",
+                    text = if (willMerge) "Merge & Save" else "Save",
                     onClick = {
-                        onRenamePerson(target.id, renameText)
-                        if (selectedPerson?.id == target.id) {
-                            onSelectPerson(target.copy(name = renameText.trim()))
+                        val updated = onRenamePerson(target.id, renameText)
+                        if (updated != null && selectedPerson?.id == target.id) {
+                            onSelectPerson(updated)
                         }
                         renaming = null
                     },
@@ -1266,14 +1446,17 @@ private fun LibraryLargeFilesSubView(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LibraryDeviceFoldersSubView(
     deviceFolders: List<DeviceMediaFolder>,
     deviceFolderItemIds: Map<String, Set<Long>>,
     savedBackupFolders: List<BackupFolderEntity>,
     backedUpIds: Set<Long>,
+    albumGridColumns: Int,
     roundedGridCorners: Boolean,
     imageLoader: ImageLoader,
+    onAlbumGridColumnsChange: (Int) -> Unit,
     onRefreshDeviceFolders: () -> Unit,
     onOpenDeviceFolder: (DeviceMediaFolder) -> Unit,
     onToggleAutoSync: (DeviceMediaFolder, Boolean) -> Unit,
@@ -1284,7 +1467,12 @@ private fun LibraryDeviceFoldersSubView(
     val context = LocalContext.current
     val topClearance = LocalTopBarClearance.current
     val bottomClearance = LocalBottomBarClearance.current
+    val gridState = rememberLazyGridState()
+    val currentBase = albumGridColumns.coerceIn(1, 4)
+    val effectiveCols = effectiveGridColumns(currentBase)
+    val gridGap = if (currentBase >= 3) 8.dp else 10.dp
     val cardShape = if (roundedGridCorners) RoundedCornerShape(10.dp) else RoundedCornerShape(0.dp)
+    val revealKey = remember(currentBase) { "lib_dev_cols_$currentBase" }
 
     val requiredPermissions = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1314,7 +1502,8 @@ private fun LibraryDeviceFoldersSubView(
     }
 
     LazyVerticalGrid(
-        columns = PiksAdaptiveGridCells(baseColumns = 2),
+        state = gridState,
+        columns = PiksAdaptiveGridCells(baseColumns = currentBase),
         modifier = Modifier
             .fillMaxSize()
             .background(c.canvas),
@@ -1324,15 +1513,53 @@ private fun LibraryDeviceFoldersSubView(
             top = 8.dp + topClearance,
             bottom = 24.dp + bottomClearance,
         ),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(gridGap),
+        verticalArrangement = Arrangement.spacedBy(gridGap),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }, key = "dev-hdr") {
-            LibrarySubHeader(
-                title = "Device Folders",
-                subtitle = if (hasMediaPermission) "${deviceFolders.size} folders on device" else "Allow media access",
-                onBack = onBack,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LibrarySubHeader(
+                    title = "Device Folders",
+                    subtitle = if (hasMediaPermission) "${deviceFolders.size} folders on device" else "Allow media access",
+                    onBack = onBack,
+                    trailing = {
+                        val colIcon = when (currentBase) {
+                            4 -> Icons.Outlined.Apps
+                            3 -> Icons.Outlined.GridView
+                            2 -> Icons.Outlined.Window
+                            else -> Icons.Outlined.ViewAgenda
+                        }
+                        Row(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.surfaceSubtle)
+                                .border(1.dp, c.border, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    val order = listOf(4, 3, 2, 1)
+                                    val idx = order.indexOf(currentBase).coerceAtLeast(0)
+                                    onAlbumGridColumnsChange(order[(idx + 1) % order.size])
+                                }
+                                .padding(horizontal = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(colIcon, contentDescription = "Cycle grid size", tint = c.muted, modifier = Modifier.size(15.dp))
+                            Text("$effectiveCols", style = MaterialTheme.typography.labelMedium, color = c.ink)
+                        }
+                    },
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(bottom = 4.dp),
+                ) {
+                    SyncLegendDot(Color(0xFF10B981), "Auto-synced")
+                    SyncLegendDot(Color(0xFF0EA5E9), "Synced")
+                    SyncLegendDot(Color(0xFFF59E0B), "Partial")
+                    SyncLegendDot(Color(0xFF64748B), "Not synced")
+                }
+            }
         }
 
         if (!hasMediaPermission) {
@@ -1356,16 +1583,35 @@ private fun LibraryDeviceFoldersSubView(
                 }
             }
         } else {
-            itemsIndexed(deviceFolders, key = { _, f -> "lib_dev_${f.bucketId}" }) { _, folder ->
+            itemsIndexed(deviceFolders, key = { _, f -> "lib_dev_${f.bucketId}" }) { devIdx, folder ->
                 val isAutoSynced = folder.bucketId in enabledBucketIds
                 val ids = deviceFolderItemIds[folder.bucketId].orEmpty()
                 val syncedCount = remember(ids, backedUpIds) { ids.count { it in backedUpIds } }
                 val allSynced = folder.itemCount > 0 && syncedCount >= folder.itemCount
+                val partiallySynced = syncedCount > 0 && !allSynced
                 val isFavFolder = folder.bucketId == DeviceMediaScanner.FAVORITES_BUCKET_ID
                 var folderMenuOpen by remember { mutableStateOf(false) }
 
+                val syncBadgeColor = when {
+                    allSynced && isAutoSynced -> Color(0xFF10B981)
+                    allSynced -> Color(0xFF0EA5E9)
+                    partiallySynced -> Color(0xFFF59E0B)
+                    else -> Color(0xFF64748B)
+                }
+                val syncBadgeIcon = when {
+                    allSynced -> Icons.Outlined.CloudDone
+                    partiallySynced -> Icons.Outlined.CloudUpload
+                    else -> Icons.Outlined.CloudOff
+                }
+
                 Column(
                     modifier = Modifier
+                        .piksBubbleReveal(
+                            itemKey = "lib_dev_${folder.bucketId}",
+                            revealKey = revealKey,
+                            staggerIndex = if (devIdx < 12) devIdx else 0,
+                            isScrolling = { gridState.isScrollInProgress },
+                        )
                         .clip(cardShape)
                         .background(c.surface)
                         .border(1.dp, c.border, cardShape)
@@ -1402,26 +1648,23 @@ private fun LibraryDeviceFoldersSubView(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .padding(6.dp)
-                                .size(22.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(
-                                    when {
-                                        allSynced -> Color(0xCC0D9488)
-                                        isAutoSynced || syncedCount > 0 -> c.accent.copy(alpha = 0.85f)
-                                        else -> Color.Black.copy(alpha = 0.48f)
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(syncBadgeColor.copy(alpha = 0.92f))
+                                .then(
+                                    if (isAutoSynced) {
+                                        Modifier.border(1.25.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
+                                    } else {
+                                        Modifier
                                     },
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = when {
-                                    allSynced -> Icons.Outlined.CloudDone
-                                    isAutoSynced || syncedCount > 0 -> Icons.Outlined.CloudUpload
-                                    else -> Icons.Outlined.CloudOff
-                                },
+                                imageVector = syncBadgeIcon,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(13.dp),
+                                modifier = Modifier.size(14.dp),
                             )
                         }
                     }
@@ -1436,13 +1679,15 @@ private fun LibraryDeviceFoldersSubView(
                             Text(
                                 text = when {
                                     folder.itemCount == 0 -> "0 items"
+                                    allSynced && isAutoSynced -> "${folder.itemCount} · Auto-synced"
                                     allSynced -> "${folder.itemCount} · Synced"
-                                    syncedCount > 0 -> "$syncedCount/${folder.itemCount} synced"
-                                    else -> "${folder.itemCount} items"
+                                    partiallySynced -> "$syncedCount/${folder.itemCount} synced"
+                                    else -> "${folder.itemCount} · Not synced"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (allSynced) c.success else c.subtle,
+                                color = syncBadgeColor,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Box {
@@ -1466,5 +1711,22 @@ private fun LibraryDeviceFoldersSubView(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SyncLegendDot(color: Color, label: String) {
+    val c = PiksThemeColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = c.muted)
     }
 }
